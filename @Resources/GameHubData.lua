@@ -23,11 +23,25 @@ function Data.readLibrary(path)
     local entry
     local function registerEntry(item)
         if item.game and item.path then
+            item.game = true
+            item.pinnable = true
             item.catalog = item.id ~= nil
             item.id = item.id or Data.legacyId(item.path)
             if item.available == nil then item.available = true end
             if not games[item.id] or item.available then games[item.id] = item end
             for _, alias in ipairs(item.aliases) do paths[Data.normalized(alias)] = item end
+        elseif (item.category == 'Platforms' or item.category == 'Utilities') and item.title and (item.action or item.path) then
+            item.game = false
+            item.pinnable = true
+            item.path = item.path or item.action
+            local prefix = item.category == 'Platforms' and 'platform:' or 'utility:'
+            local slug = item.title:lower():gsub('[^%w]+', '')
+            if slug == '' then slug = (item.name or 'item'):lower():gsub('[^%w]+', '') end
+            local baseId = prefix .. slug
+            if games[baseId] then baseId = baseId .. '_' .. (#entries + 1) end
+            item.id = item.id or baseId
+            if item.available == nil then item.available = true end
+            games[item.id] = item
         end
         entries[#entries + 1] = item
         item.index = #entries
@@ -73,7 +87,7 @@ function Data.readLibrary(path)
             elseif key == 'GameConfidence' then entry.confidence = value
             elseif key == '; GameAlias' then entry.aliases[#entry.aliases + 1] = value
             elseif key == 'LeftMouseUpAction' and value ~= '' then
-                entry.action = value; entry.path = entry.path or value:match('^%["(.*)"%]$')
+                entry.action = value; entry.path = entry.path or value:match('^%["(.*)"%]$') or value
             end
         elseif inVariables then
             local gIdx, gField, gVal = line:match('^Game(%d+)(%a+)=(.*)$')
@@ -100,7 +114,7 @@ function Data.readLibrary(path)
                         rec.category = 'Platforms'
                         if pField == 'Title' then rec.title = pVal
                         elseif pField == 'Action' and pVal ~= '' then
-                            rec.action = pVal; rec.path = pVal:match('^%["(.*)"%]$')
+                            rec.action = pVal; rec.path = pVal:match('^%["(.*)"%]$') or pVal
                         end
                     else
                         local uIdx, uField, uVal = line:match('^Utility(%d+)(%a+)=(.*)$')
@@ -109,7 +123,7 @@ function Data.readLibrary(path)
                             rec.category = 'Utilities'
                             if uField == 'Title' then rec.title = uVal
                             elseif uField == 'Action' and uVal ~= '' then
-                                rec.action = uVal; rec.path = uVal:match('^%["(.*)"%]$')
+                                rec.action = uVal; rec.path = uVal:match('^%["(.*)"%]$') or uVal
                             end
                         end
                     end
@@ -148,6 +162,12 @@ function Data.readLibrary(path)
     end
     for _, item in ipairs(entries) do
         if item.game and item.path then paths[Data.normalized(item.path)] = item end
+    end
+    for _, item in ipairs(entries) do
+        if item.pinnable and not item.game and item.path then
+            local key = Data.normalized(item.path)
+            if not paths[key] then paths[key] = item end
+        end
     end
     return entries, games, paths, libraryRevision
 end

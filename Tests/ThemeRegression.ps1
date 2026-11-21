@@ -76,6 +76,8 @@ foreach ($expectedLine in @(
     'CardFrameH=24',
     'CardGap=8',
     'IconRailW=80',
+    'GameMaxCardH=540',
+    'GameFavoriteLimit=8',
     'AppMaxCardH=540',
     'ColorHistory2=130,170,255,230',
     'ColorDivider=255,255,255,20',

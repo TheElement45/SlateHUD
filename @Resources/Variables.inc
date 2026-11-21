@@ -123,9 +123,11 @@ GamesFolders=
 ; Example override in UserSettings.inc: GamesExcludedDrives=G:
 GamesExcludedDrives=
 ; Game Hub and Apps icon grid limits: maximum card heights and room kept below Game Hub for Notes.
-GameMaxCardH=480
+GameMaxCardH=540
 AppMaxCardH=540
 GameNotesReserve=260
+; Maximum pinned favorites in Game Hub (1 to 12; default 8 = two rows of four).
+GameFavoriteLimit=8
 ; Show the Recent category (up to four successful launches from this widget).
 GameShowRecent=1
 ; Optional extra launcher shown in the Game Hub platform list (leave empty or missing to hide it).

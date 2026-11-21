@@ -2,10 +2,11 @@
 local entries, games, paths, favorites = {}, {}, {}, {}
 local ready, lastDock, scanning, launching = false, nil, false, false
 local favoriteFile, statusFile, notesConfig, baseHeight, migration
-local status, limit = {}, 4
+local status, limit, maxTiles = {}, 8, 20
 local groups, pages, pageNumber, pageCount = {}, {}, 1, 1
 local openCategory, tiles, hovered, visibleCategories = nil, {}, nil, {}
-local hoverStep = 0
+local hoverStep, hoveredControl = 0, nil
+local tileHeights = {}
 local layout, viewFile, layoutSignature
 local search, recentIds, recentFile, store, data = '', {}, nil, nil, nil
 local pendingLaunch
@@ -53,7 +54,7 @@ function SetHint(text)
 end
 function ClearHint()
     if showingHidden then SetHint('Right-click a game to restore it.')
-    else SetHint('Right-click a game for options (' .. #favorites .. '/' .. limit .. ' pinned)') end
+    else SetHint('Right-click a tile for options (' .. #favorites .. '/' .. limit .. ' pinned)') end
 end
 local function entryHint(entry)
     SetHint(entry.title .. (entry.available == false and ' - unavailable; scan to retry' or
@@ -117,7 +118,7 @@ local function buildGroups()
 end
 
 local function layoutLimit()
-    local maximum = tonumber(SKIN:GetVariable('GameMaxCardH', '480')) or 480
+    local maximum = tonumber(SKIN:GetVariable('GameMaxCardH', '540')) or 540
     local workHeight = tonumber(SKIN:GetVariable('LayoutWorkHeight')) or tonumber(SKIN:GetVariable('WORKAREAHEIGHT'))
     if workHeight then
         local bottom = (tonumber(SKIN:GetVariable('LayoutWorkY')) or tonumber(SKIN:GetVariable('WORKAREAY')) or 0) + workHeight
@@ -183,6 +184,7 @@ function Initialize()
     readLibrary(libraryPath)
     buildGroups()
     openCategory, pages = data.readView(store, viewFile)
+    limit = math.max(1, math.min(12, math.floor(num('GameFavoriteLimit', 8))))
     favorites, migration = data.readFavorites(store, favoriteFile, limit, games, paths)
 end
 
@@ -200,14 +202,22 @@ local function saveView()
     if not data.saveView(store, viewFile, openCategory, pages) then SetHint('Could not save category layout.') end
 end
 local function iconKey(entry)
-    return 'GameIcon' .. (entry.id or entry.title or ''):gsub('[^%w]','')
+    if entry.id then
+        local byId = 'GameIcon' .. entry.id:gsub('[^%w]', '')
+        if iconPaths[byId] then return byId end
+    end
+    if entry.title then
+        local byTitle = 'GameIcon' .. entry.title:gsub('[^%w]', '')
+        if iconPaths[byTitle] then return byTitle end
+    end
+    return 'GameIcon' .. (entry.id or entry.title or ''):gsub('[^%w]', '')
 end
 local function pinnedEntries()
     local result={}
     for slot,favorite in ipairs(favorites) do
         local entry=games[favorite.id]
         local tile={id=favorite.id,title=favorite.title,path=favorite.path,
-            available=entry and entry.available or false,favoriteSlot=slot,game=true}
+            available=entry and entry.available or false,favoriteSlot=slot,game=false,pinnable=true}
         if entry then for key,value in pairs(entry) do tile[key]=value end end
         if not isHidden(favorite.id) then result[#result+1]=tile end
     end
@@ -218,10 +228,23 @@ local function categoriesForView(pinned)
     if SKIN:GetVariable('GameShowRecent','0')=='1' then
         local recent={key='Recent',title='Recent',items={}}
         for _,id in ipairs(recentIds) do
-            if games[id] and not isHidden(id) then recent.items[#recent.items+1]=games[id] end
+            if games[id] and games[id].game and not isHidden(id) then recent.items[#recent.items+1]=games[id] end
         end
         result[#result+1]=recent
     end
+    local allItems, seenAll = {}, {}
+    for _,entry in ipairs(entries) do
+        if entry.game and entry.path and not isHidden(entry.id) and not seenAll[entry.id] then
+            allItems[#allItems+1]=entry
+            seenAll[entry.id]=true
+        end
+    end
+    table.sort(allItems, function(a, b)
+        local ta, tb = (a.title or ''):lower(), (b.title or ''):lower()
+        if ta ~= tb then return ta < tb end
+        return (a.id or '') < (b.id or '')
+    end)
+    result[#result+1]={key='All',title='All Games',items=allItems}
     local ordered={}
     for _,key in ipairs({'RPG','Action','Strategy','Other','Platforms','Utilities'}) do
         local found=nil
@@ -231,7 +254,7 @@ local function categoriesForView(pinned)
     for _,group in ipairs(ordered) do
         local visible={key=group.key,title=categoryLabels[group.key] or group.title or group.key,items={}}
         for _,entry in ipairs(group.items) do
-            if not isHidden(entry.id) and (not entry.game or not pinned[entry.id]) then visible.items[#visible.items+1]=entry end
+            if not isHidden(entry.id) and not pinned[entry.id] then visible.items[#visible.items+1]=entry end
         end
         result[#result+1]=visible
     end
@@ -239,6 +262,14 @@ local function categoriesForView(pinned)
 end
 local function tint(alpha)
     return (SKIN:GetVariable('ColorAccent','235,170,0'):match('(%d+,%s*%d+,%s*%d+)') or '235,170,0') .. ',' .. alpha
+end
+local function hitShape(h, fill)
+    local s = scale()
+    return ('Rectangle 0,0,%.2f,%.2f,%.2f | Fill Color %s | StrokeWidth 0'):format(70 * s, h * s, 8 * s, fill)
+end
+local function backShape(size, radius)
+    local s = scale()
+    return ('Rectangle 0,0,%.2f,%.2f,%.2f | Fill Color #ColorPill# | StrokeWidth 1 | Stroke Color #ColorDivider#'):format(size * s, size * s, radius * s)
 end
 local function tileColor(entry) return entry.available==false and '#ColorMuted#' or '#ColorSecondary#' end
 local function canAnimate()
@@ -258,13 +289,32 @@ local function stopHoverAnim()
         SKIN:Bang('!CommandMeasure', 'MeasureHoverAnim', 'Stop 1')
     end
 end
+local function controlRestState(meter)
+    if meter == 'MeterTitle' then return '#ColorPrimary#' end
+    local index = tonumber(meter:match('^MeterCategory(%d+)$'))
+    if index then
+        local group = visibleCategories[index]
+        local current = search == '' and group and group.key == openCategory
+        return current and '#ColorAccent#' or '#ColorSecondary#',
+            current and tint(18) or SKIN:GetVariable('ColorPill', '255,255,255,7')
+    end
+    if meter == 'MeterPagePrev' then return pageNumber > 1 and '#ColorSecondary#' or '#ColorMuted#' end
+    if meter == 'MeterPageNext' then return pageNumber < pageCount and '#ColorSecondary#' or '#ColorMuted#' end
+    return '#ColorSecondary#'
+end
 local function resetHighlight()
     stopHoverAnim()
     if hovered then
         local name='GameTile' .. hovered
-        option(name .. 'Hit','SolidColor','0,0,0,1')
+        option(name .. 'Hit','Shape',hitShape(tileHeights[hovered] or 70,'0,0,0,1'))
         if tiles[hovered] then option(name .. 'Label','FontColor',tileColor(tiles[hovered])) end
         SKIN:Bang('!UpdateMeterGroup',name); hovered=nil
+    end
+    if hoveredControl then
+        local fontColor, solidColor = controlRestState(hoveredControl)
+        option(hoveredControl, 'FontColor', fontColor)
+        if solidColor then option(hoveredControl, 'SolidColor', solidColor) end
+        SKIN:Bang('!UpdateMeter', hoveredControl); hoveredControl = nil
     end
 end
 function AnimStep()
@@ -272,7 +322,7 @@ function AnimStep()
     hoverStep = hoverStep + 1
     local name = 'GameTile' .. hovered .. 'Hit'
     local alpha = math.min(20, hoverStep * 4)
-    option(name,'SolidColor',tint(alpha))
+    option(name,'Shape',hitShape(tileHeights[hovered] or 70,tint(alpha)))
     SKIN:Bang('!UpdateMeter',name); SKIN:Bang('!Redraw')
     if alpha >= 20 then hoverStep = 0 end
 end
@@ -283,7 +333,7 @@ function HoverTile(slot)
     resetHighlight(); hovered=slot
     local animate = canAnimate()
     if animate then hoverStep = 1 end
-    option('GameTile' .. slot .. 'Hit','SolidColor',tint(animate and 4 or 20))
+    option('GameTile' .. slot .. 'Hit','Shape',hitShape(tileHeights[slot] or 70,tint(animate and 4 or 20)))
     option('GameTile' .. slot .. 'Label','FontColor','#ColorAccent#')
     SKIN:Bang('!UpdateMeterGroup','GameTile' .. slot); entryHint(entry)
     if animate then
@@ -294,13 +344,50 @@ end
 function LeaveTile(slot)
     if hovered==tonumber(slot) then resetHighlight(); ClearHint() end
 end
+function HoverControl(meter)
+    if hoveredControl == meter then return end
+    local hint
+    local index = tonumber(meter:match('^MeterCategory(%d+)$'))
+    if index then
+        local group = visibleCategories[index]
+        if not group then return end
+        resetHighlight(); hoveredControl = meter
+        local current = search == '' and group.key == openCategory
+        option(meter, 'FontColor', '#ColorAccent#')
+        option(meter, 'SolidColor', tint(current and 26 or 14))
+        SKIN:Bang('!UpdateMeter', meter)
+        CategoryHint(index)
+        return
+    end
+    if meter == 'MeterTitle' then hint = 'Open your games folder'
+    elseif meter == 'MeterBtnScan' then
+        resetHighlight(); hoveredControl = meter
+        option(meter, 'FontColor', '#ColorAccent#'); SKIN:Bang('!UpdateMeter', meter)
+        ScanHint(); return
+    elseif meter == 'MeterSearch' then hint = 'Type a game name and press Enter. Right-click to clear.'
+    elseif meter == 'MeterClearSearch' then hint = 'Clear search and return to your category'
+    elseif meter == 'MeterPagePrev' then
+        if pageNumber <= 1 then SetHint('Previous page | Scroll up'); return end
+        hint = 'Previous page | Scroll up'
+    elseif meter == 'MeterPageNext' then
+        if pageNumber >= pageCount then SetHint('Next page | Scroll down'); return end
+        hint = 'Next page | Scroll down'
+    else return end
+    resetHighlight(); hoveredControl = meter
+    option(meter, 'FontColor', '#ColorAccent#'); SKIN:Bang('!UpdateMeter', meter)
+    SetHint(hint)
+end
+function LeaveControl(meter)
+    if hoveredControl == meter then resetHighlight(); ClearHint()
+    elseif meter == 'MeterPagePrev' or meter == 'MeterPageNext' then ClearHint() end
+end
 function ResetHover() resetHighlight(); ClearHint() end
 function LaunchTile(slot)
     local entry=tiles[tonumber(slot)]
     if not entry or isHidden(entry.id) then return end
     if entry.favoriteSlot then LaunchFavorite(entry.favoriteSlot)
     elseif entry.game then Launch(entry.index)
-    elseif entry.action then SKIN:Bang(entry.action) end
+    elseif entry.action then SKIN:Bang(entry.action); SetHint('Opening ' .. entry.title .. '...') end
 end
 local function positionTile(slot,entry,column,y,rowHeight)
     local name='GameTile' .. slot
@@ -309,11 +396,16 @@ local function positionTile(slot,entry,column,y,rowHeight)
     local ty=y+sy
     local small=rowHeight<72
     tiles[slot]=entry
-    option(name .. 'Hit','X',x); option(name .. 'Hit','Y',ty); option(name .. 'Hit','H',rowHeight-2)
-    option(name .. 'Icon','X',x+19); option(name .. 'Icon','Y',ty+3)
-    option(name .. 'Initial','X',x+35); option(name .. 'Initial','Y',ty+3)
-    option(name .. 'Label','X',x+35); option(name .. 'Label','Y',ty+(small and 33 or 40))
-    option(name .. 'Label','H',16)
+    tileHeights[slot]=rowHeight-2
+    option(name .. 'Hit','X',x); option(name .. 'Hit','Y',ty)
+    option(name .. 'Hit','Shape',hitShape(rowHeight-2,'0,0,0,1'))
+    option(name .. 'Back','X',x+(small and 17 or 16)); option(name .. 'Back','Y',ty+2)
+    option(name .. 'Back','Shape',backShape(small and 36 or 38,small and 7 or 8))
+    option(name .. 'Icon','X',x+19); option(name .. 'Icon','Y',ty+(small and 4 or 5))
+    option(name .. 'Initial','X',x+35); option(name .. 'Initial','Y',ty+(small and 20 or 21))
+    option(name .. 'Label','X',x+35); option(name .. 'Label','Y',ty+(small and 40 or 42))
+    option(name .. 'Label','W',64); option(name .. 'Label','H',small and 16 or 28)
+    option(name .. 'Label','ClipString',small and 1 or 2)
     option(name .. 'Label','FontColor',tileColor(entry)); option(name .. 'Label','Text',display(entry.title))
     option(name .. 'Initial','Text',(entry.title:match('[A-Za-z0-9][A-Za-z0-9]?') or '?'):upper())
     local icon=iconPaths[iconKey(entry)] or ''
@@ -323,7 +415,7 @@ local function positionTile(slot,entry,column,y,rowHeight)
     SKIN:Bang(icon=='' and '!ShowMeter' or '!HideMeter',name .. 'Initial')
 end
 local function render()
-    resetHighlight(); tiles={}
+    resetHighlight(); tiles={}; tileHeights={}
     local maximum=layoutLimit()
     local pinned={}
     for _,favorite in ipairs(favorites) do pinned[favorite.id]=true end
@@ -338,7 +430,8 @@ local function render()
     local active,selected={},false
     for _,group in ipairs(categories) do if group.key==openCategory then active=group.items; selected=true end end
     if openCategory=='Favorites' then active=favoriteItems; selected=true end
-    if showingHidden or search~='' then
+    local filtering = showingHidden or search~=''
+    if filtering then
         active={}; selected=true
         local seen={}
         for _,entry in ipairs(entries) do
@@ -348,44 +441,61 @@ local function render()
             end
         end
     end
-    if showingHidden then categories, favoriteItems = {}, {} end
+    if filtering then categories, favoriteItems = {}, {} end
     local categoryKeys={}
     for _,group in ipairs(categories) do categoryKeys[#categoryKeys+1]=group.key end
     local plan=layout.plan{favorites=#favoriteItems,categories=#categories,categoryKeys=categoryKeys,count=#active,
-        maximum=maximum,page=pageNumber,selected=selected}
-    if plan.compact and #favoriteItems>0 then
+        maximum=maximum,page=pageNumber,selected=selected,filtering=filtering}
+    if not filtering and plan.compact and #favoriteItems>0 then
+        if SKIN:GetVariable('GameShowRecent','0')=='1' then
+            for index, group in ipairs(categories) do
+                if group.key=='All' then table.remove(categories, index); break end
+            end
+            if openCategory=='All' then
+                openCategory=''; active={}; selected=false
+                local nextKeys={}
+                for _,group in ipairs(categories) do nextKeys[#nextKeys+1]=group.key end
+                plan=layout.plan{favorites=#favoriteItems,categories=#categories,categoryKeys=nextKeys,count=0,
+                    maximum=maximum,page=1,selected=false,filtering=false}
+            end
+        end
         table.insert(categories,1,{key='Favorites',title='Favorites',items=favoriteItems})
-    elseif openCategory=='Favorites' and search=='' and not showingHidden then
+    elseif not filtering and openCategory=='Favorites' then
         openCategory=''; active={}; selected=false
-        plan=layout.plan{favorites=#favoriteItems,categories=#categories,categoryKeys=categoryKeys,count=0,maximum=maximum,page=1}
+        plan=layout.plan{favorites=#favoriteItems,categories=#categories,categoryKeys=categoryKeys,count=0,
+            maximum=maximum,page=1,selected=false,filtering=false}
     end
     pageNumber,pageCount=plan.page,plan.pages
     local sx, sy = cardShift()
     layoutSignature=maximum .. ':' .. scale() .. ':' .. sx .. ',' .. sy; visibleCategories=categories
-    for slot=1,12 do
+    for slot=1,maxTiles do
         local name='GameTile' .. slot
         SKIN:Bang('!HideMeterGroup',name)
-        for _,part in ipairs({'Hit','Icon','Initial','Label'}) do option(name .. part,'Y',88+sy) end
-        option(name .. 'Hit','SolidColor','0,0,0,1')
+        for _,part in ipairs({'Hit','Back','Icon','Initial','Label'}) do option(name .. part,'Y',88+sy) end
+        option(name .. 'Hit','Shape',hitShape(70,'0,0,0,1'))
     end
-    SKIN:Bang((plan.compact or showingHidden) and '!HideMeter' or '!ShowMeter','MeterFavoritesTitle')
+    SKIN:Bang((not filtering and plan.compact) and '!HideMeter' or '!ShowMeter','MeterFavoritesTitle')
     local hiddenPins = #favorites - #favoriteItems
-    option('MeterFavoritesTitle','Text','FAVORITES  ' .. #favoriteItems .. ' / ' .. limit ..
-        (hiddenPins > 0 and '  |  ' .. hiddenPins .. ' hidden' or ''))
+    option('MeterFavoritesTitle','Text',showingHidden and ('HIDDEN  ' .. #active) or
+        (search~='' and ('RESULTS  ' .. #active) or
+            ('FAVORITES  ' .. #favoriteItems .. ' / ' .. limit .. (hiddenPins > 0 and '  |  ' .. hiddenPins .. ' hidden' or ''))))
     SKIN:Bang('!HideMeter','MeterEmptyFavorites')
-    if not plan.compact and not showingHidden then
+    if not plan.compact and not filtering then
         if #favoriteItems==0 then SKIN:Bang('!ShowMeter','MeterEmptyFavorites') end
-        for slot,entry in ipairs(favoriteItems) do positionTile(slot,entry,slot-1,108,72) end
+        for slot,entry in ipairs(favoriteItems) do
+            positionTile(slot,entry,(slot-1)%4,108+math.floor((slot-1)/4)*72,72)
+        end
     end
     for index=1,8 do
         local name='MeterCategory' .. index
         local group=categories[index]
         SKIN:Bang(group and '!ShowMeter' or '!HideMeter',name); option(name,'Y',88+sy)
         if group then
-            option(name,'X',plan.categoryPositions[index].x+sx)
-            option(name,'Y',plan.categoryPositions[index].y+sy)
-            -- Padding contributes to the meter bounds; retain the 140px button width.
-            option(name,'W',130)
+            local pos = plan.categoryPositions[index]
+            option(name,'X',pos.x+sx)
+            option(name,'Y',pos.y+sy)
+            -- Padding contributes to the meter bounds; retain the full pill width (140px or 288px).
+            option(name,'W',(pos.w or 140)-10)
             option(name,'H',plan.categoryStep-12)
             option(name,'Padding','5,4,5,4')
             option(name,'FontSize',7.5*scale())
@@ -400,12 +510,13 @@ local function render()
         option('MeterEmpty','Y',plan.gridY+10+sy)
         option('MeterEmpty','Text',search~='' and 'No matching games. Try another name.' or
             (showingHidden and 'No hidden games.' or
-                (openCategory=='Recent' and 'Launch a game here to add it to Recent.' or 'No unpinned games in this category.')))
+                (openCategory=='Recent' and 'Launch a game here to add it to Recent.' or
+                    (openCategory=='All' and 'No games discovered yet. Click SCAN.' or 'No unpinned items in this category.'))))
         SKIN:Bang('!ShowMeter','MeterEmpty')
     else
         for index=plan.first,plan.last do
             local offset=index-plan.first
-            positionTile(5+offset,active[index],offset%4,plan.gridY+math.floor(offset/4)*plan.rowHeight,plan.rowHeight)
+            positionTile(limit+1+offset,active[index],offset%4,plan.gridY+math.floor(offset/4)*plan.rowHeight,plan.rowHeight)
         end
     end
     SKIN:Bang('!SetVariable','GameCardH',plan.height)
@@ -417,6 +528,8 @@ local function render()
     option('MeterPageNumber','Text',pageNumber .. ' / ' .. pageCount)
     option('MeterPagePrev','FontColor',pageNumber>1 and '#ColorSecondary#' or '#ColorMuted#')
     option('MeterPageNext','FontColor',pageNumber<pageCount and '#ColorSecondary#' or '#ColorMuted#')
+    option('MeterPagePrev','MouseActionCursor',pageNumber>1 and 1 or 0)
+    option('MeterPageNext','MouseActionCursor',pageNumber<pageCount and 1 or 0)
     readStatus()
     if showingHidden then option('MeterSubtitle','Text',#active .. ' hidden')
     elseif search~='' then option('MeterSubtitle','Text',#active .. (#active==1 and ' match' or ' matches')) end
@@ -450,7 +563,7 @@ function ToggleHiddenGames()
 end
 function OpenTileMenu(slot)
     local entry = tiles[tonumber(slot)]
-    if not entry or not entry.game then SuiteMenu(); return end
+    if not entry or not entry.pinnable then SuiteMenu(); return end
     menuSelection = entry
     local items = {
         hiddenItem(),
@@ -462,12 +575,14 @@ function OpenTileMenu(slot)
         local pinned = entry.favoriteSlot
         for _, favorite in ipairs(favorites) do if favorite.id == entry.id then pinned = true; break end end
         items[#items + 1] = {pinned and 'Unpin from favorites' or 'Pin to favorites', menuAction('PinSelectedGame()')}
-        items[#items + 1] = {'Open installation folder', menuAction('OpenInstallation()')}
-        items[#items + 1] = {'Hide game', menuAction('SetGameHidden(true)')}
-        for _, category in ipairs(categories) do
-            items[#items + 1] = {'Change category to ' .. categoryLabels[category], menuAction("SetGameCategory('" .. category .. "')")}
+        if entry.game then
+            items[#items + 1] = {'Open installation folder', menuAction('OpenInstallation()')}
+            items[#items + 1] = {'Hide game', menuAction('SetGameHidden(true)')}
+            for _, category in ipairs(categories) do
+                items[#items + 1] = {'Change category to ' .. categoryLabels[category], menuAction("SetGameCategory('" .. category .. "')")}
+            end
+            items[#items + 1] = {'Reset category', menuAction('SetGameCategory()')}
         end
-        items[#items + 1] = {'Reset category', menuAction('SetGameCategory()')}
         local visibleRank, visibleTotal = nil, 0
         for _, favorite in ipairs(favorites) do
             if not isHidden(favorite.id) then
@@ -517,7 +632,7 @@ local function saveGamePreference(id,hidden,category)
 end
 function SetGameHidden(hidden)
     local entry = menuSelection
-    if not entry or not games[entry.id] then SetHint('This game is unavailable. Scan to restore its catalog entry.'); return end
+    if not entry or not entry.game or not games[entry.id] then SetHint('This game is unavailable. Scan to restore its catalog entry.'); return end
     local saved = gamePreferences[entry.id]
     if saveGamePreference(entry.id,hidden,saved and saved.category) then
         SetHint(hidden and 'Game hidden. Right-click the card to show hidden games.' or 'Game restored.')
@@ -525,7 +640,7 @@ function SetGameHidden(hidden)
 end
 function SetGameCategory(category)
     local entry = menuSelection
-    if not entry or not games[entry.id] or (category and not validCategory(category)) then return end
+    if not entry or not entry.game or not games[entry.id] or (category and not validCategory(category)) then return end
     if saveGamePreference(entry.id,isHidden(entry.id),category) then
         SetHint(category and ('Category set to '..categoryLabels[category]..'.') or 'Catalog category restored.')
     end
@@ -603,9 +718,9 @@ function RemoveFavorite(slot)
 end
 function Toggle(index)
     local entry = entries[tonumber(index)]
-    if not entry or not entry.game or not entry.path then return end
+    if not entry or not entry.pinnable or not entry.path then return end
     for slot, favorite in ipairs(favorites) do if favorite.id == entry.id then RemoveFavorite(slot); return end end
-    if #favorites >= limit then SetHint('Four favorites maximum. Unpin one with right-click.'); return end
+    if #favorites >= limit then SetHint(limit .. ' favorites maximum. Unpin one with right-click.'); return end
     local nextFavorites = {}
     for _, favorite in ipairs(favorites) do nextFavorites[#nextFavorites + 1] = favorite end
     nextFavorites[#nextFavorites + 1] = { id=entry.id, title=entry.title, path=entry.path }
@@ -628,7 +743,9 @@ end
 function LaunchFavorite(slot)
     local favorite = favorites[tonumber(slot)]
     local entry = favorite and games[favorite.id]
-    if entry and entry.available then Launch(entry.index) else HintFavorite(slot) end
+    if not entry or not entry.available then HintFavorite(slot); return end
+    if entry.game then Launch(entry.index)
+    elseif entry.action then SKIN:Bang(entry.action); SetHint('Opening ' .. entry.title .. '...') end
 end
 function FinishLaunch()
     launching = false

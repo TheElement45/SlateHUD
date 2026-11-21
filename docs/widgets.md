@@ -58,8 +58,9 @@ Every card's right-click context menu provides quick presets for:
 | `GamesFolder` | `C:\Games` | Portable default folder scanned for standalone games (override locally in `UserSettings.inc`, e.g. `D:\Games`, which also holds `HoYoPlay\`) |
 | `GamesFolders` | Empty | Additional standalone folders separated by `\|` (primary `GamesFolder` remains included; duplicates removed) |
 | `GamesExcludedDrives` | Empty | Comma-separated drive letters excluded from discovered and remembered sources (e.g. `GamesExcludedDrives=G:` in `UserSettings.inc`) |
-| `GameMaxCardH` | `480` | Preferred maximum Game Hub card height in pixels; longer libraries use pages |
+| `GameMaxCardH` | `540` | Preferred maximum Game Hub card height in pixels; longer libraries use pages |
 | `GameNotesReserve` | `260` | Space reserved below Game Hub when calculating its screen-aware height limit, in addition to `NotesGap` |
+| `GameFavoriteLimit` | `8` | Maximum pinned favorites in Game Hub (`1` to `12`; default `8` = two rows of four) |
 | `AppMaxCardH` | `540` | Maximum expanded Apps launcher card height before viewport fitting clamps rows and reclaims the favorites shelf |
 | `NotesGap` | `24` | Gap in pixels below Game Hub; Notes tracks Game Hub's actual position and height |
 | `GameShowRecent` | `1` | Shows the Recent category in Game Hub (up to 4 launches from this widget; `0` hides it) |
@@ -156,10 +157,10 @@ My Game | My Game | ACTION | launcher.exe | --profile "Player One" | .
 - Hide rules and explicit targets apply before recursive discovery, letting a folder use a custom URI/executable even when automatic detection finds no target. Local launches and folder opens run directly through `SlateHUDHelper.exe launchgame` (checking availability and passing saved arguments and working directory without `powershell.exe` startup delay); [`@Resources/LaunchGame.ps1`](../@Resources/LaunchGame.ps1) is retained as a standalone PowerShell utility and regression harness.
 
 ### Layout and Saved Preferences
-- Four-column icon grid; click a category button to expand one group at a time. Category selection and per-category pages persist in `Games\View.inc`.
-- Up to four favorites appear above categories (right-click a tile to pin/unpin or reorder); pinned games are removed from their regular category to avoid duplicates, and offline favorites remain dimmed and unpinnable.
-- Use **< / >** or mouse wheel to page (4 or 8 tiles; final page preserves layout height). `SEARCH` filters titles and category names without scanning (click **x** or right-click to clear; favorites remain accessible).
-- `GameShowRecent=1` adds a Recent category for up to four launches dispatched from this widget.
+- Four-column icon grid with rounded icon tiles and two-line labels; click a category button (`Recent`, `All Games`, genre groups, `Platforms`, or `Utilities`) to expand one group at a time. Category selection and per-category pages persist in `Games\View.inc`.
+- Up to eight favorites appear above categories by default (`GameFavoriteLimit`, configurable `1`–`12`; right-click a tile to pin/unpin or reorder); games, platforms (such as Steam), and utilities can all be pinned, pinned items are removed from their regular category to avoid duplicates, and offline favorites remain dimmed and unpinnable.
+- Use **< / >** or mouse wheel to page (4 or 8 tiles; final page preserves layout height). `SEARCH` hides favorites/category pills into a focused `RESULTS` grid and filters titles and category names without scanning (click **x** or right-click to clear).
+- `GameShowRecent=1` pairs a Recent category beside `All Games` for up to four launches dispatched from this widget (on short screens, compact mode folds `All Games` into categories/favorites so everything fits cleanly).
 - Icons are extracted locally via [`@Resources/IconExport.cs`](../@Resources/IconExport.cs) and Steam's registered icon files into `@Resources\Cache\GameIcons.inc`; missing icons fall back to a generic icon or initials.
 - `GameMaxCardH` sets the preferred height cap while reserving `GameNotesReserve` + `NotesGap` below; short screens switch to one tile row and fold favorites into a category button. Notes docks dynamically to Game Hub's position and right edge.
 - Favorites use stable IDs in `Games\Favorites.txt` with automatic migration from legacy path pins and atomic `.tmp`/`.bak` recovery.
@@ -175,7 +176,7 @@ My Game | My Game | ACTION | launcher.exe | --profile "Player One" | .
 | Drive or library unavailable | Reconnect or restore read access, then click SCAN |
 | Cloud drive appears in scan warnings | Add its drive letter to `GamesExcludedDrives` in `UserSettings.inc` and rescan |
 | Wrong executable or uncertain target | Set `CustomExeOrURI` (and optional args/cwd) in `Overrides.txt`, then rescan |
-| Four favorite slots occupied by missing games | Right-click offline tiles to unpin them |
+| Favorite slots occupied by missing items | Right-click offline tiles to unpin them |
 | Runtime cache was cleared | Existing shortcuts use `GameList.inc` metadata; click SCAN to rebuild JSON history |
 | Saved library JSON is corrupt | Back up/move `game_library.json` aside and rescan (corrupt files are never silently discarded) |
 | Scan was interrupted | Wait for the prior process to stop, then click SCAN again |

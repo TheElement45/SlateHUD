@@ -10,6 +10,24 @@ function RunWidgetTests(root,scratch)
         check(p[first+4].x==24 and p[first+4].y>p[first+2].y+plan.categoryStep,'Launcher groups lack a section gap')
         check(plan.gridY>p[#p].y+plan.categoryStep,'Category buttons overlap tiles')
     end
+    do
+        local plan2=planner.plan{favorites=8,categories=7,categoryKeys={'Recent','RPG','Action','Strategy','Other','Platforms','Utilities'},count=4,selected=true,maximum=540}
+        check(not plan2.compact and plan2.categoryY==258,'Two-row favorites did not reserve two rows at maximum=540')
+        local compact2=planner.plan{favorites=8,categories=7,categoryKeys={'Recent','RPG','Action','Strategy','Other','Platforms','Utilities'},count=4,selected=true,maximum=300}
+        check(compact2.compact,'Two-row favorites did not compact on short maximum=300')
+        local paired=planner.plan{favorites=4,categories=8,categoryKeys={'Recent','All','RPG','Action','Strategy','Other','Platforms','Utilities'},count=4,selected=true,maximum=540}
+        check(paired.categoryPositions[1].w==140 and paired.categoryPositions[2].w==140 and paired.categoryPositions[2].y==paired.categoryPositions[1].y,
+            'Recent and All Games did not pair on row 1')
+        local loneAll=planner.plan{favorites=4,categories=7,categoryKeys={'All','RPG','Action','Strategy','Other','Platforms','Utilities'},count=4,selected=true,maximum=540}
+        check(loneAll.categoryPositions[1].w==288 and loneAll.categoryPositions[2].y>loneAll.categoryPositions[1].y,
+            'Lone All Games pill did not span full width')
+        local compactFold=planner.plan{favorites=8,categories=8,categoryKeys={'Recent','All','RPG','Action','Strategy','Other','Platforms','Utilities'},count=4,selected=true,maximum=280}
+        check(compactFold.compact and #compactFold.categoryPositions==8 and compactFold.height<=280,
+            'Compact planner did not fold All Games to stay within 8 slots and 280px cap')
+        local focused=planner.plan{favorites=8,categories=8,categoryKeys={'Recent','All','RPG','Action','Strategy','Other','Platforms','Utilities'},count=8,selected=true,maximum=540,filtering=true}
+        check(not focused.compact and focused.gridY==108 and #focused.categoryPositions==0,
+            'Focused search plan did not reclaim shelf and category pills')
+    end
     local function contents(path)
         local file=assert(io.open(path,'r')); local text=file:read('*a'); file:close(); return text
     end
@@ -30,7 +48,7 @@ function RunWidgetTests(root,scratch)
         write(scratch .. '/GameList.inc',table.concat(lines,'\n'))
     end
     local variables={CURRENTPATH=scratch .. '/',ROOTCONFIG='SlateHUD',['@']=root .. '/@Resources/',
-        GameCardH='500',GameCardW='320',StatCardW='222',NotesGap='24',GameMaxCardH='480'}
+        GameCardH='500',GameCardW='320',StatCardW='222',NotesGap='24',GameMaxCardH='540'}
     local options,hidden,calls,moves,measures={},{},{},{},{}
     SKIN={x=1504,y=21}
     function SKIN:GetVariable(name,default) return variables[name] or default end
@@ -48,7 +66,7 @@ function RunWidgetTests(root,scratch)
         elseif command=='!Move' then moves[#moves+1]={a,b,c}
         elseif command=='!HideMeter' or command=='!ShowMeter' then hidden[a]=command=='!HideMeter'
         elseif command=='!HideMeterGroup' or command=='!ShowMeterGroup' then
-            for _,part in ipairs({'Hit','Icon','Initial','Label'}) do hidden[a .. part]=command=='!HideMeterGroup' end
+            for _,part in ipairs({'Hit','Back','Icon','Initial','Label'}) do hidden[a .. part]=command=='!HideMeterGroup' end
         end
     end
     local function commands(measure)
@@ -65,7 +83,7 @@ function RunWidgetTests(root,scratch)
         error('Missing category: ' .. name)
     end
     local function visible(title)
-        for slot=1,12 do
+        for slot=1,20 do
             local name='GameTile' .. slot
             if hidden[name .. 'Hit']==false and options[name .. 'Label'].Text==title then return slot end
         end
@@ -74,39 +92,47 @@ function RunWidgetTests(root,scratch)
     dofile(root .. '/@Resources/GameHub.lua'); Initialize(); DockNotes()
     check(#moves==0,'Docking ran before setup'); Setup()
     check(hidden.MeterRPG1 and hidden.MeterUtilities1,'Old list hit targets remain visible')
-    check(visible('The Witcher 3: Wild Hunt - Complete Edition')==5,'Default category did not show game tiles')
-    check(hidden.GameTile5Initial==false and hidden.GameTile5Icon,'Missing icon has no fallback')
-    check(tonumber(options.GameTile8Hit.X)==240,'Tiles do not use four columns')
-    check(tonumber(variables.GameCardH)<=480,'Expanded grid exceeded height cap')
+    check(visible('The Witcher 3: Wild Hunt - Complete Edition')==9,'Default category did not show game tiles')
+    check(hidden.GameTile9Initial==false and hidden.GameTile9Icon,'Missing icon has no fallback')
+    check(tonumber(options.GameTile12Hit.X)==240,'Tiles do not use four columns')
+    check(options.GameTile9Label.W=='64' and options.GameTile9Label.H=='28' and options.GameTile9Label.ClipString=='2',
+        'Normal tile labels did not use 2-line 64px bounds')
+    check(options.GameTile9Hit.Shape:find('Rectangle 0,0,70.00,70.00,8.00 | Fill Color 0,0,0,1',1,true) and
+        options.GameTile9Back.Shape:find('38.00,38.00,8.00',1,true),
+        'Rounded tile hit or icon backdrop shapes missing')
+    check(options.MeterCategory1.W=='278' and options.MeterCategory1.Text=='+ All Games 12',
+        'Lone All Games pill should span full width')
+    check(tonumber(variables.GameCardH)<=540,'Expanded grid exceeded height cap')
     check(moves[#moves][1]==1602 and moves[#moves][2]==SKIN.y+tonumber(variables.GameCardH)+24,'Notes dock incorrect')
     local height,count=variables.GameCardH,#moves
-    HoverTile(5); HoverTile(6); LeaveTile(5)
-    check(options.GameTile6Label.FontColor=='#ColorAccent#','Stale tile leave cleared newer hover')
-    for i=1,100 do HoverTile(5+i%8) end
+    HoverTile(9); HoverTile(10); LeaveTile(9)
+    check(options.GameTile10Label.FontColor=='#ColorAccent#','Stale tile leave cleared newer hover')
+    for i=1,100 do HoverTile(9+i%8) end
     check(variables.GameCardH==height and #moves==count,'Hover rebuilt the layout')
-    ResetHover(); HoverTile(5)
+    ResetHover(); HoverTile(9)
     check(options.MeterHint.Text=='The Witcher 3: Wild Hunt - Complete Edition','Full title lost on hover')
     ChangePage(1)
-    check(options.MeterPageNumber.Text=='2 / 2' and visible('Game 9')==5,'Second page unreachable')
-    check(tonumber(options.GameTile9Hit.Y)==88 and hidden.GameTile9Hit,'Hidden final-page tile retained hit area')
+    check(options.MeterPageNumber.Text=='2 / 2' and visible('Game 9')==9,'Second page unreachable')
+    check(tonumber(options.GameTile13Hit.Y)==88 and hidden.GameTile13Hit,'Hidden final-page tile retained hit area')
     check(variables.GameCardH==height,'Final page moved the footer')
     ToggleCategory(category('Utilities'))
-    check(visible('Discord')==5 and not visible('Game 9'),'Switching category left stale tiles')
+    check(visible('Discord')==9 and not visible('Game 9'),'Switching category left stale tiles')
     ToggleCategory(category('RPG & Adventure'))
-    check(visible('Game 9')==5,'Category page not remembered')
-    reload(); check(visible('Game 9')==5,'Category page did not survive refresh')
+    check(visible('Game 9')==9,'Category page not remembered')
+    reload(); check(visible('Game 9')==9,'Category page did not survive refresh')
     ToggleCategory(category('RPG & Adventure'))
-    check(hidden.GameTile5Hit and hidden.MeterPageNext,'Collapsing did not hide grid and pager')
-    reload(); check(hidden.GameTile5Hit,'Collapsed view did not persist')
+    check(hidden.GameTile9Hit and hidden.MeterPageNext,'Collapsing did not hide grid and pager')
+    reload(); check(hidden.GameTile9Hit,'Collapsed view did not persist')
     ToggleCategory(category('RPG & Adventure')); ChangePage(-1)
-    OpenTileMenu(5); PinSelectedGame()
+    OpenTileMenu(9); PinSelectedGame()
     check(visible('The Witcher 3: Wild Hunt - Complete Edition')==1,'Pinned game not shown in shelf')
-    check(options.GameTile5Label.Text=='Game 2','Pinned game duplicated in its category')
-    Toggle(3); Toggle(4); Toggle(5); Toggle(6)
-    check(options.MeterHint.Text:find('Four favorites maximum',1,true),'Favorite limit not enforced')
-    check(hidden.GameTile4Hit==false,'Fourth favorite missing')
+    check(options.GameTile9Label.Text=='Game 2','Pinned game duplicated in its category')
+    Toggle(3); Toggle(4); Toggle(5); Toggle(6); Toggle(7); Toggle(8); Toggle(9); Toggle(10)
+    check(options.MeterHint.Text:find('8 favorites maximum',1,true),'Favorite limit not enforced')
+    check(hidden.GameTile8Hit==false,'Eighth favorite missing')
+    check(tonumber(options.GameTile5Hit.X)==24 and tonumber(options.GameTile5Hit.Y)==180,'Second row of favorites positioned incorrectly')
     local favoritePath=scratch .. '/Favorites.txt'
-    reload(); check(options.MeterHint.Text:find('4/4',1,true),'Pins not saved')
+    reload(); check(options.MeterHint.Text:find('8/8',1,true),'Pins not saved')
     local initialOrder=contents(favoritePath)
     OpenTileMenu(1)
     check(options.Rainmeter.ContextTitle11=='Move favorite right' and options.Rainmeter.ContextTitle12=='',
@@ -114,12 +140,16 @@ function RunWidgetTests(root,scratch)
     MoveFavorite(-1)
     check(options.GameTile1Label.Text=='The Witcher 3: Wild Hunt - Complete Edition' and contents(favoritePath)==initialOrder,
         'Boundary MoveFavorite(-1) on first slot altered visible or saved order')
-    OpenTileMenu(4)
+    OpenTileMenu(8)
     check(options.Rainmeter.ContextTitle11=='Move favorite left' and options.Rainmeter.ContextTitle12=='',
         'Last favorite slot offered Move favorite right')
     MoveFavorite(1)
-    check(options.GameTile4Label.Text=='Game 4' and contents(favoritePath)==initialOrder,
+    check(options.GameTile8Label.Text=='Game 8' and contents(favoritePath)==initialOrder,
         'Boundary MoveFavorite(1) on last slot altered visible or saved order')
+    OpenTileMenu(4); MoveFavorite(1)
+    check(options.GameTile4Label.Text=='Game 5' and options.GameTile5Label.Text=='Game 4','Cross-row MoveFavorite right failed')
+    OpenTileMenu(5); MoveFavorite(-1)
+    check(options.GameTile4Label.Text=='Game 4' and options.GameTile5Label.Text=='Game 5','Cross-row MoveFavorite left failed')
     SuiteMenu()
     check(options.Rainmeter.ContextTitle=='Size: Compact' and options.Rainmeter.ContextTitle18=='Blur: Off' and
         options.Rainmeter.ContextTitle19=='---' and options.Rainmeter.ContextTitle20=='Show hidden games' and
@@ -151,7 +181,7 @@ function RunWidgetTests(root,scratch)
     check(options.GameTile1Label.Text=='Game 2','Reordered game favorites did not persist')
     OpenTileMenu(2); MoveFavorite(-1)
     check(options.GameTile1Label.Text=='The Witcher 3: Wild Hunt - Complete Edition','MoveFavorite left did not restore order')
-    OpenTileMenu(2); PinSelectedGame(); check(options.MeterHint.Text:find('3/4',1,true),'Tile unpin failed')
+    OpenTileMenu(2); PinSelectedGame(); check(options.MeterHint.Text:find('7/8',1,true),'Tile unpin failed')
     library(12,true,true); reload()
     check(contents(favoritePath):find('steam:101',1,true),'Path pins did not migrate to stable IDs')
     local launched=commands('MeasureLaunch')
@@ -187,43 +217,73 @@ function RunWidgetTests(root,scratch)
     -- Search is independent of the selected category, favorites and case.
     ToggleCategory(category('Utilities'))
     measures.MeasureSearchValue={value=0,text='  THE WITCHER  '}; Filter()
-    check(visible('The Witcher 3: Wild Hunt - Complete Edition')==5,'Global literal search failed')
+    check(visible('The Witcher 3: Wild Hunt - Complete Edition')==9,'Global literal search failed')
+    check(hidden.MeterCategory1 and hidden.MeterCategory2,'Focused search did not hide category pills')
+    check(hidden.MeterFavoritesTitle==false and options.MeterFavoritesTitle.Text=='RESULTS  1','Focused search did not update header to RESULTS count')
+    check(tonumber(options.GameTile9Hit.Y)==108,'Focused search result did not move up to gridY 108')
     check(options.MeterSubtitle.Text=='1 match' and hidden.MeterClearSearch==false,'Search count or clear control missing')
     measures.MeasureSearchValue.text='Missing [literal] #title'; Filter()
     check(options.MeterSearch.Text=='  Missing \239\188\187literal\239\188\189 \239\188\131title','GameHub display did not escape brackets/hashes as valid UTF-8 fullwidth')
-    check(options.MeterSubtitle.Text=='0 matches' and hidden.GameTile5Hit and hidden.MeterEmpty==false,'Empty search left stale tiles')
-    ClearSearch(); check(visible('Discord')==5 and hidden.MeterClearSearch,'Search did not restore category')
+    check(options.MeterSubtitle.Text=='0 matches' and hidden.GameTile9Hit and hidden.MeterEmpty==false,'Empty search left stale tiles')
+    ClearSearch(); check(visible('Discord')==9 and hidden.MeterClearSearch,'Search did not restore category')
+    check(not hidden.MeterCategory1 and options.MeterFavoritesTitle.Text:find('FAVORITES',1,true),'ClearSearch did not restore categories and favorites header')
     variables.GameShowRecent='1'; reload()
+    check(options.MeterCategory1.W=='130' and options.MeterCategory2.W=='130' and options.MeterCategory2.Text:find('All Games',1,true),
+        'Recent and All Games did not pair on row 1')
     Launch(2); FinishLaunch(); ToggleCategory(category('Recent'))
-    check(visible('The Witcher 3: Wild Hunt - Complete Edition')==5,'Recent category did not update after successful launch')
+    check(visible('The Witcher 3: Wild Hunt - Complete Edition')==9,'Recent category did not update after successful launch')
     check(contents(scratch .. '/Recent.txt')=='steam:101\n','Recent identity not stored')
+    ToggleCategory(category('All Games'))
+    check(visible('Game 10')==9 and visible('Game 2')~=nil and not visible('Discord'),
+        'All Games did not list visible games alphabetically without Utilities')
+    ChangePage(1)
+    check(visible('The Witcher 3: Wild Hunt - Complete Edition')~=nil,'All Games page 2 missing Witcher 3')
+    ChangePage(-1)
+    check(options.MeterPagePrev.MouseActionCursor=='0' and options.MeterPageNext.MouseActionCursor=='1',
+        'Pager cursor state did not reflect page boundaries')
+    HoverControl('MeterBtnScan')
+    check(options.MeterBtnScan.FontColor=='#ColorAccent#','Control hover did not highlight SCAN')
+    LeaveControl('MeterBtnScan')
+    check(options.MeterBtnScan.FontColor=='#ColorSecondary#','LeaveControl did not restore SCAN color')
+    HoverControl('MeterCategory1')
+    check(options.MeterCategory1.FontColor=='#ColorAccent#','Control hover did not highlight category pill')
+    ResetHover()
+    check(options.MeterCategory1.FontColor=='#ColorSecondary#','ResetHover did not restore inactive category pill')
+    HoverControl('MeterPagePrev')
+    check(options.MeterPagePrev.FontColor=='#ColorMuted#','Disabled page prev should not highlight on hover')
+    LeaveControl('MeterPagePrev')
+    HoverControl('MeterPageNext')
+    check(options.MeterPageNext.FontColor=='#ColorAccent#','Enabled page next did not highlight on hover')
+    LeaveControl('MeterPageNext')
+    check(options.MeterPageNext.FontColor=='#ColorSecondary#','LeaveControl did not restore page next color')
     variables.UiScale='1.125'; Update()
-    check(tonumber(options.GameTile5Hit.X)==24*1.125,'Tile geometry did not react to scale change')
+    check(tonumber(options.GameTile9Hit.X)==24*1.125,'Tile geometry did not react to scale change')
     check(moves[#moves][1]==SKIN.x+98*1.125,'Scaled Notes right alignment incorrect')
     variables.UiScale='(1.125)'
     function SKIN:ReplaceVariables(value) return value end
     function SKIN:ParseFormula(value) return tonumber(value:match('^%(([%d.]+)%)$')) end
-    Setup(); check(tonumber(options.GameTile5Hit.X)==24*1.125,'Formula scale lost')
+    Setup(); check(tonumber(options.GameTile9Hit.X)==24*1.125,'Formula scale lost')
     variables.UiScale='1'; variables.GameMaxCardH='280'; variables.WORKAREAY='0'; variables.WORKAREAHEIGHT='620'
     SKIN.y=21; Update()
     check(tonumber(variables.GameCardH)<=280,'Compact tiles exceed screen cap')
     check(hidden.MeterFavoritesTitle,'Small display did not reclaim favorites shelf')
     ToggleCategory(category('Favorites'))
-    check(visible('Missing game 2')==5,'Compact view lost favorites access')
+    check(visible('Missing game 2')==9,'Compact view lost favorites access')
+    check(options.GameTile9Label.H=='16' and options.GameTile9Label.ClipString=='1','Compact tile labels did not clamp to 1 line')
     check(moves[#moves][2]+192<=620,'Compact Game Hub crowds Notes out of work area')
-    variables.GameMaxCardH='480'; variables.WORKAREAHEIGHT='1080'; Update()
+    variables.GameMaxCardH='540'; variables.WORKAREAHEIGHT='1080'; Update()
     check(visible('Missing game 2')==1,'Favorites shelf did not return after resize')
     variables.BlurTightFrame='1'; Update()
     check(tonumber(options.GameTile1Hit.X)==16,'Tight frame did not shift GameHub tile X')
     variables.BlurTightFrame='0'; Update()
     variables.UiAnimations='1'; measures.MeasureAnimPower={value=1,text='1'}
     HoverTile(1)
-    check(options.GameTile1Hit.SolidColor=='235,170,0,4','Hover animation did not start at alpha 4')
+    check(options.GameTile1Hit.Shape:find('Fill Color 235,170,0,4',1,true),'Hover animation did not start at alpha 4')
     check(calls[#calls][1]=='!CommandMeasure' and calls[#calls][2]=='MeasureHoverAnim' and calls[#calls][3]=='Execute 1','Hover animation did not execute ActionList1')
-    AnimStep(); check(options.GameTile1Hit.SolidColor=='235,170,0,8','AnimStep did not advance hover alpha')
-    AnimStep(); AnimStep(); AnimStep(); check(options.GameTile1Hit.SolidColor=='235,170,0,20','AnimStep did not reach target hover alpha')
+    AnimStep(); check(options.GameTile1Hit.Shape:find('Fill Color 235,170,0,8',1,true),'AnimStep did not advance hover alpha')
+    AnimStep(); AnimStep(); AnimStep(); check(options.GameTile1Hit.Shape:find('Fill Color 235,170,0,20',1,true),'AnimStep did not reach target hover alpha')
     LeaveTile(1); measures.MeasureAnimPower={value=0,text='0'}
-    HoverTile(1); check(options.GameTile1Hit.SolidColor=='235,170,0,20','Battery saver did not bypass hover animation')
+    HoverTile(1); check(options.GameTile1Hit.Shape:find('Fill Color 235,170,0,20',1,true),'Battery saver did not bypass hover animation')
     LeaveTile(1); variables.UiAnimations='0'; measures.MeasureAnimPower=nil
     print('PASS: Search/clear, recent category, formula scaling, compact favorites, tight framing, hover animations and screen-aware Notes docking')
 
@@ -279,11 +339,66 @@ function RunWidgetTests(root,scratch)
                 'Data-only GameList.inc should not emit legacy meter hide bangs')
         end
         ToggleCategory(category('RPG & Adventure'))
-        check(visible('Data Only RPG')==5,'Data-only GameList.inc did not load RPG game tile')
+        check(visible('Data Only RPG')==9,'Data-only GameList.inc did not load RPG game tile')
         ToggleCategory(category('Platforms'))
-        check(visible('Steam')==5,'Data-only GameList.inc did not load Platforms tile')
+        check(visible('Steam')==9,'Data-only GameList.inc did not load Platforms tile')
+
+        -- Pinning Platforms (Steam) and Utilities (Discord), icon key fallback, launch, reorder, unavailable pin, and GameFavoriteLimit override.
+        local iconFixture = scratch .. '/GameIcons.inc'
+        write(iconFixture, 'GameIconSteam=C:\\icons\\steam.png\nGameIconDiscord=C:\\icons\\discord.png\n')
+        write(favoritePath, '')
+        local origOpen = io.open
+        io.open = function(p, m)
+            if p == root .. '/@Resources/Cache/GameIcons.inc' then return origOpen(iconFixture, m) end
+            return origOpen(p, m)
+        end
+        reload()
+        check(visible('Steam')==9,'Platforms category missing Steam')
+        OpenTileMenu(9)
+        check(options.Rainmeter.ContextTitle3=='Pin to favorites' and options.Rainmeter.ContextTitle4=='',
+            'Platform menu offered Pin or game-only actions incorrectly')
+        PinSelectedGame()
+        check(visible('Steam')==1 and hidden.GameTile9Hit,'Pinned Steam did not move to Favorites shelf')
+        check(options.GameTile1Icon.ImageName=='C:\\icons\\steam.png','Pinned Steam lost GameIconSteam icon fallback')
+        check(hidden.MeterEmpty==false and options.MeterEmpty.Text=='No unpinned items in this category.',
+            'Empty unpinned Platforms message incorrect')
+        check(contents(favoritePath):find('platform:steam\tSteam\tsteam://open/main',1,true),
+            'Pinned Steam did not persist platform:steam ID')
+        reload()
+        check(visible('Steam')==1,'Pinned Steam did not survive reload')
+        local launchesBefore, callsBefore = commands('MeasureLaunch'), #calls
+        LaunchTile(1)
+        check(commands('MeasureLaunch')==launchesBefore,'Platform favorite invoked game launcher process')
+        check(calls[callsBefore+1][1]=='["steam://open/main"]',
+            'Platform favorite did not dispatch Rainmeter action')
+        ToggleCategory(category('Utilities'))
+        OpenTileMenu(9); PinSelectedGame()
+        check(visible('Discord')==2,'Pinned Discord utility missing from Favorites')
+        OpenTileMenu(1); MoveFavorite(1)
+        check(visible('Discord')==1 and visible('Steam')==2,'Reordering pinned Platform/Utility failed')
+        reload()
+        check(visible('Discord')==1 and visible('Steam')==2,'Reordered Platform/Utility did not persist')
+        OpenTileMenu(2); PinSelectedGame()
+        check(visible('Steam')==nil or visible('Steam')>8,'Unpinning Steam left it in Favorites')
+        ToggleCategory(category('Platforms'))
+        check(visible('Steam')==9,'Unpinned Steam did not return to Platforms')
+        write(favoritePath, 'utility:discord\tDiscord\t#pathDiscord#\nplatform:removed\tOld Launcher\tD:\\old.exe\n')
+        reload()
+        check(options.GameTile2Icon.ImageAlpha=='100','Unavailable platform favorite is not dimmed')
+        local callsBeforeMissing = #calls
+        LaunchTile(2)
+        check(options.MeterHint.Text:find('unavailable',1,true),'Unavailable platform favorite did not report unavailable')
+        for i=callsBeforeMissing+1,#calls do
+            check(calls[i][1]~='["D:\\old.exe"]' and calls[i][2]~='MeasureLaunch','Unavailable platform favorite dispatched an action')
+        end
+        OpenTileMenu(2); PinSelectedGame()
+        check(visible('Old Launcher')==nil,'Unavailable platform favorite could not be unpinned')
+        variables.GameFavoriteLimit='4'; reload()
+        check(options.MeterFavoritesTitle.Text:find('1 / 4',1,true),'Custom GameFavoriteLimit override did not apply')
+        variables.GameFavoriteLimit=nil
+        io.open = origOpen
     end
-    print('PASS: Durable game hide/restore, data-only GameList.inc loading and category overrides without rescanning')
+    print('PASS: Durable game hide/restore, data-only GameList.inc loading, platform/utility pinning and category overrides without rescanning')
 
     dofile(root .. '/@Resources/Battery.lua')
     local power, label, text, present = DescribeBattery(76, 1, 1, -1, 'Unknown')
