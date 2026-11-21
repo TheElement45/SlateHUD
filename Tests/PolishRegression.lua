@@ -204,6 +204,29 @@ function TestLayout(root, scratch)
     end
     vars['@'] = savedAt
     vars.LayoutMode = nil
+    do
+        local beforeCompact = #calls
+        SetMediaHeight(76)
+        local compactVis, compactApps, compactRefresh
+        for i = beforeCompact + 1, #calls do
+            local c = calls[i]
+            if c[1] == '!Move' and c[4] == 'SlateHUD\\Visualizer' then compactVis = c[3] end
+            if c[1] == '!Move' and c[4] == 'SlateHUD\\Apps' then compactApps = c[3] end
+            if c[1] == '!RefreshGroup' then compactRefresh = true end
+        end
+        check(compactVis ~= nil and compactApps ~= nil and not compactRefresh,
+            'SetMediaHeight(76) did not reposition docked skins smoothly')
+        local beforeFull = #calls
+        SetMediaHeight(140)
+        local fullVis, fullApps
+        for i = beforeFull + 1, #calls do
+            local c = calls[i]
+            if c[1] == '!Move' and c[4] == 'SlateHUD\\Visualizer' then fullVis = c[3] end
+            if c[1] == '!Move' and c[4] == 'SlateHUD\\Apps' then fullApps = c[3] end
+        end
+        check(fullVis ~= nil and fullApps ~= nil and fullVis > compactVis and fullApps > compactApps,
+            'SetMediaHeight(140) did not restore docked Visualizer and Apps Y positions')
+    end
     os.time=realTime
     print('PASS: Fitted single-row laptop layouts, unchanged external size, monitor offsets, display-change refresh and no refresh loop')
 end
@@ -253,6 +276,7 @@ function TestGpu(root,scratch)
     check(options.meterBarCPU.BarColor=='#ColorWarn#' and options.meterBarRAM.BarColor=='#ColorCrit#','CPU/RAM threshold severity did not update')
     check(store.write(gpuPath,('55, 2048, 8192, 55, 45, 30\nUPDATED=%d\nPAGEFILE=1932735283,2147483648'):format(now)),'Active GPU fixture failed')
     Update()
+    check(vars.PagefilePct=='90.0','Active pagefile sample did not publish PagefilePct')
     check(options.meterValueSWAP.Text=='90% (1.8 / 2.0 GB)' and options.meterBarSWAP.BarColor=='#ColorWarn#','Pagefile used/total GB and severity did not update')
     check(vars.GpuUsage=='55' and options.meterHistory.MeasureName2=='measureGPU' and
         options.meterHistory.LineColor2=='130,170,255,230' and
@@ -260,6 +284,7 @@ function TestGpu(root,scratch)
         'Active GPU sample was not bound to history chart')
     check(store.write(gpuPath,('55, 2048, 8192, 55, 45, 30\nUPDATED=%d\nPAGEFILE=1932735283,2147483648'):format(now - 20)),'Expired GPU fixture failed')
     Update()
+    check(vars.PagefilePct=='-1','Expired pagefile sample did not reset PagefilePct')
     check(options.meterValueSWAP.Text=='[measureSWAPPct:0]%' and options.meterBarSWAP.BarColor=='#colorBar#','Expired pagefile sample did not fall back to measureSWAPPct')
     check(options.meterValueGPU.Text=='Unavailable' and options.meterHistory.MeasureName2=='' and
         options.meterHistory.LineColor2=='0,0,0,0' and
@@ -325,7 +350,7 @@ function TestGpu(root,scratch)
         check(store.write(gpuPath, ('-1, -1, -1, -1, -1, -1\nUPDATED=%d\nCPUTEMP=65|Core (Tctl/Tdie)\nLHMGPU=42, 2048, 8192, 61, 145, 1450, RPM'):format(now)),
             'Unavailable NVML + LHM GPU fixture failed')
         Update()
-        check(options.meterValueGPU.Text == '42% (61[\\x00B0]C)' and options.meterValueVRAM.Text == '2.0 / 8.0 GB',
+        check(options.meterValueGPU.Text == '42% (61[\\x00B0]C)' and options.meterValueVRAM.Text == '25% (2.0 / 8.0 GB)',
             'Auto fallback to LHM GPU failed')
         check(options.meterValueGPU.ToolTipText:find('Source: LibreHardwareMonitor', 1, true) and
             options.meterValueGPU.ToolTipText:find('145 W', 1, true) and
@@ -505,15 +530,17 @@ function TestMedia(root,scratch,entrySource)
     health(0,true)
     local SKIN={}
     function SKIN:GetVariable(name,default)
+        if variables[name]~=nil then return variables[name] end
         if name=='@' then return root..'/@Resources/' end
         if name=='MediaHealthFile' then return path end
-        if name=='MediaStatusFile' then return statusPath end; if variables[name]~=nil then return variables[name] end
+        if name=='MediaStatusFile' then return statusPath end
         return default
     end
-    function SKIN:Bang(command,a,b,c)
-        calls[#calls+1]={command,a,b,c}
+    function SKIN:Bang(command,a,b,c,d)
+        calls[#calls+1]={command,a,b,c,d}
         if command=='!SetOption' then options[a]=options[a] or {};options[a][b]=c
         elseif command=='!SetVariable' then variables[a]=b
+        elseif command=='!HideMeter' or command=='!ShowMeter' then hidden[a]=command=='!HideMeter'
         elseif command=='!HideMeterGroup' or command=='!ShowMeterGroup' then hidden[a]=command=='!HideMeterGroup' end
     end
     local entry=setmetatable({}, {__index=_G})
@@ -551,15 +578,30 @@ function TestMedia(root,scratch,entrySource)
         if name=='MeasureSMTCCmd' then return {GetStringValue=function() return cmdOutput end} end
     end
     entry.FinishControl()
-    check(variables.MediaSession=='Command failed' and options.MeterNextPlayer.FontColor=='#ColorCrit#' and
-        options.MeterNextPlayer.ToolTipText=='Could not reset player preference',
-        'Reset player failure was not surfaced in the UI')
+    check(options.MeterAudioPillText and options.MeterAudioPillText.Text=='Could not reset player preference' and
+        options.MeterAudioPillText.FontColor=='#ColorCrit#' and
+        options.MeterAudioPillBg.ToolTipText=='Could not reset player preference',
+        'Reset player failure was not surfaced in the audio pill')
+    do
+        local realTime = os.time
+        local mediaClock = realTime()
+        os.time = function() return mediaClock end
+        cmdOutput = 'MEDIA:ERROR Transient toast'
+        entry.FinishControl()
+        check(options.MeterAudioPillText.Text=='Transient toast' and options.MeterAudioPillText.FontColor=='#ColorCrit#',
+            'Transient error toast was not displayed')
+        mediaClock = mediaClock + 5
+        Update()
+        check(options.MeterAudioPillText.FontColor=='#ColorSecondary#' and options.MeterAudioPillText.Text=='%1',
+            'Transient error toast did not auto-clear after 4s')
+        os.time = realTime
+    end
     cmdOutput = ''
     check(store.write(statusPath,'TITLE=Delayed Track||ARTIST=Artist||STATE=1||DUR=02:30||PLAYER=Spotify||CAPS=1,1,1,1'),
         'Delayed media snapshot fixture failed')
     entry.FinishControl()
     check(variables.MediaTitle=='Delayed Track' and variables.MediaSession=='Spotify' and
-        options.MeterNextPlayer.FontColor=='#ColorSecondary#',
+        options.MeterAudioPillText.FontColor=='#ColorSecondary#',
         'FinishControl did not redraw immediately from published command snapshot')
     text='TITLE=Stopped track||STATE=0||DUR=03:12||PLAYER=Brave||CAPS=1,1,1,1';sample()
     Control('playpause');check(options.MeasureSMTCCmd.Parameter=='playpause','Stopped session was mistaken for no player')
@@ -579,8 +621,16 @@ function TestMedia(root,scratch,entrySource)
             if cmd[1]=='!CommandMeasure' and cmd[2]=='MeasureUiAnim' and cmd[3]=='Execute 1' then exec1=true end
         end
         check(exec1,'Seek did not trigger progress pulse animation')
+        entry.PulseProgress(true)
+        check(options.MeterProgressBar and options.MeterProgressBar.Shape2 and
+            options.MeterProgressBar.Shape2:find('#ColorPrimary#',1,true) and
+            options.MeterProgressBar.Shape2:find('(6*#UiScale#)',1,true),
+            'PulseProgress did not expand bar and highlight #ColorPrimary#')
         entry.RestoreProgress()
-        check(options.MeterProgressBar and options.MeterProgressBar.BarColor=='#ColorAccent#','RestoreProgress did not reset bar color')
+        check(options.MeterProgressBar and options.MeterProgressBar.Shape2 and
+            options.MeterProgressBar.Shape2:find('#ColorAccent#',1,true) and
+            options.MeterProgressBar.Shape2:find('(4*#UiScale#)',1,true),
+            'RestoreProgress did not reset rounded bar color and height')
         calls={}
         entry.FlashVolume()
         local exec2=false
@@ -596,10 +646,14 @@ function TestMedia(root,scratch,entrySource)
         variables.UiAnimations=nil; variables.UiAnimationsBatterySaver=nil; SKIN.GetMeasure=origMeasure
     end
     health(20,true); Update()
-    check(hidden.MediaTimeline and options.MeterNextPlayer.MouseActionCursor=='0','Stale heartbeat left playback controls active')
+    check(hidden.MediaTimeline and options.MeterPlayPauseButton.MouseActionCursor=='0' and
+        options.MeterTrackTitle.FontColor=='#ColorWarn#',
+        'Stale heartbeat left playback controls active')
     local before=#calls; Control('nextplayer'); check(#calls==before,'Stale helper accepted playback commands')
     health(0,true); Update()
-    check(not hidden.MediaTimeline and options.MeterNextPlayer.MouseActionCursor=='1','Unchanged media did not recover with fresh heartbeat')
+    check(not hidden.MediaTimeline and options.MeterPlayPauseButton.MouseActionCursor=='1' and
+        options.MeterTrackTitle.FontColor=='#ColorPrimary#',
+        'Unchanged media did not recover with fresh heartbeat')
     local unchanged=#calls; Update()
     check(#calls==unchanged,'Unchanged media republished the UI')
     options.MeterPrevButton.FontColor='#ColorAccent#'
@@ -609,6 +663,118 @@ function TestMedia(root,scratch,entrySource)
         'Play/Pause hover did not contrast with resting #ColorAccent#')
     check(options.MeterPrevButton.MouseOverAction and options.MeterPrevButton.MouseOverAction:find('#ColorAccent#',1,true),
         'Prev hover did not highlight with #ColorAccent#')
+
+    -- Sanitization, remaining-time toggle, shuffle/repeat, volume states, ArtClick, cover accent, compact idle, and context menu 19-25
+    text='TITLE=Song [Official Video] #1||ARTIST=Band #2||ALBUM=Live [2026]||STATE=1||POS=01:00||DUR=03:12||POSSEC=60||DURSEC=192||PROG=31||PLAYER=Spotify.exe||PLAYERNAME=Spotify||LOCKED=1||SESSIONS=2||SESSIONLIST=Spotify.exe~Spotify;msedge.exe~Edge||CAPS=1,1,1,1,1,1||SHUFFLE=1||REPEAT=1||ACCENT=120,180,255'
+    sample()
+    check(variables.MediaTitle=='Song \239\188\187Official Video\239\188\189 \239\188\1311' and
+        variables.MediaArtist=='Band \239\188\1312' and
+        not options.MeterTrackTitle.ToolTipText:find('#1',1,true),
+        'Rainmeter syntax characters (#, [, ]) were not escaped in media metadata')
+    check(hidden.MeterShuffleButton==false and hidden.MeterRepeatButton==false,
+        'Shuffle and repeat buttons were not shown during active playback')
+    check(options.MeterShuffleButton.FontColor=='#ColorAccent#' and
+        options.MeterRepeatButton.Text=='[\\xE8ED]' and
+        options.MeterRepeatButton.FontColor=='#ColorAccent#',
+        'Active shuffle or repeat-track indicator did not render')
+    Control('shuffle'); check(options.MeasureSMTCCmd.Parameter=='shuffle','Shuffle command was not dispatched')
+    Control('repeat'); check(options.MeasureSMTCCmd.Parameter=='repeat','Repeat command was not dispatched')
+    entry.ToggleRemaining()
+    check(variables.MediaDuration=='-02:12','ToggleRemaining did not display remaining duration')
+    entry.ToggleRemaining()
+    check(variables.MediaDuration=='03:12','Second ToggleRemaining did not restore total duration')
+    entry.HoverSeek(true)
+    check(options.MeterProgressBar.Shape3:find('#ColorPrimary#',1,true),'HoverSeek did not reveal scrub knob')
+    entry.HoverSeek(false)
+    check(options.MeterProgressBar.Shape3:find('0,0,0,0',1,true),'HoverSeek(false) did not hide scrub knob')
+    entry.ArtClick()
+    check(options.MeasureSMTCCmd.Parameter=='focusplayer','Active ArtClick did not dispatch focusplayer')
+
+    do
+        local origMeasure=SKIN.GetMeasure
+        local devName, devVol = 'Headphones (WH-1000XM5)', 25
+        function SKIN:GetMeasure(name)
+            if name=='MeasureVolumeRaw' then
+                return {GetStringValue=function() return devName end, GetValue=function() return devVol end}
+            end
+            return origMeasure and origMeasure(self,name)
+        end
+        entry.SyncAudio()
+        check(options.MeterVolume.Text=='25%' and options.MeterVolIcon.Text=='[\\xE993]' and
+            options.MeterAudioPillIcon.Text=='[\\xE7F6]' and options.MeterAudioPillText.Text=='Headphones (WH-1000XM5)',
+            'Stepped low volume or headphone glyph failed')
+        devName, devVol = 'Speakers (Realtek)', 85
+        entry.SyncAudio()
+        check(options.MeterVolume.Text=='85%' and options.MeterVolIcon.Text=='[\\xE995]' and
+            options.MeterAudioPillIcon.Text=='[\\xE7F5]',
+            'Stepped high volume or speaker glyph failed')
+        devName, devVol = 'Unavailable', 0
+        entry.SyncAudio()
+        check(options.MeterVolume.Text=='N/A' and options.MeterVolIcon.Text=='[\\xE74F]' and
+            options.MeterVolume.FontColor=='#ColorMuted#' and options.MeterAudioPillText.Text=='No audio device',
+            'Unavailable audio device was not surfaced as N/A')
+        SKIN.GetMeasure=origMeasure
+    end
+
+    do
+        local savedAt = variables['@']
+        variables['@'] = scratch .. '/'
+        local visCall, accentWrite
+        calls = {}
+        entry.ToggleCoverAccent()
+        for _, c in ipairs(calls) do
+            if c[1] == '!WriteKeyValue' and c[3] == 'MediaCoverAccent' and c[4] == '1' then accentWrite = c[5] end
+            if c[1] == '!CommandMeasure' and c[2] == 'MeasureVisualState' and tostring(c[3]):find("SetCoverAccent('120,180,255')", 1, true) then
+                visCall = true
+            end
+        end
+        check(accentWrite == scratch .. '/UserSettings.inc' and visCall,
+            'ToggleCoverAccent did not persist to UserSettings.inc or notify Visualizer')
+        check(options.MeterProgressBar.Shape2:find('120,180,255,255', 1, true) and
+            options.MeterPlayPauseButton.FontColor=='120,180,255,255' and
+            options.MeterPlayBg.Shape:find('120,180,255,42', 1, true),
+            'Active cover accent did not tint NowPlaying controls')
+        entry.ToggleCoverAccent()
+        check(variables.MediaCoverAccent=='0' and options.MeterPlayPauseButton.FontColor=='#ColorAccent#',
+            'Disabling cover accent did not restore theme colors')
+
+        entry.SuiteMenu()
+        check(options.Rainmeter.ContextTitle19=='---' and options.Rainmeter.ContextTitle20=='Focus player' and
+            options.Rainmeter.ContextTitle22=='Lock player (On)' and options.Rainmeter.ContextTitle23=='Switch player...' and
+            options.Rainmeter.ContextTitle24=='Album art accent (Off)' and options.Rainmeter.ContextTitle25=='Compact idle mode (Off)' and
+            calls[#calls][1]=='!SkinMenu',
+            'SuiteMenu did not populate NowPlaying slots 19..25 cleanly')
+        entry.OpenPlayerPicker()
+        check(options.Rainmeter.ContextTitle=='* Spotify [Locked]' and options.Rainmeter.ContextTitle2=='Edge' and
+            calls[#calls][1]=='!SkinCustomMenu',
+            'OpenPlayerPicker did not build custom player selection menu')
+        entry.SelectPlayerIndex(2)
+        check(options.MeasureSMTCCmd.Parameter=='selectplayer msedge.exe',
+            'SelectPlayerIndex did not dispatch selectplayer command')
+
+        entry.ToggleCompactIdle()
+        check(variables.MediaCompactIdle=='1', 'ToggleCompactIdle did not enable compact mode')
+        text='TITLE=No Track Playing||STATE=0||DUR=00:00||CAPS=0,0,0,0,0,0'; sample()
+        local compactMove
+        for _, c in ipairs(calls) do
+            if c[1] == '!CommandMeasure' and c[2] == 'MeasureLayout' and c[3] == 'SetMediaHeight(76)' then compactMove = true end
+        end
+        check(hidden.MediaFull and hidden.MediaCompact==false and hidden.MeterShuffleButton and hidden.MeterRepeatButton and
+            options.MeterBackground.Shape:find('#MediaCompactCardH#', 1, true) and
+            options.MeterAudioPillBg.Y=='((62+#CardShiftY#)*#UiScale#)' and compactMove,
+            'MediaCompactIdle did not shrink idle card, reposition pill, or notify Layout.lua')
+        entry.ArtClick()
+        check(calls[#calls][2]=='MeasureOpenMusic','Idle ArtClick did not open MusicApp')
+        text='TITLE=Back Live||STATE=1||DUR=02:00||PLAYER=Spotify.exe||CAPS=1,1,1,1,0,0'; sample()
+        check(hidden.MediaFull==false and hidden.MediaCompact and
+            options.MeterShuffleButton.FontColor=='#ColorMuted#' and
+            options.MeterBackground.Shape:find('#MediaCardH#', 1, true),
+            'Returning to active playback did not restore full card height or dim unsupported shuffle')
+        local beforeUnsupported=#calls; Control('shuffle'); check(#calls==beforeUnsupported,'Unsupported shuffle sent a command')
+        entry.ToggleCompactIdle()
+        variables['@'] = savedAt
+    end
+
     assert(os.remove(statusPath)); Update()
     check(hidden.MediaTimeline,'Missing media snapshot retained the old track')
 
@@ -802,12 +968,38 @@ function TestVisualizer(root,scratch)
     vars.VisualMode='1'; dofile(root..'/@Resources/Visualizer.lua'); Setup()
     Update()
     check(blurType=='None','Hidden idle visualizer did not suppress MeasureBlur')
-    vars.BlurFile=''; SKIN.Bang=origBang
+    vars.BlurFile=''; vars.VisualizerHideIdle='0'; SKIN.Bang=origBang
+    do
+        vars.VisualMode='0'; vars.MediaCoverAccent='1'
+        local barGrad, baseGrad
+        local origBangAcc = SKIN.Bang
+        function SKIN:Bang(cmd,a,b,c)
+            if cmd=='!SetOption' and a=='MeterBars' and b=='Grad' then barGrad=c end
+            if cmd=='!SetOption' and a=='MeterStaticBaseline' and b=='Grad' then baseGrad=c end
+            return origBangAcc(self,cmd,a,b,c)
+        end
+        local origMeasureAcc = SKIN.GetMeasure
+        function SKIN:GetMeasure(name)
+            if name=='MeasureMediaBridge' then
+                return {GetStringValue=function() return 'STATE=1||PLAYER=Spotify||ACCENT=100,150,255' end}
+            end
+            return origMeasureAcc(self,name)
+        end
+        dofile(root..'/@Resources/Visualizer.lua'); Setup()
+        check(barGrad and barGrad:find('100,150,255,255',1,true) and baseGrad and baseGrad:find('100,150,255,64',1,true),
+            'Setup did not apply cover accent gradient from MeasureMediaBridge')
+        SetCoverAccent('')
+        check(barGrad == vars.VisualizerGradient, 'Clearing cover accent did not restore VisualizerGradient')
+        SetCoverAccent('200,80,120')
+        check(barGrad and barGrad:find('200,80,120,255',1,true), 'SetCoverAccent did not update MeterBars gradient')
+        vars.MediaCoverAccent='0'; SKIN.Bang=origBangAcc; SKIN.GetMeasure=origMeasureAcc
+    end
     os.time=realTime
     print('PASS: Silent idle, audio wake-up, battery animation and AC recovery')
 end
 
-function TestDisks(root)
+function TestDisks(root, scratch)
+    local function check(v, m) if not v then error(m, 2) end end
     dofile(root..'/@Resources/Disks.lua')
     local function severity(total,free,percent)
         return DiskSeverity(total,free,percent,85,95,20,5)
@@ -818,5 +1010,115 @@ function TestDisks(root)
     assert(severity(1000e9,21e9,95)=='critical','Percentage warning did not take precedence')
     assert(severity(100e9,21e9,84)=='normal','Safe drive triggered a warning')
     assert(DiskSeverity(100e9,1,1,85,95,0,0)=='normal','Disabled thresholds triggered a warning')
-    print('PASS: Decimal disk thresholds, highest severity and missing drives')
+
+    check(FormatDiskSize(10 * 1073741824, true) == '10.0 GB', 'Binary GB formatting failed')
+    check(FormatDiskSize(1024 * 1073741824, true) == '1.00 TB', 'Binary TB rollover failed')
+    check(FormatDiskSize(12 * 1024 * 1073741824, true) == '12.0 TB', 'Binary large TB formatting failed')
+    check(FormatDiskSize(10e9, false) == '10.0 GB', 'Decimal GB formatting failed')
+    check(FormatDiskSize(1000e9, false) == '1.00 TB', 'Decimal TB rollover failed')
+    check(FormatDriveLabel('D:', 'Local Disk') == 'D:\\', 'Local Disk noise was not stripped')
+    check(FormatDriveLabel('D:', '  local disk ') == 'D:\\', 'Case-insensitive Local Disk noise was not stripped')
+    check(FormatDriveLabel('C:', '') == 'C:\\', 'Empty label did not produce bare drive')
+    check(FormatDriveLabel('E:', 'Games [SSD] #1') == 'E:\\ Games \239\188\187SSD\239\188\189 \239\188\1311',
+        'Drive label did not sanitize Rainmeter syntax characters')
+    check(FormatDiskValue(48, 271.5 * 1073741824, 'both', true) == '48% (271.5 GB free)',
+        'Combined disk value formatting failed')
+    check(FormatDiskValue(48, 271.5 * 1073741824, 'free', true) == '271.5 GB free',
+        'Free-only disk value formatting failed')
+
+    local store = dofile(root .. '/@Resources/FileStore.lua')
+    local vars = {
+        ['@'] = scratch .. '/',
+        WarnDisk = '85', CritDisk = '95', WarnDiskFreeGB = '20', CritDiskFreeGB = '5',
+        DiskDisplayMode = 'both', DiskBinaryUnits = '1', DiskLogScale = '1',
+        disk1 = 'C:', disk2 = 'D:', disk3 = 'E:',
+        PreferredUiScale = '1.125', CurrentTheme = 'TokyoNight',
+        CardOpacity = '110', LayoutPlacement = 'auto', AcrylicBlur = 'None'
+    }
+    local measures = {
+        measureTotalDiskC = {value = 500 * 1073741824, text = ''},
+        measureFreeDiskC = {value = 250 * 1073741824},
+        measurePercentDiskC = {value = 50},
+        measureTotalDiskD = {value = 2000 * 1073741824, text = 'Local Disk'},
+        measureFreeDiskD = {value = 1024 * 1073741824},
+        measurePercentDiskD = {value = 49},
+        measureTotalDiskE = {value = 0, text = ''},
+        measureFreeDiskE = {value = 0},
+        measurePercentDiskE = {value = 0}
+    }
+    local options, calls = {}, {}
+    SKIN = {
+        GetVariable = function(_, k, d) return vars[k] ~= nil and vars[k] or d end,
+        GetMeasure = function(_, k)
+            local m = measures[k] or {value = 0, text = ''}
+            return {
+                GetValue = function() return m.value end,
+                GetStringValue = function() return m.text or '' end
+            }
+        end,
+        Bang = function(_, cmd, a, b, c, d)
+            calls[#calls + 1] = {cmd, a, b, c, d}
+            if cmd == '!SetOption' then
+                options[a] = options[a] or {}; options[a][b] = c
+            elseif cmd == '!SetVariable' then
+                vars[a] = tostring(b)
+            end
+        end
+    }
+    local function hasCall(cmd, a, b)
+        for _, c in ipairs(calls) do
+            if c[1] == cmd and (not a or c[2] == a) and (not b or c[3] == b) then return true end
+        end
+        return false
+    end
+
+    Update()
+    check(options.meterLabelDiskC.FontColor == '#ColorSecondary#', 'Drive C label did not use #ColorSecondary#')
+    check(options.meterLabelDiskD.Text == 'D:\\', 'Drive D did not strip Local Disk')
+    check(options.meterValueDiskC.Text == '50% (250.0 GB free)', 'Drive C combined text incorrect')
+    check(options.meterValueDiskD.Text == '49% (1.00 TB free)', 'Drive D binary TB rollover incorrect')
+    check(options.meterValueDiskE.Text == 'Not present' and options.meterLabelDiskE.FontColor == '#ColorMuted#',
+        'Missing Drive E state incorrect')
+    for _, m in ipairs({'meterLabelDiskE', 'meterValueDiskE', 'meterBarDiskE'}) do
+        check(hasCall('!DisableMouseAction', m, 'LeftMouseUpAction') and options[m].MouseActionCursor == '0',
+            'Missing Drive E click action not disabled on ' .. m)
+    end
+    for _, m in ipairs({'meterLabelDiskC', 'meterValueDiskC', 'meterBarDiskC'}) do
+        check(hasCall('!EnableMouseAction', m, 'LeftMouseUpAction') and options[m].MouseActionCursor == '1',
+            'Active Drive C click action not enabled on ' .. m)
+    end
+    check(options.Rainmeter.ContextTitle2 == '* Size: Readable' and
+        options.Rainmeter.ContextTitle13 == '* Theme: Tokyo Night' and
+        options.Rainmeter.ContextTitle20 == 'Disk display: % + free' and
+        options.Rainmeter.ContextTitle21 == 'Disk units: Binary (GiB)' and
+        options.Rainmeter.ContextTitle22 == 'Disk I/O scale: Log',
+        'Disks context menu sync or titles incorrect')
+
+    local unchanged = #calls
+    Update()
+    check(#calls == unchanged, 'Unchanged Disks update reissued bangs')
+
+    ToggleDisplayMode()
+    check(vars.DiskDisplayMode == 'free' and options.meterValueDiskC.Text == '250.0 GB free' and
+        options.meterLabelDiskC.W == '(100*#UiScale#)' and options.meterValueDiskC.W == '(84*#UiScale#)' and
+        options.Rainmeter.ContextTitle20 == 'Disk display: Free only',
+        'ToggleDisplayMode did not switch to free-only layout')
+    ToggleUnits()
+    check(vars.DiskBinaryUnits == '0' and options.meterValueDiskC.Text == '268.4 GB free' and
+        options.Rainmeter.ContextTitle21 == 'Disk units: Decimal (GB)',
+        'ToggleUnits did not switch to decimal GB')
+    ToggleIoScale()
+    check(vars.DiskLogScale == '0' and vars.DiskIoScaleText == 'Linear' and
+        options.Rainmeter.ContextTitle22 == 'Disk I/O scale: Linear' and
+        hasCall('!UpdateMeasure', 'measureDiskReadBar') and hasCall('!UpdateMeasure', 'measureDiskWriteBar'),
+        'ToggleIoScale did not switch to linear scale and update I/O bar measures')
+    local writtenKeys = {}
+    for _, c in ipairs(calls) do
+        if c[1] == '!WriteKeyValue' and c[5] == scratch .. '/UserSettings.inc' then writtenKeys[c[3]] = c[4] end
+    end
+    check(writtenKeys.DiskDisplayMode == 'free' and writtenKeys.DiskBinaryUnits == '0' and writtenKeys.DiskLogScale == '0',
+        'Disks toggles did not persist to UserSettings.inc')
+    check((store.read(scratch .. '/UserSettings.inc') or ''):find('[Variables]', 1, true),
+        'Disks toggles did not seed UserSettings.inc')
+    print('PASS: Decimal disk thresholds, highest severity, size/label formatting, menu sync and toggles')
 end

@@ -1,6 +1,6 @@
 -- Layout dimensions are logical pixels. Scaling applies to cards and targets,
 -- while placement uses Rainmeter's desktop coordinates, including negative origins.
-local last, cached, store, display, ctxMenu, lastBounds
+local last, cached, store, display, ctxMenu, lastBounds, mediaHeightOverride
 local scriptDir = type(debug) == 'table' and debug.getinfo and (debug.getinfo(1, 'S').source:match('^@?(.*[/\\])') or '') or ''
 local fullscreen = {}
 local configs = {'Root','Disks','Network','System','Games','Visualizer','Apps','Battery','Notes'}
@@ -17,7 +17,7 @@ local function layoutMetrics()
     local statCardH = num('StatCardH', 168)
     local batteryCardH = num('BatteryCardH', 110)
     local wideCardW = num('WideCardW', 320)
-    local mediaCardH = num('MediaCardH', 140)
+    local mediaCardH = mediaHeightOverride or num('MediaCardH', 140)
     local visualizerCardH = num('VisualizerCardH', 44)
     local frameW = num('CardFrameW', 16)
     local frameH = num('CardFrameH', 24)
@@ -235,7 +235,7 @@ local function apply(force)
     if skins then
         for _, name in ipairs(configs) do if skins[name:lower()] ~= nil then loaded[#loaded + 1] = name end end
     end
-    local signature = table.concat({cached,preferred,tostring(wrap),tostring(history),tostring(sysHistory),laptopScale,tostring(num('BlurTightFrame',0)),table.concat(loaded,',')},':')
+    local signature = table.concat({cached,preferred,tostring(wrap),tostring(history),tostring(sysHistory),laptopScale,tostring(num('BlurTightFrame',0)),tostring(mediaHeightOverride or ''),table.concat(loaded,',')},':')
     if not force and signature == last then return end
     last = signature
     local positions, _, scale = PlanLayout(bounds, preferred, wrap, history, laptopScale, sysHistory)
@@ -264,6 +264,15 @@ local function userSettingsPath()
     return ctxMenu.ensureUserSettings(SKIN)
 end
 function Apply() apply(true) end
+function SetMediaHeight(height)
+    local h = tonumber(height)
+    if h and h >= 48 and h <= 300 then
+        mediaHeightOverride = h
+    else
+        mediaHeightOverride = nil
+    end
+    apply(false)
+end
 function Toggle()
     SKIN:Bang('!WriteKeyValue','Variables','LayoutMode',num('LayoutMode',0)==1 and '0' or '1',userSettingsPath())
     SKIN:Bang('!RefreshGroup','SlateHUD')

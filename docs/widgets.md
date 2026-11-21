@@ -39,7 +39,7 @@ Every card's right-click context menu provides quick presets for:
 | `VisualizerBatterySaver` | `1` | Switches visualizer to `Economy.ini` (~15 fps) while on battery (`0` disables) |
 | `VisualizerHideIdle` | `0` | Hides the idle/paused visualizer card when silent (`1` hides, `0` shows baseline) |
 | `NetIPDisplay` | `measureIPMasked` | `measureIPMasked` (`•••.•••.•••.42`, reveal on hover) or `measureIP` (always visible) |
-| `NetAutoScale` | `1` | Automatically scale traffic bars to observed peak traffic (`0` uses fixed limits below) |
+| `NetAutoScale` | `1` | Automatically scale traffic bars to a decaying rolling peak (`0` uses fixed limits below) |
 | `maxDownload` / `maxUpload` | `125000000` | Fixed-mode bar ceilings in bytes/sec (`125000000` = 1 Gbps); `0` keeps that direction auto-scaled even in Fixed mode |
 | `NetPingEnabled` | `0` | Toggles periodic ping monitoring on the Network card (`0` or `1`; saved in `UserSettings.inc`) |
 | `NetHistory` / `SysHistory` | `0` / `0` | Compact 2-series history strips for Network traffic and System CPU/GPU load (`1` shows, `0` hides) |
@@ -50,10 +50,13 @@ Every card's right-click context menu provides quick presets for:
 | `WarnTemp` / `CritTemp` | `75` / `85` | CPU (when LHM temp active) & GPU temperature warning thresholds (°C) |
 | `WarnMem` / `CritMem` | `80` / `92` | VRAM, RAM, and pagefile usage warning thresholds (%) |
 | `WarnDisk` / `CritDisk` | `85` / `95` | Disk space used warning thresholds (%) |
-| `WarnDiskFreeGB` / `CritDiskFreeGB` | `20` / `5` | Decimal GB remaining thresholds on Disks (`1 GB = 1,000,000,000 bytes`; `0` disables). The stronger of percentage and free-space severity applies |
+| `WarnDiskFreeGB` / `CritDiskFreeGB` | `20` / `5` | Remaining GB thresholds on Disks (matches `DiskBinaryUnits` base; `0` disables). The stronger of percentage and free-space severity applies |
 | `WarnPing` / `CritPing` | `80` / `150` | Ping latency warning thresholds (ms) |
 | `WarnBatt` / `CritBatt` | `30` / `15` | Battery charge warning thresholds (%, low is bad while discharging) |
 | `disk1` / `disk2` / `disk3` | `C:` / `D:` / `E:` | Drive letters monitored by the Disks card |
+| `DiskDisplayMode` | `both` | Drive space text format (`both` shows `% used (free)`, `free` shows free space only) |
+| `DiskBinaryUnits` | `1` | Disk capacity unit base (`1` = binary GiB/TiB matching Windows Explorer & System, `0` = decimal GB/TB) |
+| `DiskLogScale` / `DiskActivityMax` | `1` / `1073741824` | Disk Read/Write bar scaling (`1` = logarithmic from 16 KiB/s to `DiskActivityMax`, `0` = linear) |
 | `LayoutPlacement` / `LayoutMode` | `auto` / `0` | Monitor routing (`auto`, `external`, `laptop`) and layout mode (`0` = fit one top row, `1` = manual shelf wrapping at `PreferredUiScale`) |
 | `GamesFolder` | `C:\Games` | Portable default folder scanned for standalone games (override locally in `UserSettings.inc`, e.g. `D:\Games`, which also holds `HoYoPlay\`) |
 | `GamesFolders` | Empty | Additional standalone folders separated by `\|` (primary `GamesFolder` remains included; duplicates removed) |
@@ -66,6 +69,8 @@ Every card's right-click context menu provides quick presets for:
 | `GameShowRecent` | `1` | Shows the Recent category in Game Hub (up to 4 launches from this widget; `0` hides it) |
 | `StatCardW` / `StatCardH` / `BatteryCardH` / `WideCardW` / `MediaCardH` / `VisualizerCardH` / `CardFrameW` / `CardFrameH` / `CardGap` / `IconRailW` | `222` / `168` / `110` / `320` / `140` / `44` / `16` / `24` / `8` / `80` | Shared logical card geometry metrics used across skins and [`@Resources/Layout.lua`](../@Resources/Layout.lua) |
 | `MusicApp` / `MusicAppName` | YouTube Music executable / `YouTube Music` | App path or URI and display name used by the idle music shortcut |
+| `MediaCoverAccent` | `0` | Opt-in dynamic accent color extracted from active album art (`1` tints `NowPlaying` controls and `Visualizer` gradient) |
+| `MediaCompactIdle` / `MediaCompactCardH` | `0` / `76` | Opt-in compact idle bar for `NowPlaying` when nothing is playing (`1` shrinks card height to `MediaCompactCardH` and repositions docked skins) |
 | `XXMILauncher` | Empty | Optional extra launcher path (set locally in `UserSettings.inc`; hidden in Game Hub when empty or missing) |
 
 ---
@@ -94,7 +99,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "@Resources\ScanApps.ps1"
 ### Configuration and Applying Changes
 - Default `NetIPDisplay`, `NetAutoScale`, `maxDownload`, and `maxUpload` values live in [`@Resources/Variables.inc`](../@Resources/Variables.inc); set overrides in `@Resources\UserSettings.inc` and **Refresh skin** after manual edits. Clicking the **NETWORK** title refreshes readings only.
 - `NetIPDisplay=measureIPMasked` hides the first three IPv4 octets until hovered; `measureIP` keeps the full address visible. IPv6 displays `Available` and reveals the full address on hover. Hovering the LAN label or value shows the complete adapter alias and LAN IP.
-- `NetAutoScale=1` scales each traffic bar to observed peak traffic. Click **Auto / Fixed**, a traffic label/bar, or **Switch Auto / Fixed scale** in the context menu to save the mode. Fixed limits use bytes/sec (`12500000` = 100 Mbps, `125000000` = 1 Gbps; `0` keeps that direction auto-scaled).
+- `NetAutoScale=1` scales each traffic bar to a decaying rolling peak (down to a 10 KiB/s floor) so normal activity stays readable after transient download spikes. Click **Auto / Fixed**, a traffic label/bar, or **Switch traffic scale** in the context menu to save the mode. Fixed limits use bytes/sec (`12500000` = 100 Mbps, `125000000` = 1 Gbps; `0` keeps that direction auto-scaled).
+- Middle-click **WAN IPv4**, **LAN IP**, or **IPv6** values to copy the validated address to your clipboard (flashes the value briefly in accent color).
 - Right-click Network for **Toggle traffic history** (`NetHistory`) and **Toggle ping monitoring** (`NetPingEnabled`). When enabled, ping checks `pingHost=1.1.1.1` every 5 seconds with a 2-second timeout (`WarnPing=80`, `CritPing=150` ms).
 
 ### Refresh and Recovery
@@ -189,15 +195,15 @@ My Game | My Game | ACTION | launcher.exe | --profile "Player One" | .
 ## 🖱️ Interactive Shortcuts
 
 - **Now Playing:**
-  - **Next player / Next audio:** Cycle active media session or audio output device. Middle-click **Next player** to lock/unlock the player; right-click **Next player** to restore automatic playing-session priority.
-  - **Idle Title / Subtitle:** Click `Nothing playing` or `Click to open YouTube Music` to launch `MusicApp`. Middle-click track title while active to cycle sessions.
-  - **Progress Bar:** Left-click anywhere on the bar to seek (when supported by SMTC capabilities).
-  - **Album art:** Middle-click to trigger thumbnail + online artwork refresh.
-  - **Prev / Play-Pause / Next:** Control active media session (or open `MusicApp` when idle).
+  - **Audio Output Pill:** Left-click to switch audio output devices; middle-click to mute/unmute (displays transient media command errors cleanly before restoring device text).
+  - **Album Art / Title / Artist:** Left-click when idle to launch `MusicApp`, or when active to focus/restore the playing app window; middle-click album art to refresh thumbnail + online artwork; middle-click track title to cycle SMTC sessions.
+  - **Progress Bar & Duration:** Left-click the rounded scrub bar to seek (hover reveals a scrub knob when supported by SMTC capabilities); click total duration to toggle remaining time (`-MM:SS`).
+  - **Shuffle / Prev / Play-Pause / Next / Repeat:** Control active media playback (`Play/Pause` launches `MusicApp` when idle; `Shuffle` and `Repeat` hide while idle and dim when unsupported by the player).
   - **Speaker / Volume %:** Scroll anywhere on the card (±2%), left-click to mute, middle-click to cycle output devices.
-- **Disks:** Click **`DISKS`** to open `This PC`; click **`C:\`**, **`D:\`**, or **`E:\`** labels to open drives in Explorer (missing drives show `Not present` and disable click actions).
-- **Network:** Click **`NETWORK`**, public-address values, or ping value to refresh; hover WAN IPv4 to reveal full address; hover IPv6 or LAN label/value for full details; click **`Auto` / `Fixed`**, Upload/Download labels, or traffic bars to toggle scaling. Right-click card actions display live states for **Toggle traffic history (`On`/`Off`)**, **Toggle ping monitoring (`On`/`Off`)**, and **Switch Auto / Fixed scale (`Auto`/`Fixed`)**.
-- **System:** Left-click **`SYSTEM`** for Task Manager; middle-click to toggle fitted-row / shelf layout; right-click to realign; right-click card actions display live states for **Toggle CPU / GPU history (`On`/`Off`)**, **Toggle UI animations (`On`/`Off`)**, **Toggle LHM sensors (`On`/`Off`)**, and **Cycle GPU sensor priority (`Auto` / `LHM` / `NVML`)**.
+  - **Context Menu (`Right-click`):** Includes **Open music app / Focus player**, **Refresh album art**, **Lock player**, **Switch player...** (live SMTC session picker & reset), **Album art accent** (`MediaCoverAccent`), and **Compact idle mode** (`MediaCompactIdle`).
+- **Disks:** Click **`DISKS`** to open `This PC`; click anywhere on a drive row (label, value, or bar) to open that drive in Explorer (missing drives show `Not present` and disable click actions; default `"Local Disk"` labels are omitted and values ≥ 1000 GB auto-format as TB). Click **Read (all)** / **Write (all)** labels or bars to toggle logarithmic/linear I/O scaling, or right-click Disks for **Disk display (`% + free` / `Free only`)**, **Disk units (`Binary (GiB)` / `Decimal (GB)`)**, and **Disk I/O scale (`Log` / `Linear`)**.
+- **Network:** Click **`NETWORK`**, public-address values, or ping value to refresh; hover WAN IPv4 to reveal full address; hover IPv6 or LAN label/value for full details; middle-click WAN IPv4, LAN IP, or IPv6 value to copy the address to the clipboard; click **`Auto` / `Fixed`**, Upload/Download labels, or traffic bars to toggle scaling (Auto mode uses a decaying rolling peak). Right-click card actions display live states for **Toggle traffic history (`On`/`Off`)**, **Toggle ping monitoring (`On`/`Off`)**, and **Switch traffic scale (`Auto`/`Fixed`)**.
+- **System:** Left-click **`SYSTEM`** for Task Manager; middle-click to toggle fitted-row / shelf layout; right-click to realign; VRAM and Pagefile display `% (used / total GB)` with unified helper-backed Pagefile bar fallback; right-click card actions display live states for **Toggle CPU / GPU history (`On`/`Off`)**, **Toggle UI animations (`On`/`Off`)**, **Toggle LHM sensors (`On`/`Off`)**, and **Cycle GPU sensor priority (`Auto` / `LHM` / `NVML`)**.
 - **Notes:**
   - **Initialization & Resilience:** On load, the helper seeds missing personal page files and tab settings (`Notes\Data\PageN.inc` and `Notes\Settings.inc`) before enabling left-click editing, keeping right-click `SuiteMenu()` usable while loading. If initialization fails, `FailReady()` keeps mouse actions enabled and turns the footer hint into a click-to-retry prompt.
   - **Click Note Text / Checkbox:** Click text to edit inline (Enter saves; empty clears and unchecks; `"` converts to `'`; `#`, `[`, `]` display safely as fullwidth characters). Click a checkbox to toggle completion (empty rows open the editor).

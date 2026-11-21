@@ -2,7 +2,7 @@
 function RunNetworkTests(root)
     local function check(value, message) if not value then error(message, 2) end end
     local vars = {NetAutoScale = '1', ['@']=root..'/@Resources/', CURRENTPATH=root..'/Network/',
-        colorText = 'normal', ColorWarn = 'warn', ColorCrit = 'critical',
+        colorText = 'normal', ColorAccent = 'accent', ColorWarn = 'warn', ColorCrit = 'critical',
         WarnPing = '80', CritPing = '150',
         NetIPv4PrimaryURL = 'https://ipv4.icanhazip.com', NetIPv4FallbackURL = 'https://4.ident.me',
         NetIPv6PrimaryURL = 'https://ipv6.icanhazip.com', NetIPv6FallbackURL = 'https://6.ident.me'}
@@ -208,5 +208,57 @@ function RunNetworkTests(root)
     check(count('!CommandMeasure', nil, 'Update') == beforeChange + 2, 'Network change also sent an obsolete fallback request')
     check(options.measureIPv4Lookup.URL == vars.NetIPv4PrimaryURL, 'Network change kept failed provider')
     print('PASS: Deferred provider failover, sticky recovery, independent families and refresh cancellation')
+
+    check(UpdateTrafficPeak(500000, 10240, 125000000, true) == 500000, 'Auto mode did not adopt traffic spike')
+    check(UpdateTrafficPeak(0, 500000, 125000000, true) == 440000, 'Auto mode peak did not decay')
+    check(UpdateTrafficPeak(0, 11000, 125000000, true) == 10240, 'Auto mode peak did not respect 10240 floor')
+    check(UpdateTrafficPeak(500000, 10240, 125000000, false) == 125000000, 'Fixed mode did not apply fixedLimit')
+    check(UpdateTrafficPeak(500000, 10240, 0, false) == 500000, 'Fixed mode with 0 limit did not keep direction auto-scaled')
+
+    Initialize()
+    vars.NetAutoScale = '1'; vars.maxDownload = '125000000'; vars.maxUpload = '125000000'
+    values.measureNetIn, values.measureNetOut = 204800, 51200
+    Update()
+    check(vars.NetDownPeak == '204800' and vars.NetUpPeak == '51200', 'Update did not publish rolling traffic peaks')
+    local inUpdatesBefore = count('!UpdateMeasure', 'measureNetIn')
+    local outUpdatesBefore = count('!UpdateMeasure', 'measureNetOut')
+    ToggleScale()
+    check(vars.NetAutoScale == '0' and vars.NetDownPeak == '125000000' and vars.NetUpPeak == '125000000',
+        'ToggleScale did not switch peaks to fixed ceiling')
+    check(count('!UpdateMeasure', 'measureNetInBar') >= 1 and count('!UpdateMeasure', 'measureNetOutBar') >= 1,
+        'ToggleScale did not update bar calc measures')
+    check(count('!UpdateMeasure', 'measureNetIn') == inUpdatesBefore and count('!UpdateMeasure', 'measureNetOut') == outUpdatesBefore,
+        'ToggleScale disturbed NetIn/NetOut sampling cadence')
+    ToggleScale()
+    check(vars.NetAutoScale == '1', 'ToggleScale did not return to Auto')
+
+    values.measureLANIP = '192.168.1.50'
+    Update()
+    vars.NetIPv4Text = 'Checking...'; vars.NetIPv6Text = 'Offline'
+    local clipsBefore = count('!SetClip')
+    CopyValue('ipv4'); CopyValue('ipv6')
+    check(count('!SetClip') == clipsBefore, 'CopyValue copied placeholder/unavailable addresses')
+    values.measureLANIP = 'N/A'
+    CopyValue('lan')
+    check(count('!SetClip') == clipsBefore, 'CopyValue copied N/A LAN address')
+
+    values.measureLANIP = '192.168.1.50'
+    Update()
+    vars.NetIPv4Text = '198.51.100.10'; vars.NetIPv6Text = '2001:db8::1'
+    CopyValue('ipv4')
+    check(calls[#calls - 3][1] == '!SetClip' and calls[#calls - 3][2] == '198.51.100.10' and
+        options.meterIPValue.FontColor == 'accent', 'CopyValue(ipv4) did not copy or highlight')
+    clock = clock + 2; Update()
+    check(options.meterIPValue.FontColor == 'normal', 'CopyValue(ipv4) highlight did not restore after 2s')
+    CopyValue('lan')
+    check(options.meterLANValue.FontColor == 'accent' and calls[#calls - 3][2] == '192.168.1.50',
+        'CopyValue(lan) did not copy or highlight')
+    CopyValue('ipv6')
+    check(options.meterIPv6Value.FontColor == 'accent' and calls[#calls - 3][2] == '2001:db8::1',
+        'CopyValue(ipv6) did not copy or highlight')
+    clock = clock + 2; Update()
+    check(options.meterLANValue.FontColor == 'normal' and options.meterIPv6Value.FontColor == 'normal',
+        'CopyValue(lan/ipv6) highlights did not restore after 2s')
+    print('PASS: Decaying auto traffic peaks, zero-disturbance scale toggle and IP clipboard copy')
     os.time = realTime
 end

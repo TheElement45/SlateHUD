@@ -70,7 +70,7 @@ If Visual Studio C++ Build Tools are not installed, pass `-SkipPlugin` to compil
 | [`Notes/Notes.ini`](Notes/Notes.ini) | 3-page checklist with inline editing, 4 AM daily reset, row reorder, and per-page undo | [Notes Shortcuts](docs/widgets.md#-interactive-shortcuts) |
 | [`System/System.ini`](System/System.ini) | CPU (+ optional LibreHardwareMonitor temp), NVIDIA NVML / optional LHM GPU, VRAM, RAM, pagefile, history & display layout host | [Display Layout](docs/widgets.md#-adaptive-display-layout) |
 | [`Network/Network.ini`](Network/Network.ini) | Public IPv4/IPv6, LAN adapter IP, optional ping, Auto/Fixed traffic bars & history | [Network Widget](docs/widgets.md#-network-widget) |
-| [`Disks/Disks.ini`](Disks/Disks.ini) | Volume labels, decimal GB free space, percentage + GB warnings, combined R/W throughput | [Disks & Variables](docs/widgets.md#-theme-blur--threshold-customization) |
+| [`Disks/Disks.ini`](Disks/Disks.ini) | Volume labels, `% used` + free space (`GiB`/`GB`), threshold warnings, and log/linear R/W throughput | [Disks & Variables](docs/widgets.md#-theme-blur--threshold-customization) |
 | [`Battery/Battery.ini`](Battery/Battery.ini) | Charge %, AC/not-charging state & remaining time (auto-hides on desktops) | [Battery Controls](docs/widgets.md#-interactive-shortcuts) |
 
 ---

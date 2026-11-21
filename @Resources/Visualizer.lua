@@ -1,8 +1,49 @@
-local silentSince, switching, blurType
+local silentSince, switching, blurType, coverAccentRgb
 local display, store, checkedAt
 local fullscreen = {}
 local variants = {[0]='Visualizer.ini', [1]='Idle.ini', [2]='Economy.ini'}
 local function mode() return tonumber(SKIN:GetVariable('VisualMode','0')) or 0 end
+local function buildAccentGradient(rgb)
+    local r, g, b = (rgb or ''):match('^(%d+),(%d+),(%d+)$')
+    r, g, b = tonumber(r), tonumber(g), tonumber(b)
+    if not r or r > 255 or g > 255 or b > 255 then return nil end
+    local function mix(c, target, amt)
+        return math.max(0, math.min(255, math.floor(c + (target - c) * amt + 0.5)))
+    end
+    local rTop, gTop, bTop = mix(r, 255, 0.35), mix(g, 255, 0.35), mix(b, 255, 0.35)
+    local rBot, gBot, bBot = mix(r, 0, 0.30), mix(g, 0, 0.30), mix(b, 0, 0.30)
+    return string.format('270 | %d,%d,%d,255 ; 0.0 | %d,%d,%d,255 ; 0.55 | %d,%d,%d,220 ; 1.0',
+        rTop, gTop, bTop, r, g, b, rBot, gBot, bBot)
+end
+local function activeGradient()
+    if SKIN and SKIN.GetVariable and SKIN:GetVariable('MediaCoverAccent', '0') == '1' and coverAccentRgb then
+        local g = buildAccentGradient(coverAccentRgb)
+        if g then return g end
+    end
+    return SKIN and SKIN.GetVariable and SKIN:GetVariable('VisualizerGradient', '') or ''
+end
+local function applyGradient()
+    local current = mode()
+    if current == 3 then return end
+    local gradient = activeGradient()
+    if gradient == '' then return end
+    if current == 0 or current == 2 then
+        SKIN:Bang('!SetOption', 'MeterBars', 'Grad', gradient)
+    end
+    local dim = gradient:gsub('(%d+),(%d+),(%d+),(%d+)', function(r, g, b, a)
+        return r .. ',' .. g .. ',' .. b .. ',' .. math.floor(tonumber(a) * 0.25 + 0.5)
+    end)
+    SKIN:Bang('!SetOption', 'MeterStaticBaseline', 'Grad', dim)
+end
+function SetCoverAccent(rgb)
+    local r, g, b = (rgb or ''):match('^(%d+),(%d+),(%d+)$')
+    coverAccentRgb = (r and tonumber(r) <= 255 and tonumber(g) <= 255 and tonumber(b) <= 255) and (r .. ',' .. g .. ',' .. b) or nil
+    if mode() == 3 then return end
+    applyGradient()
+    if mode() ~= 1 then SKIN:Bang('!UpdateMeter', 'MeterBars') end
+    SKIN:Bang('!UpdateMeter', 'MeterStaticBaseline')
+    SKIN:Bang('!Redraw')
+end
 local function syncBlur(show)
     if not SKIN or SKIN:GetVariable('BlurFile', '') == '' then return end
     if not SKIN.GetMeasure or not SKIN:GetMeasure('MeasureBlur') then return end
@@ -48,13 +89,19 @@ function Setup()
         return
     end
     local idle = mode() == 1
-    local gradient = SKIN:GetVariable('VisualizerGradient','')
-    if gradient ~= '' then
-        gradient = gradient:gsub('(%d+),(%d+),(%d+),(%d+)', function(r,g,b,a)
-            return r .. ',' .. g .. ',' .. b .. ',' .. math.floor(tonumber(a)*0.25+0.5)
-        end)
-        SKIN:Bang('!SetOption','MeterStaticBaseline','Grad',gradient)
+    if SKIN and SKIN.GetVariable and SKIN:GetVariable('MediaCoverAccent', '0') == '1' and not coverAccentRgb and SKIN.GetMeasure then
+        local bridge = SKIN:GetMeasure('MeasureMediaBridge')
+        local media = bridge and bridge.GetStringValue and bridge:GetStringValue() or ''
+        if media ~= '' then
+            local state = tonumber(media:match('STATE=(%d+)'))
+            local player = media:match('PLAYER=([^|]*)')
+            if (state and state > 0) or (player and player ~= '') then
+                local acc = media:match('ACCENT=(%d+,%d+,%d+)')
+                if acc then coverAccentRgb = acc end
+            end
+        end
     end
+    applyGradient()
     -- Idle.ini contains only a peak detector; there are no FFT bands to pause.
     if not idle then SKIN:Bang('!ShowMeter','MeterBars') end
     SKIN:Bang(idle and '!ShowMeter' or '!HideMeter','MeterStaticBaseline')

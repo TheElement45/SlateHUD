@@ -137,9 +137,20 @@ XXMILauncher=
 ; Clicking the idle music title opens this app (an executable path or URI).
 MusicApp=%LOCALAPPDATA%\Programs\youtube-music\YouTube Music.exe
 MusicAppName=YouTube Music
+; Dynamic accent color extracted from active album art (0=theme default, 1=tint NowPlaying + Visualizer).
+MediaCoverAccent=0
+; Compact bar when nothing is playing (0=full card, 1=compact idle height).
+MediaCompactIdle=0
+MediaCompactCardH=76
 
 ; Disk activity ceiling in bytes/sec (1 GiB/s). Capacity tooltips keep used/total.
 DiskActivityMax=1073741824
+; Disks value format: both (e.g. 47% (271.5 GB free)) or free (271.5 GB free).
+DiskDisplayMode=both
+; 1 = binary GiB/TiB (matches Windows Explorer & System), 0 = decimal GB/TB.
+DiskBinaryUnits=1
+; 1 = logarithmic Read/Write bar scale (16 KiB/s to DiskActivityMax), 0 = linear.
+DiskLogScale=1
 ; Optional network and system history strips (0=compact, 1=show).
 NetHistory=0
 SysHistory=0

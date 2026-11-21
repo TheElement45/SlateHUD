@@ -16,7 +16,7 @@ colorAccent=#ColorAccent#
 
 CardFill=8,8,10,#CardOpacity#
 CardStroke=255,255,255,48
-BarBack=255,255,255,30
+BarBack=255,255,255,44
 ColorHistory2=168,168,176,225
 ColorDivider=255,255,255,24
 ColorPill=255,255,255,12

@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Net;
@@ -61,6 +64,55 @@ class HelperRegression
             Check(SlateHUDHelper.MatchingArtwork(artworkJson, "Podcast episode", "Artist") == null, "Unrelated title replaced artwork");
             Check(SlateHUDHelper.MatchingArtwork(artworkJson, "Song", "Unknown Artist") == null, "Unknown artist accepted an unverified match");
             Check(SlateHUDHelper.MatchingArtwork("{\"results\":[]}", "Song", "Artist") == null, "Empty search returned artwork");
+            string relaxedJson = "{\"results\":[{\"trackName\":\"Song\",\"artistName\":\"Artist\",\"artworkUrl100\":\"https://example.com/relaxed.png\"}]}";
+            Check(SlateHUDHelper.MatchingArtwork(relaxedJson, "Song (Remastered 2011)", "Artist - Topic") == "https://example.com/relaxed.png",
+                "Relaxed artwork match failed on - Topic artist and remaster suffix");
+            Check(SlateHUDHelper.MatchingArtwork(relaxedJson, "Song (feat. Guest)", "Artist & Guest") == "https://example.com/relaxed.png",
+                "Relaxed artwork match failed on feat/primary artist");
+            Check(SlateHUDHelper.IsMusicApp("Spotify.exe") && SlateHUDHelper.IsMusicApp("AppleMusic.exe") &&
+                SlateHUDHelper.IsMusicApp("vlc.exe") && SlateHUDHelper.IsMusicApp("com.github.th-ch.youtube-music") &&
+                !SlateHUDHelper.IsMusicApp("msedge.exe") && !SlateHUDHelper.IsMusicApp("Discord.exe"),
+                "IsMusicApp classification failed");
+            Check(SlateHUDHelper.FriendlyPlayerName("com.github.th-ch.youtube-music") == "YouTube Music" &&
+                SlateHUDHelper.FriendlyPlayerName("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify") == "Spotify" &&
+                SlateHUDHelper.FriendlyPlayerName("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App") == "Apple Music" &&
+                SlateHUDHelper.FriendlyPlayerName("msedge.exe") == "Edge" &&
+                SlateHUDHelper.FriendlyPlayerName("Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe!App") == "WindowsSoundRecorder",
+                "FriendlyPlayerName mapping failed");
+            byte[] vibrantPng;
+            using (var bmp = new Bitmap(320, 320))
+            using (var g = Graphics.FromImage(bmp))
+            using (var ms = new MemoryStream())
+            {
+                g.Clear(Color.FromArgb(16, 40, 210));
+                bmp.Save(ms, ImageFormat.Png);
+                vibrantPng = ms.ToArray();
+            }
+            string vibrantRgb = SlateHUDHelper.ExtractCoverAccent(vibrantPng);
+            Check(!string.IsNullOrEmpty(vibrantRgb), "ExtractCoverAccent failed on vibrant cover");
+            string[] rgbParts = vibrantRgb.Split(',');
+            double vibrantLum = SlateHUDHelper.RelativeLuminance(
+                byte.Parse(rgbParts[0], CultureInfo.InvariantCulture),
+                byte.Parse(rgbParts[1], CultureInfo.InvariantCulture),
+                byte.Parse(rgbParts[2], CultureInfo.InvariantCulture));
+            Check(vibrantLum >= 0.238 && vibrantLum <= 0.685, "ExtractCoverAccent luminance outside safe range: " + vibrantLum);
+            Check(SlateHUDHelper.IsHighResSquareImage(vibrantPng), "IsHighResSquareImage rejected 320x320 PNG");
+            byte[] monoPng;
+            using (var bmp = new Bitmap(128, 128))
+            using (var g = Graphics.FromImage(bmp))
+            using (var ms = new MemoryStream())
+            {
+                g.Clear(Color.FromArgb(90, 90, 90));
+                bmp.Save(ms, ImageFormat.Png);
+                monoPng = ms.ToArray();
+            }
+            Check(SlateHUDHelper.ExtractCoverAccent(monoPng) == "", "ExtractCoverAccent returned accent for monochrome cover");
+            Check(!SlateHUDHelper.IsHighResSquareImage(monoPng), "IsHighResSquareImage accepted 128x128 PNG");
+            Check(SlateHUDHelper.ExtractCoverAccent(new byte[] { 1, 2, 3 }) == "", "ExtractCoverAccent failed on invalid bytes");
+            foreach (string allowed in new[] { "playpause", "next", "prev", "seek", "shuffle", "repeat", "nextplayer", "lockplayer", "resetplayer", "refetchcover", "selectplayer", "focusplayer" })
+                Check(SlateHUDHelper.IsAllowedPipeCommand(allowed), "Allowed pipe command rejected: " + allowed);
+            Check(!SlateHUDHelper.IsAllowedPipeCommand("unknowncmd") && !SlateHUDHelper.IsAllowedPipeCommand("ping") && !SlateHUDHelper.IsAllowedPipeCommand(""),
+                "Invalid command accepted by pipe allowlist");
             var helperFlags = BindingFlags.Static | BindingFlags.NonPublic;
             foreach (string field in new[] { "onlineLookupKey", "onlineArtworkTrack", "activeCoverPath", "staleCoverHash" })
                 typeof(SlateHUDHelper).GetField(field, helperFlags).SetValue(null, "old");

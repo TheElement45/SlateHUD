@@ -101,16 +101,17 @@ function M.openSuite(skin, extraItems)
         M.applySlot(skin, slot, M.slotTitle(skin, slot, item[1]), item[2])
         slot = slot + 1
     end
-    if extraItems and #extraItems > 0 then
+    if extraItems and #extraItems > 0 and slot <= 25 then
         M.applySlot(skin, slot, '---', '[]')
         slot = slot + 1
         for i = 1, #extraItems do
+            if slot > 25 then break end
             local item = extraItems[i]
             M.applySlot(skin, slot, item[1], item[2])
             slot = slot + 1
         end
     end
-    M.applySlot(skin, slot, '')
+    if slot <= 25 then M.applySlot(skin, slot, '') end
     skin:Bang('!SkinMenu')
 end
 

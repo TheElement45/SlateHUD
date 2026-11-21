@@ -158,7 +158,7 @@ local function applyGpu(data)
     local memory = 0
     if data.usedMiB and data.totalMiB and data.totalMiB > 0 then
         memory = data.usedMiB / data.totalMiB * 100
-        option('meterValueVRAM', 'Text', string.format('%.1f / %.1f GB', data.usedMiB / 1024, data.totalMiB / 1024))
+        option('meterValueVRAM', 'Text', string.format('%.0f%% (%.1f / %.1f GB)', memory, data.usedMiB / 1024, data.totalMiB / 1024))
         option('meterValueVRAM', 'ToolTipText', string.format('%.0f%% dedicated GPU memory used', memory))
         applySeverity('VRAM', severity(memory, 'WarnMem', 'CritMem'))
     else
@@ -285,23 +285,26 @@ function Update()
             end
             applySeverity('CPU', cpuColor)
         end
-        for _, item in ipairs({
-            {'RAM', 'measureRAMPct', 'WarnMem', 'CritMem'},
-            {'SWAP', 'measureSWAPPct', 'WarnMem', 'CritMem'}
-        }) do
-            local measure = SKIN:GetMeasure(item[2])
-            if measure and measure.GetValue then
-                applySeverity(item[1], severity(measure:GetValue(), item[3], item[4]))
-            end
+        local ramMeasure = SKIN:GetMeasure('measureRAMPct')
+        if ramMeasure and ramMeasure.GetValue then
+            applySeverity('RAM', severity(ramMeasure:GetValue(), 'WarnMem', 'CritMem'))
         end
     end
     local pagefile = ParsePageFile(text, now)
     if pagefile then
+        variable('PagefilePct', string.format('%.1f', pagefile.pct))
         option('meterValueSWAP', 'Text', pagefile.total > 0 and
             string.format('%.0f%% (%.1f / %.1f GB)', pagefile.pct, pagefile.used, pagefile.total) or '0% (0.0 / 0.0 GB)')
         applySeverity('SWAP', severity(pagefile.pct, 'WarnMem', 'CritMem'))
     else
+        variable('PagefilePct', '-1')
         option('meterValueSWAP', 'Text', '[measureSWAPPct:0]%')
+        if SKIN.GetMeasure then
+            local swapMeasure = SKIN:GetMeasure('measureSWAPPct')
+            if swapMeasure and swapMeasure.GetValue then
+                applySeverity('SWAP', severity(swapMeasure:GetValue(), 'WarnMem', 'CritMem'))
+            end
+        end
     end
     updateGpu(text, provider, lhmActive, now)
     updateContextMenu(provider)

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Security.Cryptography;
@@ -19,6 +21,7 @@ partial class SlateHUDHelper
     static readonly object artworkLock = new object();
 
     static string activeCoverPath = "";
+    static string activeCoverAccent = "";
     static string lastTrackKey = "";
     static string lastTrackArtist = "";
     static string lastTrackAlbum = "";
@@ -108,6 +111,112 @@ partial class SlateHUDHelper
         return Regex.Replace((value ?? "").Normalize().ToLowerInvariant(), @"[^\p{L}\p{N}]", "");
     }
 
+    internal static string CleanArtistForArtwork(string artist)
+    {
+        if (string.IsNullOrWhiteSpace(artist)) return "";
+        return Regex.Replace(artist.Trim(), @"\s*-\s*Topic$", "", RegexOptions.IgnoreCase).Trim();
+    }
+
+    internal static string StripArtworkDecorations(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        string cleaned = Regex.Replace(
+            text,
+            @"\s*[\(\[][^\)\]]*(?:official|video|audio|lyric|remaster|hd|4k|mv|prod\.|feat\.|ft\.|live|version|explicit|clean|deluxe|radio edit|acoustic|mono|stereo)[^\)\]]*[\)\]]",
+            "",
+            RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"\s+(?:feat\.?|ft\.?)\s+.*$", "", RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"\s+-\s+(?:\d{4}\s+)?(?:remaster(?:ed)?|live|radio edit|single version|album version|acoustic|demo|mono|stereo|deluxe|instrumental)\b.*$", "", RegexOptions.IgnoreCase);
+        return cleaned.Trim();
+    }
+
+    internal static string PrimaryArtistIdentity(string artist)
+    {
+        string cleaned = CleanArtistForArtwork(artist);
+        if (string.IsNullOrEmpty(cleaned)) return "";
+        string[] parts = Regex.Split(cleaned, @"\s*(?:,|&|;|\bx\b|\bfeat\.?\b|\bft\.?\b|/)\s*", RegexOptions.IgnoreCase);
+        return ArtworkIdentity(parts.Length > 0 ? parts[0] : cleaned);
+    }
+
+    internal static string ExtractCoverAccent(byte[] imageBytes)
+    {
+        if (imageBytes == null || imageBytes.Length == 0) return "";
+        try
+        {
+            using (var ms = new MemoryStream(imageBytes))
+            using (var img = Image.FromStream(ms, false, false))
+            using (var bmp = new Bitmap(16, 16))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.DrawImage(img, 0, 0, 16, 16);
+                }
+
+                double[] weights = new double[12];
+                double[] sumR = new double[12];
+                double[] sumG = new double[12];
+                double[] sumB = new double[12];
+
+                for (int y = 0; y < 16; y++)
+                {
+                    for (int x = 0; x < 16; x++)
+                    {
+                        Color c = bmp.GetPixel(x, y);
+                        if (c.A < 128) continue;
+                        double h, s, l;
+                        RgbToHsl(c.R, c.G, c.B, out h, out s, out l);
+                        if (l < 0.10 || l > 0.90 || s < 0.15) continue;
+
+                        int bin = (int)Math.Floor(h * 12.0) % 12;
+                        if (bin < 0) bin = 0;
+                        double w = s * (1.0 - Math.Abs(l - 0.5) * 1.4);
+                        if (w < 0.05) w = 0.05;
+
+                        weights[bin] += w;
+                        sumR[bin] += c.R * w;
+                        sumG[bin] += c.G * w;
+                        sumB[bin] += c.B * w;
+                    }
+                }
+
+                int bestBin = 0;
+                double bestWeight = weights[0];
+                for (int b = 1; b < 12; b++)
+                {
+                    if (weights[b] > bestWeight)
+                    {
+                        bestWeight = weights[b];
+                        bestBin = b;
+                    }
+                }
+                if (bestWeight <= 0.5) return "";
+
+                byte r = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(sumR[bestBin] / bestWeight)));
+                byte gCol = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(sumG[bestBin] / bestWeight)));
+                byte bCol = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(sumB[bestBin] / bestWeight)));
+
+                byte rUi, gUi, bUi;
+                ClampAccentLuminance(r, gCol, bCol, out rUi, out gUi, out bUi);
+                return string.Format(CultureInfo.InvariantCulture, "{0},{1},{2}", rUi, gUi, bUi);
+            }
+        }
+        catch { return ""; }
+    }
+
+    internal static bool IsHighResSquareImage(byte[] imageBytes)
+    {
+        if (imageBytes == null || imageBytes.Length == 0) return false;
+        try
+        {
+            using (var ms = new MemoryStream(imageBytes))
+            using (var img = Image.FromStream(ms, false, false))
+            {
+                return img.Width >= 300 && img.Height >= 300 && Math.Abs(img.Width - img.Height) <= 16;
+            }
+        }
+        catch { return false; }
+    }
+
     internal static string MatchingArtwork(string json, string title, string artist)
     {
         if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(artist) || artist == "Unknown Artist") return null;
@@ -116,14 +225,48 @@ partial class SlateHUDHelper
         if (data == null || !data.TryGetValue("results", out raw)) return null;
         var results = raw as object[];
         if (results == null) return null;
+
+        string targetTitleExact = ArtworkIdentity(title);
+        string targetArtistExact = ArtworkIdentity(artist);
+
         foreach (var result in results)
         {
             var item = result as Dictionary<string, object>;
             object track, performer, artwork;
             if (item == null || !item.TryGetValue("trackName", out track) ||
                 !item.TryGetValue("artistName", out performer) || !item.TryGetValue("artworkUrl100", out artwork)) continue;
-            if (ArtworkIdentity(track as string) != ArtworkIdentity(title) ||
-                ArtworkIdentity(performer as string) != ArtworkIdentity(artist)) continue;
+            if (ArtworkIdentity(track as string) != targetTitleExact ||
+                ArtworkIdentity(performer as string) != targetArtistExact) continue;
+            Uri uri;
+            if (Uri.TryCreate(artwork as string, UriKind.Absolute, out uri) && uri.Scheme == "https") return uri.AbsoluteUri;
+        }
+
+        string cleanTitle = ArtworkIdentity(StripArtworkDecorations(title));
+        string cleanArtist = ArtworkIdentity(CleanArtistForArtwork(artist));
+        string primaryArtist = PrimaryArtistIdentity(artist);
+        if (cleanTitle.Length < 3 || string.IsNullOrEmpty(cleanArtist)) return null;
+
+        foreach (var result in results)
+        {
+            var item = result as Dictionary<string, object>;
+            object track, performer, artwork;
+            if (item == null || !item.TryGetValue("trackName", out track) ||
+                !item.TryGetValue("artistName", out performer) || !item.TryGetValue("artworkUrl100", out artwork)) continue;
+            string trackRaw = track as string;
+            string perfRaw = performer as string;
+            string candTitleClean = ArtworkIdentity(StripArtworkDecorations(trackRaw));
+            string candTitleFull = ArtworkIdentity(trackRaw);
+            bool titleMatch = candTitleClean == cleanTitle ||
+                (cleanTitle.Length >= 4 && candTitleFull.StartsWith(cleanTitle, StringComparison.Ordinal)) ||
+                (candTitleClean.Length >= 4 && cleanTitle.StartsWith(candTitleClean, StringComparison.Ordinal));
+            if (!titleMatch) continue;
+
+            string candArtistClean = ArtworkIdentity(CleanArtistForArtwork(perfRaw));
+            string candPrimary = PrimaryArtistIdentity(perfRaw);
+            bool artistMatch = candArtistClean == cleanArtist ||
+                (primaryArtist.Length >= 3 && candPrimary == primaryArtist);
+            if (!artistMatch) continue;
+
             Uri uri;
             if (Uri.TryCreate(artwork as string, UriKind.Absolute, out uri) && uri.Scheme == "https") return uri.AbsoluteUri;
         }
@@ -177,6 +320,7 @@ partial class SlateHUDHelper
                 lastCoverHash = "";
                 staleCoverHash = "";
                 activeCoverPath = "";
+                activeCoverAccent = "";
             }
             else
             {
@@ -189,6 +333,7 @@ partial class SlateHUDHelper
                     staleCoverHash = lastCoverHash;
                 }
                 activeCoverPath = "";
+                activeCoverAccent = "";
                 lastCoverHash = "";
             }
             lastTrackKey = trackKey;
@@ -200,12 +345,18 @@ partial class SlateHUDHelper
 
     internal static bool TryCommitOnlineArtwork(int requestGeneration, string trackKey, string path, string coverHash)
     {
+        return TryCommitOnlineArtwork(requestGeneration, trackKey, path, coverHash, "");
+    }
+
+    internal static bool TryCommitOnlineArtwork(int requestGeneration, string trackKey, string path, string coverHash, string coverAccent)
+    {
         if (string.IsNullOrEmpty(path)) return false;
         lock (artworkLock)
         {
             if (requestGeneration != artworkGeneration || !string.Equals(lastTrackKey, trackKey, StringComparison.Ordinal))
                 return false;
             activeCoverPath = path;
+            activeCoverAccent = coverAccent ?? "";
             onlineArtworkTrack = trackKey;
             lastCoverHash = coverHash ?? "";
             staleCoverHash = "";
@@ -218,9 +369,9 @@ partial class SlateHUDHelper
         try
         {
             ConfigureTls();
-            string cleanTitle = Regex.Replace(title, @"\s*[\(\[][^\)\]]*(?:official|video|audio|lyric|remaster|hd|4k|mv|prod\.|feat\.)[^\)\]]*[\)\]]", "", RegexOptions.IgnoreCase).Trim();
+            string cleanTitle = StripArtworkDecorations(title);
 
-            string effectiveArtist = artist;
+            string effectiveArtist = CleanArtistForArtwork(artist);
             string effectiveTitle = cleanTitle;
             int dashIdx = cleanTitle.IndexOf(" - ");
             if (dashIdx > 0)
@@ -232,7 +383,7 @@ partial class SlateHUDHelper
                     aLow.Contains("topic") || aLow.Contains("youtube") || aLow.Contains("unknown") ||
                     aLow.Contains("music") || aLow.Contains("official") || string.IsNullOrWhiteSpace(artist))
                 {
-                    effectiveArtist = lead;
+                    effectiveArtist = CleanArtistForArtwork(lead);
                     effectiveTitle = trail;
                 }
             }
@@ -299,7 +450,8 @@ partial class SlateHUDHelper
                 }
                 string path = PublishCover(CacheDir, bytes);
                 string hash = HashBytes(bytes);
-                if (TryCommitOnlineArtwork(requestGeneration, trackKey, path, hash))
+                string accent = ExtractCoverAccent(bytes);
+                if (TryCommitOnlineArtwork(requestGeneration, trackKey, path, hash, accent))
                 {
                     SignalMediaWake(MediaWakeName);
                 }
@@ -343,19 +495,35 @@ partial class SlateHUDHelper
             staleCoverHash = "";
             lastCoverHash = "";
             activeCoverPath = "";
+            activeCoverAccent = "";
         }
     }
 
     static void MediaPropertiesChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args)
     {
         Interlocked.Increment(ref artworkVersion);
+        SignalMediaWake(MediaWakeName);
+    }
+
+    static void PlaybackInfoChanged(GlobalSystemMediaTransportControlsSession sender, PlaybackInfoChangedEventArgs args)
+    {
+        SignalMediaWake(MediaWakeName);
+    }
+
+    static void TimelinePropertiesChanged(GlobalSystemMediaTransportControlsSession sender, TimelinePropertiesChangedEventArgs args)
+    {
+        SignalMediaWake(MediaWakeName);
     }
 
     static void TrackMediaSession(GlobalSystemMediaTransportControlsSession session)
     {
         if (object.Equals(coverSession, session)) return;
         if (coverSession != null && coverSubscribed)
+        {
             try { coverSession.MediaPropertiesChanged -= MediaPropertiesChanged; } catch { }
+            try { coverSession.PlaybackInfoChanged -= PlaybackInfoChanged; } catch { }
+            try { coverSession.TimelinePropertiesChanged -= TimelinePropertiesChanged; } catch { }
+        }
         coverSubscribed = false;
         coverSession = session;
         lock (artworkLock)
@@ -363,6 +531,7 @@ partial class SlateHUDHelper
             artworkGeneration++;
             coverSchedule = new CoverSchedule();
             activeCoverPath = "";
+            activeCoverAccent = "";
             lastCoverHash = "";
             staleCoverHash = "";
             lastTrackKey = "";
@@ -372,11 +541,11 @@ partial class SlateHUDHelper
             onlineArtworkTrack = "";
         }
         if (session != null)
-            try
-            {
-                session.MediaPropertiesChanged += MediaPropertiesChanged;
-                coverSubscribed = true;
-            }
-            catch { }
+        {
+            coverSubscribed = true;
+            try { session.MediaPropertiesChanged += MediaPropertiesChanged; } catch { }
+            try { session.PlaybackInfoChanged += PlaybackInfoChanged; } catch { }
+            try { session.TimelinePropertiesChanged += TimelinePropertiesChanged; } catch { }
+        }
     }
 }

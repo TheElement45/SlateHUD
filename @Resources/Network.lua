@@ -2,6 +2,7 @@
 local failures, identity, pingReady, pingStarted, lastRefresh
 local providers, selected, attempted, pending
 local pingEnabled, ctxMenu
+local downPeak, upPeak, lastDownPeak, lastUpPeak, lastCeilings, copyFlash
 local scriptDir = type(debug) == 'table' and debug.getinfo and (debug.getinfo(1, 'S').source:match('^@?(.*[/\\])') or '') or ''
 
 local function set(name, value)
@@ -76,6 +77,52 @@ local function syncContextMenu()
     SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle22', 'Switch traffic scale (' .. scaleMode .. ')')
 end
 
+function UpdateTrafficPeak(currentBytes, prevPeak, fixedLimit, autoScale, floorBytes)
+    floorBytes = floorBytes or 10240
+    if not autoScale and fixedLimit and fixedLimit > 0 then
+        return fixedLimit
+    end
+    return math.max(currentBytes or 0, (prevPeak or 0) * 0.88, floorBytes)
+end
+
+local function formatRate(value)
+    if value >= 1048576 then return string.format('%.1f MB/s', value / 1048576) end
+    return string.format('%.1f kB/s', value / 1024)
+end
+
+local function syncTrafficScale(updateBars)
+    local autoScale = SKIN:GetVariable('NetAutoScale', '1') == '1'
+    local netInMeasure = SKIN:GetMeasure('measureNetIn')
+    local netOutMeasure = SKIN:GetMeasure('measureNetOut')
+    local netIn = netInMeasure and netInMeasure:GetValue() or 0
+    local netOut = netOutMeasure and netOutMeasure:GetValue() or 0
+    local fixedDown = tonumber(SKIN:GetVariable('maxDownload', '125000000')) or 0
+    local fixedUp = tonumber(SKIN:GetVariable('maxUpload', '125000000')) or 0
+
+    downPeak = UpdateTrafficPeak(netIn, downPeak, fixedDown, autoScale, 10240)
+    upPeak = UpdateTrafficPeak(netOut, upPeak, fixedUp, autoScale, 10240)
+
+    local downStr = string.format('%.0f', downPeak)
+    local upStr = string.format('%.0f', upPeak)
+    if lastDownPeak ~= downStr then
+        lastDownPeak = downStr
+        set('NetDownPeak', downStr)
+    end
+    if lastUpPeak ~= upStr then
+        lastUpPeak = upStr
+        set('NetUpPeak', upStr)
+    end
+    local ceilings = 'Down ' .. formatRate(downPeak) .. ' / Up ' .. formatRate(upPeak)
+    if lastCeilings ~= ceilings then
+        lastCeilings = ceilings
+        set('NetScaleCeilings', ceilings)
+    end
+    if updateBars then
+        SKIN:Bang('!UpdateMeasure', 'measureNetInBar')
+        SKIN:Bang('!UpdateMeasure', 'measureNetOutBar')
+    end
+end
+
 function Initialize()
     failures = {[4] = 0, [6] = 0}
     providers, selected, attempted, pending = {}, {}, {}, {}
@@ -87,6 +134,7 @@ function Initialize()
         selected[family], attempted[family] = 1, 0
     end
     identity, pingReady, lastRefresh = nil, false, nil
+    downPeak, upPeak, lastDownPeak, lastUpPeak, lastCeilings, copyFlash = 10240, 10240, nil, nil, nil, {}
     pingEnabled = SKIN:GetVariable('NetPingEnabled', '1') == '1'
     pingStarted = pingEnabled and os.time() or nil
     set('NetScaleText', SKIN:GetVariable('NetAutoScale', '1') == '1' and 'Auto' or 'Fixed')
@@ -179,8 +227,36 @@ function ToggleScale()
     set('NetAutoScale', value)
     set('NetScaleText', automatic and 'Auto' or 'Fixed')
     syncContextMenu()
+    syncTrafficScale(true)
     -- Leave the traffic measures on their one-second cadence.
     render()
+end
+
+function CopyValue(kind)
+    local value, meter
+    if kind == 'ipv4' then
+        value = SKIN:GetVariable('NetIPv4Text', '')
+        if not validIPv4(value) then return end
+        meter = 'meterIPValue'
+    elseif kind == 'lan' then
+        local m = SKIN:GetMeasure('measureLANIP')
+        value = m and m:GetStringValue() or ''
+        value = value:match('^%s*(.-)%s*$') or ''
+        if value == '' or value == 'N/A' then return end
+        meter = 'meterLANValue'
+    elseif kind == 'ipv6' then
+        value = SKIN:GetVariable('NetIPv6Text', '')
+        if not validIPv6(value) then return end
+        meter = 'meterIPv6Value'
+    else
+        return
+    end
+    copyFlash = copyFlash or {}
+    SKIN:Bang('!SetClip', value)
+    SKIN:Bang('!SetOption', meter, 'FontColor', SKIN:GetVariable('ColorAccent', '#ColorAccent#'))
+    SKIN:Bang('!UpdateMeter', meter)
+    SKIN:Bang('!Redraw')
+    copyFlash[meter] = os.time() + 2
 end
 
 function ToggleHistory()
@@ -197,13 +273,20 @@ function TogglePing()
 end
 
 function Update()
-    local function ceiling(name)
-        local measure = SKIN:GetMeasure(name)
-        local value = measure and measure.GetMaxValue and measure:GetMaxValue() or 0
-        if value >= 1048576 then return string.format('%.1f MB/s', value / 1048576) end
-        return string.format('%.1f kB/s', value / 1024)
+    syncTrafficScale(false)
+    if copyFlash then
+        local now = os.time()
+        local restored = false
+        for meter, expires in pairs(copyFlash) do
+            if now >= expires then
+                copyFlash[meter] = nil
+                SKIN:Bang('!SetOption', meter, 'FontColor', SKIN:GetVariable('colorText', '#colorText#'))
+                SKIN:Bang('!UpdateMeter', meter)
+                restored = true
+            end
+        end
+        if restored then SKIN:Bang('!Redraw') end
     end
-    set('NetScaleCeilings', 'Down ' .. ceiling('measureNetIn') .. ' / Up ' .. ceiling('measureNetOut'))
     local current = networkIdentity()
     if identity and current ~= identity then RefreshAll(true) end
     identity = current

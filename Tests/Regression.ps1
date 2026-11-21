@@ -16,6 +16,7 @@ try {
         "/out:$testExe" "/r:$fw\System.Runtime.WindowsRuntime.dll" "/r:$fw\System.Runtime.dll" `
         "/r:$fw\System.Runtime.InteropServices.WindowsRuntime.dll" `
         "/r:$fw\System.Management.dll" `
+        "/r:$fw\System.Drawing.dll" `
         "/r:$fw\System.Web.Extensions.dll" `
         "/r:$winmd\Windows.Foundation.winmd" "/r:$winmd\Windows.Media.winmd" "/r:$winmd\Windows.Storage.winmd" `
         (Join-Path $root '@Resources\SlateHUDHelper.cs') (Join-Path $root '@Resources\MediaHelper.cs') `

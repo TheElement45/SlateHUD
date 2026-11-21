@@ -79,6 +79,12 @@ foreach ($expectedLine in @(
     'GameMaxCardH=540',
     'GameFavoriteLimit=8',
     'AppMaxCardH=540',
+    'MediaCoverAccent=0',
+    'MediaCompactIdle=0',
+    'MediaCompactCardH=76',
+    'DiskDisplayMode=both',
+    'DiskBinaryUnits=1',
+    'DiskLogScale=1',
     'ColorHistory2=130,170,255,230',
     'ColorDivider=255,255,255,20',
     'ColorPill=255,255,255,7',
@@ -140,7 +146,7 @@ foreach ($ctxMatch in [regex]::Matches($ctxText, '(?m)^ContextTitle(\d*)=([^\r\n
         Assert-True (($titleVal.Length + 2) -le 30) "Context.inc title exceeds Rainmeter 30-char limit with '* ' prefix: $titleVal"
     }
 }
-foreach ($skinRel in @("System\System.ini", "Network\Network.ini")) {
+foreach ($skinRel in @("NowPlaying.ini", "System\System.ini", "Network\Network.ini", "Disks\Disks.ini")) {
     $skinText = [IO.File]::ReadAllText((Join-Path $root $skinRel))
     foreach ($m in [regex]::Matches($skinText, '(?m)^ContextTitle(\d*)=([^\r\n]*)')) {
         $slot = if ($m.Groups[1].Value -eq '') { 1 } else { [int]$m.Groups[1].Value }
@@ -148,6 +154,20 @@ foreach ($skinRel in @("System\System.ini", "Network\Network.ini")) {
         Assert-True ($slot -ge 19 -and $slot -le 25) "$skinRel ContextTitle$slot collides with Context.inc (1..18) or exceeds Rainmeter 25-slot limit"
         Assert-True ($titleVal.Length -le 30) "$skinRel ContextTitle$slot exceeds Rainmeter 30-char limit: $titleVal"
     }
+}
+foreach ($statRel in @("Disks\Disks.ini", "Network\Network.ini", "System\System.ini", "Battery\Battery.ini")) {
+    $statText = [IO.File]::ReadAllText((Join-Path $root $statRel))
+    $barMatches = [regex]::Matches($statText, '(?ms)^\[[^\]]+\][^\[]*?^Meter=Bar\r?$[^\[]*')
+    Assert-True ($barMatches.Count -gt 0) "$statRel missing Bar meters"
+    foreach ($bm in $barMatches) {
+        $body = $bm.Value
+        Assert-True ($body -match '(?m)^W=\(186\*#UiScale#\)\r?$') "$statRel bar meter must use W=(186*#UiScale#)"
+        Assert-True ($body -match '(?m)^H=\(2\*#UiScale#\)\r?$') "$statRel bar meter must use H=(2*#UiScale#)"
+    }
+}
+foreach ($divRel in @("Disks\Disks.ini", "Network\Network.ini", "System\System.ini")) {
+    $divText = [IO.File]::ReadAllText((Join-Path $root $divRel))
+    Assert-True ($divText -match '\(\(26\+#CardShiftX#\)\*#UiScale#\),[^|]*\(\(212\+#CardShiftX#\)\*#UiScale#\)') "$divRel divider line must span 26..212"
 }
 $allSkinInis = @(
     "NowPlaying.ini",
