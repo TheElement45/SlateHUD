@@ -31,7 +31,7 @@ A lightweight, translucent desktop HUD dashboard suite for **Rainmeter** (Window
    ```text
    %USERPROFILE%\Documents\Rainmeter\Skins\SlateHUD
    ```
-4. Refresh all skins in Rainmeter (or click **Refresh all** in Manage Rainmeter). When `NowPlaying.ini` or `System\System.ini` loads, `SlateHUDHelper.exe` automatically copies `SlateHUD.dll` into `%APPDATA%\Rainmeter\Plugins\` (or `<RainmeterDirectory>\Plugins\` in Portable Mode).
+4. Refresh all skins in Rainmeter (or click **Refresh all** in Manage Rainmeter). When `NowPlaying.ini` or `System\System.ini` loads, `SlateHUDHelper.exe` automatically copies `SlateHUD.dll` into `%APPDATA%\Rainmeter\Plugins\` (or `<RainmeterDirectory>\Plugins\` in Portable Mode). Once `SlateHUD.dll` is loaded (restart Rainmeter once if an older `SlateHUD.dll` was already in memory), live snapshots stay in shared memory (`Local\SlateHUDHelper.SharedState`) and album art caches under `%LOCALAPPDATA%\SlateHUD\Cache\Covers`, preventing continuous disk writes inside cloud-synced `Documents` folders (e.g., Google Drive or OneDrive).
 
 ### Option B — From Source
 Prebuilt binaries (`SlateHUDHelper.exe` and `SlateHUD.dll`) are not committed to `main`. After cloning, build them locally before loading the skins:
@@ -159,7 +159,7 @@ SlateHUD/
     ├── Layout.lua / DisplayState.lua / HelperWatchdog.lua / FileStore.lua
     ├── MediaUnicode.lua / Media.lua / System.lua / Network.lua / Disks.lua / Battery.lua
     ├── Notes.lua / NotesData.lua / Visualizer.lua
-    └── Cache/                    # Ephemeral runtime snapshots, icons, locks & JSON caches (git-ignored)
+    └── Cache/                    # Icons, locks, JSON caches & fallback snapshots (live streams skip disk when SlateHUD.dll is active; album art caches in %LOCALAPPDATA%\SlateHUD\Cache\Covers; git-ignored)
 ```
 
 ---

@@ -30,6 +30,7 @@ SlateHUD includes a local C# background helper (`@Resources\SlateHUDHelper.exe`)
 ### Local IPC & Access Controls
 
 - **Shared memory (`Local\SlateHUDHelper.SharedState`):** Session-scoped 64 KiB memory-mapped section containing read-only snapshots (`media`, `media-health`, `gpu`, `monitors`, `helper-health`).
+- **Active plugin signal (`Local\SlateHUDHelper.PluginActive`):** Session-scoped manual-reset event held open while `SlateHUD.dll` measures are loaded, allowing `SlateHUDHelper.exe` to keep live snapshots in shared memory only without writing them to `@Resources\Cache\`.
 - **Named pipe (`\\.\pipe\SlateHUDHelper.Pipe`):** Restricted with a current-user ACL (`PipeSecurity`) and bounded read timeouts; accepts only the fixed media control command allowlist (`ping`, `playpause`, `next`, `prev`, `seek`, `shuffle`, `repeat`, `nextplayer`, `lockplayer`, `resetplayer`, `refetchcover`, `selectplayer`, `focusplayer`).
 - **LibreHardwareMonitor telemetry (opt-in):** When `SysLhmEnabled=1` or `SysSensorProvider=lhm`, `SlateHUDHelper.exe` reads local WMI (`root\LibreHardwareMonitor`) or a loopback-only HTTP endpoint (`127.0.0.1` / `localhost`, redirects disabled). Non-loopback or credentialed URLs are rejected.
 
