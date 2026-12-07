@@ -3,7 +3,7 @@ local Display = {}
 function Display.read(path, now)
     local text
     if SKIN and SKIN.GetMeasure and SKIN.GetVariable and
-        SKIN:GetVariable('VisualMode', '0') ~= '3' and SKIN:GetVariable('MonitorSnapshotFile', '') == '' then
+        SKIN:GetVariable('MonitorSnapshotFile', '') == '' then
         local bridge = SKIN:GetMeasure('MeasureMonitorsBridge')
         local bridged = bridge and bridge.GetStringValue and bridge:GetStringValue() or ''
         if bridged ~= '' then text = bridged end

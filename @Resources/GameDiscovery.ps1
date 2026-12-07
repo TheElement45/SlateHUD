@@ -405,7 +405,97 @@ function Find-SteamGames([string]$library, [string]$source) {
     }
 }
 
+function Get-EpicLauncherExe {
+    $candidates = [Collections.Generic.List[string]]::new()
+    if ($env:LOCALAPPDATA) {
+        $candidates.Add((Join-Path $env:LOCALAPPDATA 'Epic Games\Launcher\EpicGamesLauncher.exe'))
+    }
+    foreach ($regPath in @(
+        'HKCU:\Software\Classes\com.epicgames.launcher\shell\open\command',
+        'Registry::HKEY_CLASSES_ROOT\com.epicgames.launcher\shell\open\command'
+    )) {
+        try {
+            $cmd = (Get-ItemProperty -LiteralPath $regPath -ErrorAction Stop).'(default)'
+            if ($cmd -match '^\s*"([^"]+\.exe)"') { $candidates.Add($Matches[1]) }
+            elseif ($cmd -match '^\s*([^\s"]+\.exe)\b') { $candidates.Add($Matches[1]) }
+        } catch { }
+    }
+    $candidates.Add('C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe')
+    $candidates.Add('C:\Program Files\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe')
+    foreach ($candidate in $candidates) {
+        if (-not $candidate) { continue }
+        $expanded = [Environment]::ExpandEnvironmentVariables($candidate.Trim('"'))
+        if ($expanded -and [IO.File]::Exists($expanded)) { return $expanded }
+    }
+    return ''
+}
+
 function Find-EpicGames([string]$manifests, [string]$source, $excludedRoots) {
+    $v2Journal = Join-Path $manifests 'installations.jsonl'
+    if (Test-Path -LiteralPath $v2Journal -PathType Leaf) {
+        $catalogTitles = @{}
+        $catalogCachePath = Join-Path $manifests 'cache\prod\catalog-cache.json'
+        try {
+            if (Test-Path -LiteralPath $catalogCachePath -PathType Leaf) {
+                $cacheFile = Get-Item -LiteralPath $catalogCachePath -ErrorAction Stop
+                if ($cacheFile.Length -le 16MB) {
+                    $cacheObj = Get-Content -LiteralPath $catalogCachePath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                    if ($cacheObj -and $cacheObj.items) {
+                        foreach ($prop in $cacheObj.items.PSObject.Properties) {
+                            $itemObj = $prop.Value.item
+                            if ($itemObj -and $itemObj.title) {
+                                $titleVal = [string]$itemObj.title
+                                if ($prop.Name) { $catalogTitles[[string]$prop.Name] = $titleVal }
+                                if ($itemObj.id) { $catalogTitles[[string]$itemObj.id] = $titleVal }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch { }
+
+        $latestByKey = [ordered]@{}
+        foreach ($line in Get-Content -LiteralPath $v2Journal -Encoding UTF8 -ErrorAction Stop) {
+            if (-not $line.Trim()) { continue }
+            $entry = $line | ConvertFrom-Json -ErrorAction Stop
+            $hasEntries = $null -ne $entry.PSObject.Properties['entries']
+            if ($hasEntries -and -not $entry.installationId -and -not $entry.artifactId -and -not $entry.dir) { continue }
+            $key = if ($entry.installationId) { [string]$entry.installationId }
+                   elseif ($entry.namespace -and $entry.itemId -and $entry.artifactId) { $entry.namespace + ':' + $entry.itemId + ':' + $entry.artifactId }
+                   else { throw 'Invalid Epic v2 manifest entry in installations.jsonl' }
+            $latestByKey[$key] = $entry
+        }
+
+        foreach ($entry in $latestByKey.Values) {
+            Assert-ScanTime
+            if ($entry.complete -ne $true -or $entry.removed -eq $true -or $entry.deleted -eq $true -or $entry.uninstalled -eq $true) { continue }
+            if ($entry.platform -and $entry.platform -ne 'Windows') { continue }
+            if (-not $entry.dir -or -not $entry.namespace -or -not $entry.itemId -or -not $entry.artifactId) {
+                throw 'Invalid Epic v2 manifest entry in installations.jsonl'
+            }
+            $folder = [Environment]::ExpandEnvironmentVariables([string]$entry.dir)
+            if (Test-ExcludedGameSource $folder $excludedRoots) { continue }
+            if (-not (Test-Path -LiteralPath $folder -PathType Container -ErrorAction Stop)) { continue }
+
+            $displayName = ''
+            if ($catalogTitles.ContainsKey([string]$entry.itemId) -and $catalogTitles[[string]$entry.itemId]) {
+                $displayName = [string]$catalogTitles[[string]$entry.itemId]
+            } elseif ([string]$entry.artifactId -notmatch '^[a-fA-F0-9]{32}$') {
+                $displayName = [string]$entry.artifactId
+            } else {
+                $displayName = [IO.Path]::GetFileName($folder.TrimEnd('\', '/'))
+            }
+
+            $identity = $entry.namespace + ':' + $entry.itemId + ':' + $entry.artifactId
+            # Epic's protocol routes through its launcher, preserving its authentication / launch setup.
+            $uri = 'com.epicgames.launcher://apps/' + [Uri]::EscapeDataString($identity) + '?action=launch&silent=true'
+            $rule = Apply-Override $displayName $displayName $uri
+            if ($rule.Category -eq 'HIDE') { continue }
+            New-GameRecord $rule (Get-GameId 'epic' $identity) $source $folder 'platform'
+        }
+        return
+    }
+
     foreach ($file in Get-ChildItem -LiteralPath $manifests -Filter '*.item' -File -ErrorAction Stop | Sort-Object FullName) {
         Assert-ScanTime
         $item = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -449,8 +539,12 @@ function Merge-GameSources($previous, $results, $platforms=$null) {
             $epic = @($allGames | Where-Object {
                 $_.Available -and $_.Path -match '^com\.epicgames\.launcher://apps/(?:[^?]*%3A|[^?]*:)?Fortnite\?'
             })
+            $epicIds = @($epic | Select-Object -ExpandProperty Id -Unique)
             $game.Aliases = @($game.Aliases) + @($game.Path, $game.Id)
-            if ($epic.Count -eq 1) { $game.Path=$epic[0].Path; $game.Id=$epic[0].Id }
+            if ($epicIds.Count -eq 1) {
+                $matchedEpic = @($epic | Where-Object Id -eq $epicIds[0])[0]
+                $game.Path=$matchedEpic.Path; $game.Id=$matchedEpic.Id
+            }
             else { $game.Path='com.epicgames.launcher://apps/Fortnite?action=launch&silent=true' }
             $game.Arguments=''; $game.WorkingDirectory=''; $game.Confidence='platform'
         }

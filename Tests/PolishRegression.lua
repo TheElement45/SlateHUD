@@ -580,7 +580,7 @@ function TestMedia(root,scratch,entrySource)
     entry.FinishControl()
     check(options.MeterAudioPillText and options.MeterAudioPillText.Text=='Could not reset player preference' and
         options.MeterAudioPillText.FontColor=='#ColorCrit#' and
-        options.MeterAudioPillBg.ToolTipText=='Could not reset player preference',
+        options.MeterAudioPillBg.Shape:find('#ColorCrit#',1,true),
         'Reset player failure was not surfaced in the audio pill')
     do
         local realTime = os.time
@@ -588,8 +588,10 @@ function TestMedia(root,scratch,entrySource)
         os.time = function() return mediaClock end
         cmdOutput = 'MEDIA:ERROR Transient toast'
         entry.FinishControl()
+        entry.HoverControl('playpause')
         check(options.MeterAudioPillText.Text=='Transient toast' and options.MeterAudioPillText.FontColor=='#ColorCrit#',
-            'Transient error toast was not displayed')
+            'Transient error toast was not displayed or was overwritten by hover hint')
+        entry.LeaveControl('playpause')
         mediaClock = mediaClock + 5
         Update()
         check(options.MeterAudioPillText.FontColor=='#ColorSecondary#' and options.MeterAudioPillText.Text=='%1',
@@ -667,10 +669,14 @@ function TestMedia(root,scratch,entrySource)
     -- Sanitization, remaining-time toggle, shuffle/repeat, volume states, ArtClick, cover accent, compact idle, and context menu 19-25
     text='TITLE=Song [Official Video] #1||ARTIST=Band #2||ALBUM=Live [2026]||STATE=1||POS=01:00||DUR=03:12||POSSEC=60||DURSEC=192||PROG=31||PLAYER=Spotify.exe||PLAYERNAME=Spotify||LOCKED=1||SESSIONS=2||SESSIONLIST=Spotify.exe~Spotify;msedge.exe~Edge||CAPS=1,1,1,1,1,1||SHUFFLE=1||REPEAT=1||ACCENT=120,180,255'
     sample()
+    entry.HoverControl('title')
     check(variables.MediaTitle=='Song \239\188\187Official Video\239\188\189 \239\188\1311' and
         variables.MediaArtist=='Band \239\188\1312' and
-        not options.MeterTrackTitle.ToolTipText:find('#1',1,true),
-        'Rainmeter syntax characters (#, [, ]) were not escaped in media metadata')
+        options.MeterAudioPillText.Text:find('Song \239\188\187Official Video\239\188\189 \239\188\1311',1,true) and
+        not options.MeterAudioPillText.Text:find('#1',1,true),
+        'Rainmeter syntax characters (#, [, ]) were not escaped in media metadata or hover hint')
+    entry.LeaveControl('title')
+    check(options.MeterAudioPillText.Text=='%1','LeaveControl did not restore resting audio pill')
     check(hidden.MeterShuffleButton==false and hidden.MeterRepeatButton==false,
         'Shuffle and repeat buttons were not shown during active playback')
     check(options.MeterShuffleButton.FontColor=='#ColorAccent#' and
@@ -703,6 +709,20 @@ function TestMedia(root,scratch,entrySource)
         check(options.MeterVolume.Text=='25%' and options.MeterVolIcon.Text=='[\\xE993]' and
             options.MeterAudioPillIcon.Text=='[\\xE7F6]' and options.MeterAudioPillText.Text=='Headphones (WH-1000XM5)',
             'Stepped low volume or headphone glyph failed')
+        entry.HoverControl('playpause')
+        check(options.MeterAudioPillText.Text=='Play / Pause','HoverControl(playpause) did not show hint in audio pill')
+        entry.HoverControl('prev')
+        check(options.MeterAudioPillText.Text=='Previous track','HoverControl(prev) did not show hint in audio pill')
+        entry.HoverArt(true)
+        check(options.MeterAudioPillText.Text=='Click: focus player | Mid-click: refresh art','HoverArt did not show hint in audio pill')
+        entry.HoverSeek(true)
+        check(options.MeterAudioPillText.Text=='Click to seek','HoverSeek did not show hint in audio pill')
+        entry.HighlightVolume(true)
+        check(options.MeterAudioPillText.Text=='Scroll: volume | Click: mute | Mid: switch','HighlightVolume did not show hint in audio pill')
+        entry.HoverAudioPill(true)
+        check(options.MeterAudioPillText.Text=='Click: switch output | Mid-click: mute','HoverAudioPill did not show pill action hint')
+        entry.ResetHover()
+        check(options.MeterAudioPillText.Text=='Headphones (WH-1000XM5)','ResetHover did not restore audio device name')
         devName, devVol = 'Speakers (Realtek)', 85
         entry.SyncAudio()
         check(options.MeterVolume.Text=='85%' and options.MeterVolIcon.Text=='[\\xE995]' and
@@ -773,6 +793,10 @@ function TestMedia(root,scratch,entrySource)
         local beforeUnsupported=#calls; Control('shuffle'); check(#calls==beforeUnsupported,'Unsupported shuffle sent a command')
         entry.ToggleCompactIdle()
         variables['@'] = savedAt
+    end
+
+    for _, m in pairs(options) do
+        check(m.ToolTipText == nil, 'NowPlaying Media.lua must not set native ToolTipText')
     end
 
     assert(os.remove(statusPath)); Update()

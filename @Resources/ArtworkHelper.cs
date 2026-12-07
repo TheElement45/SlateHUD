@@ -94,7 +94,7 @@ partial class SlateHUDHelper
     static async Task<string> ReadCover(IRandomAccessStreamReference thumbnail)
     {
         byte[] bytes = await ReadCoverBytes(thumbnail);
-        return bytes != null ? PublishCover(CacheDir, bytes) : "";
+        return bytes != null ? PublishCover(CoverCacheDir, bytes) : "";
     }
 
     static bool IsBrowser(string id)
@@ -448,7 +448,7 @@ partial class SlateHUDHelper
                     if (requestGeneration != artworkGeneration || !string.Equals(lastTrackKey, trackKey, StringComparison.Ordinal))
                         return;
                 }
-                string path = PublishCover(CacheDir, bytes);
+                string path = PublishCover(CoverCacheDir, bytes);
                 string hash = HashBytes(bytes);
                 string accent = ExtractCoverAccent(bytes);
                 if (TryCommitOnlineArtwork(requestGeneration, trackKey, path, hash, accent))

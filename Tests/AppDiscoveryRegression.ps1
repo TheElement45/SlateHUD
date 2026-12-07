@@ -56,17 +56,21 @@ try {
     Assert-App $rejected 'Unsupported launch path was accepted'
     $record = [pscustomobject]@{
         Id='App01';Key=$stableKey;Name='New App';Label='Long application name';Path='C:\Apps\New App.lnk'
-        Category='Utilities';Favorite='0';SecondaryAction='["C:\Apps\Personal.lnk"]'
+        Category='Utilities';Favorite='0';SecondaryAction='["C:\Apps\Personal.lnk"]';SecondaryLabel='Personal - Brave'
         Action=(Get-LaunchAction 'C:\Apps\New App.lnk');Icon='C:\Cache\generation\App01.png'
     }
     $catalog = New-AppCatalogText -Records @($record) -ShortcutFolder 'C:\Apps' -Warnings 1
     Assert-App ($catalog.Contains('App01Key=' + $stableKey)) 'Generated catalog lacks stable preference identity'
     Assert-App ($catalog.Contains('AppScanWarnings=1')) 'Fallback icon warnings were lost'
+    Assert-App ($catalog.Contains('AppCatalogShapeHit=1')) 'Rounded shape hit flag missing from generated catalog'
+    Assert-App ($catalog.Contains('App01SecondaryLabel=Personal - Brave')) 'Secondary label variable missing from generated catalog'
+    Assert-App ($catalog.Contains('Meter=Shape') -and $catalog.Contains('MeterStyle=StyleAppHitShape')) 'Rounded shape hit meter was not generated'
     Assert-App ($catalog.Contains('H=(28*#UiScale#)')) 'Two-line labels are not generated'
     Assert-App (([regex]::Matches($catalog,'RightMouseUpAction=\[!CommandMeasure MeasureApps "OpenMenu')).Count -eq 4) 'App hit areas do not share the native app menu'
-    Assert-App ($catalog.Contains('[App01Profile]') -and $catalog.Contains('LaunchSecondary(')) 'Visible profile shortcut is missing'
+    Assert-App ($catalog.Contains('[App01Profile]') -and $catalog.Contains('LaunchSecondary(') -and $catalog.Contains("HoverSecondary('App01')")) 'Visible profile shortcut or hover action is missing'
     $skin = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'Apps\Apps.ini'))
     Assert-App ($skin -match '(?m)^ToolTipHidden=1\r?$') 'Native popup tooltips are still enabled for Apps'
+    Assert-App ($skin -match '(?m)^ClipString=2\r?$') 'App labels are not configured for two-line wrapping'
     Assert-App ($skin -notmatch 'MouseLeaveAction=.*Render\(') 'A hover leave still triggers a full layout rebuild'
     $empty = New-AppCatalogText -Records @() -ShortcutFolder 'C:\Apps'
     Assert-App ($empty.Contains('AppCount=0')) 'Empty catalog cannot be published for setup guidance'

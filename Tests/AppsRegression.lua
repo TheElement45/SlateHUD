@@ -57,9 +57,10 @@ function RunAppsTests(root,scratch)
     check(options.MeterHint.Text:find('full',1,true),'Ninth favorite was not refused')
     check(options.MeterFavorites.Text=='FAVORITES  8 / 8','Pin limit was exceeded')
     OpenMenu('App01')
-    check(options.Rainmeter.ContextTitle3=='Unpin from favorites','Pinned app menu is incorrect')
-    check(options.Rainmeter.ContextTitle11=='Open Personal profile','Profile action missing or overlaps new category actions')
-    check(options.Rainmeter.ContextTitle9=='Move to System' and options.Rainmeter.ContextTitle10=='Move to Productivity','New categories missing from app menu')
+    check(options.Rainmeter.ContextTitle=='Unpin from favorites','Pinned app menu is incorrect')
+    check(options.Rainmeter.ContextTitle9=='Open Personal profile','Profile action missing or overlaps new category actions')
+    check(options.Rainmeter.ContextTitle7=='Move to System' and options.Rainmeter.ContextTitle8=='Move to Productivity','New categories missing from app menu')
+    check(options.Rainmeter.ContextTitle12=='Hide app' and options.Rainmeter.ContextTitle13=='Show hidden apps','Hide/Show hidden actions misplaced in app menu')
     LaunchSecondary()
     check(calls[#calls][1]==vars.App01SecondaryAction,'Profile shortcut arguments were lost')
     ToggleFavorite()
@@ -79,15 +80,15 @@ function RunAppsTests(root,scratch)
     end
     load()
     OpenMenu('App10')
-    check(options.Rainmeter.ContextTitle3=='Unpin from favorites','Pin was lost or attached to catalog position')
-    check(options.Rainmeter.ContextTitle7=='* Creative','Category override was lost after reload')
-    OpenMenu('App01'); check(options.Rainmeter.ContextTitle3=='Pin to favorites','Unpin was not durable')
+    check(options.Rainmeter.ContextTitle=='Unpin from favorites','Pin was lost or attached to catalog position')
+    check(options.Rainmeter.ContextTitle5=='* Creative','Category override was lost after reload')
+    OpenMenu('App01'); check(options.Rainmeter.ContextTitle=='Pin to favorites','Unpin was not durable')
 
     -- A failed preference write must not mutate the visible configuration.
     vars.AppPreferencesFile=scratch..'/missing/folder/Preferences.txt'
     load(); OpenMenu('App01'); ToggleFavorite()
     check(options.MeterHint.Text:find('Could not save',1,true),'Persistence failure has no feedback')
-    OpenMenu('App01'); check(options.Rainmeter.ContextTitle3=='Unpin from favorites','Failed save changed the in-memory pin')
+    OpenMenu('App01'); check(options.Rainmeter.ContextTitle=='Unpin from favorites','Failed save changed the in-memory pin')
     vars.AppPreferencesFile=preferenceFile
 
     vars.AppCount='32'
@@ -112,12 +113,17 @@ function RunAppsTests(root,scratch)
 
     query='  APPLICATION 31  '; Filter()
     check(visible.App31 and not visible.App32 and options.MeterFavorites.Text=='RESULTS  1','Case-insensitive search failed')
+    check(options.MeterSearch.FontColor=='255,255,255,255','Active search did not use primary color')
+    check(tonumber(options.MeterSearch.W)==264*1.125 and meters.MeterClearSearch,'Active search did not shrink width for clear button')
     check(meters.MeterCategory1==false,'Search results retained category controls')
     query='Application 1'; Filter()
     check(visible.App01,'Search omitted a favorite or used the category filter')
     query='['; Filter()
     check(options.MeterFavorites.Text=='RESULTS  0' and meters.MeterEmpty,'Search interpreted a Lua pattern or omitted empty feedback')
+    query='#ColorAccent#'; Filter(); EditSearch()
+    check(options.MeasureSearch.DefaultValue=='＃coloraccent＃','EditSearch did not escape # in DefaultValue')
     ClearSearch(); check(options.MeterPage.Text=='3 / 3','Clearing search did not restore the category page')
+    check(options.MeterSearch.FontColor=='muted' and tonumber(options.MeterSearch.W)==288*1.125,'Cleared search did not restore placeholder color and full width')
 
     local hoverStart=#calls+1
     Hover('App01')
@@ -133,8 +139,10 @@ function RunAppsTests(root,scratch)
     HoverControl('MeterCategory5'); HoverControl('MeterCategory6'); LeaveControl('MeterCategory5')
     check(options.MeterHint.Text:find('Productivity',1,true),'Stale control leave cleared the latest hint')
     LeaveControl('MeterCategory6')
-    HoverControl('MeterCategory4'); LeaveControl('MeterCategory4')
-    check(options.MeterCategory4.FontColor=='10,120,240,255','Leaving the active category lost its accent')
+    HoverControl('MeterCategory4')
+    check(options.MeterCategory4.SolidColor=='10,120,240,30','Hovering active category did not brighten fill')
+    LeaveControl('MeterCategory4')
+    check(options.MeterCategory4.FontColor=='10,120,240,255' and options.MeterCategory4.SolidColor=='10,120,240,18','Leaving the active category lost its accent or fill')
     ResetHover()
     for i=hoverStart,#calls do
         local call=calls[i]
@@ -167,8 +175,15 @@ function RunAppsTests(root,scratch)
     Leave('App02')
     vars.UiAnimations='0'; acPower=1
     OpenFolder(); check(calls[#calls][1]=='["C:/Fixtures/Apps"]','Shortcut folder link did not open')
+    local savedFolder=vars.AppShortcutFolder; vars.AppShortcutFolder=''
+    OpenFolder(); check(options.MeterHint.Text:find('Click REFRESH',1,true),'Empty shortcut folder gave no hint')
+    vars.AppShortcutFolder=savedFolder
     Scan(); local before=#calls; Scan(); check(#calls==before,'Concurrent refresh started')
-    output='APPS:FAILED test'; FinishScan(); check(options.MeterRescan.Text=='RETRY','Refresh failure has no retry')
+    output='APPS:FAILED bad category'; FinishScan()
+    check(options.MeterRescan.Text=='RETRY' and options.MeterHint.Text:find('bad category',1,true),'Refresh failure did not surface detail in MeterHint')
+    HoverControl('MeterRescan')
+    check(options.MeterHint.Text:find('bad category',1,true),'Hovering RETRY lost failure detail')
+    LeaveControl('MeterRescan')
     Scan(); output='APPS:PUBLISHED 32 WARNINGS 1'; FinishScan(); check(calls[#calls][1]=='!Refresh','Successful scan did not reload')
 
     -- Additional configured favorites are demoted into categories, never extra rows.
@@ -233,5 +248,36 @@ function RunAppsTests(root,scratch)
     vars.BlurTightFrame='1'; Render()
     check(math.abs(tonumber(options.App01Hit.X)-(normalX-8*1.125))<0.01,'Tight blur frame did not shift App tile coordinates')
     vars.BlurTightFrame='0'; Render()
+
+    -- Empty favorites + empty category must not overwrite each other.
+    for i=1,8 do vars[string.format('App%02dFavorite',i)]='0' end
+    vars.App33Category='Utilities'
+    vars.AppPreferencesFile=scratch..'/EmptyPref.txt'
+    vars.AppsOpenCategory='System'
+    load()
+    check(meters.MeterEmptyFavorites and meters.MeterEmpty,'Empty favorites and empty category collided on one meter')
+    vars.App33Category='System'
+
+    -- Shape hit hover + dynamic SecondaryLabel + Refit() + hidden search placeholder.
+    vars.App01Favorite='1'; vars.App01SecondaryLabel='Work - Brave'
+    vars.AppCatalogShapeHit='1'; vars.AppsOpenCategory=''
+    load()
+    check(options.App01Hit.Shape and options.App01Hit.Shape:find('Fill Color 0,0,0,1',1,true),'Shape hit meter was not initialized')
+    Hover('App01')
+    check(options.App01Hit.Shape:find('Fill Color 10,120,240,20',1,true),'Shape hit hover did not tint fill')
+    HoverSecondary('App01')
+    check(options.MeterHint.Text:find('Open Work - Brave',1,true),'HoverSecondary did not display custom secondary label')
+    Leave('App01')
+    OpenMenu('App01')
+    check(options.Rainmeter.ContextTitle9=='Open Work - Brave','App menu did not use custom SecondaryLabel')
+    ToggleHidden()
+    check(options.MeterSearch.Text=='  Search hidden apps...' and options.MeterSearch.FontColor=='muted','Hidden apps view showed blank or wrong search placeholder')
+    ToggleHidden()
+    vars.LayoutWorkY='0'; vars.LayoutWorkHeight='820'; SKIN.GetY=function() return 256 end
+    Toggle('Utilities')
+    local beforeRefit=#calls; Refit(); check(#calls==beforeRefit,'Refit re-rendered when height limit did not change')
+    vars.LayoutWorkHeight='650'; Refit()
+    check(#calls>beforeRefit,'Refit did not re-render when height limit shrank')
+    vars.LayoutWorkHeight=nil; vars.LayoutWorkY=nil; SKIN.GetY=nil; vars.AppCatalogShapeHit=nil
     print('PASS: Apps layout, categories, paging, search, menus, scan recovery, durable hiding and favorite order')
 end

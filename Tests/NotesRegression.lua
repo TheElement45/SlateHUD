@@ -135,12 +135,86 @@ function TestDailyNotes(root, scratch)
     local beforeFail = store.read(page)
     FailReady()
     check(options.meterHint.LeftMouseUpAction == '[!Refresh]' and options.meterHint.MouseActionCursor == '1', 'Init failure did not arm retry click')
-    Toggle(1); Edit(1)
+    Toggle(1); Edit(1); PromptClear(); SwitchPage(2); OpenNotepad(); HoverControl('Ignored')
     check(store.read(page) == beforeFail, 'Init failure allowed page mutation')
+    check(options.meterHint.Text:find('Notes unavailable', 1, true), 'Hover or controls overwrote init failure hint')
     Ready()
 
+    -- BeginInit blocks mutations until Ready completes.
+    BeginInit()
+    check(options.meterHint.Text == 'Preparing notes...', 'BeginInit did not show preparing hint')
+    Toggle(1); OpenMenu(1)
+    check(store.read(page) == beforeFail, 'BeginInit allowed page mutation before Ready')
+    Ready()
+
+    -- Empty-row OpenMenu opens SuiteMenu; non-empty OpenMenu includes Edit task.
+    OpenMenu(5)
+    check(options.Rainmeter.ContextTitle == 'Size: Compact', 'Right-clicking empty row did not open SuiteMenu')
+    OpenMenu(1)
+    check(options.Rainmeter.ContextTitle2 == 'Edit task', 'Task context menu missing Edit task')
+
+    -- Clear('done') clears completed one-time tasks, then reports empty accurately on repeat.
+    Clear('done')
+    check(options.meterHint.Text == 'Cleared completed tasks. Daily kept.', 'Clear done did not report clearing Note2')
+    Clear('done')
+    check(options.meterHint.Text == 'No completed one-time tasks to clear.', 'Clear done gave misleading message when nothing was cleared')
+
+    -- Empty PageTitle= falls back to Page N instead of blank title.
+    local emptyTitleDoc = assert(data.parse(store.read(page)))
+    check(store.write(page, assert(data.patch(emptyTitleDoc, {PageTitle=''}))), 'Empty title fixture failed')
+    Ready()
+    check(vars.PageDisplayTitle == 'Page 1' and options.meterTitle.Text == 'Page 1', 'Empty PageTitle rendered blank')
+
+    -- In-place tab switching persists Settings.inc without !Refresh, and same-tab click is a no-op.
+    local settingsPath = scratch .. '/Settings.inc'
+    check(store.write(settingsPath, '[Variables]\r\nCurrentPage=1\r\nDailyResetHour=4\r\n'), 'Settings fixture failed')
+    local callsBeforeSwitch = #calls
+    SwitchPage(2)
+    check(vars.CurrentPage == '2' and vars.PageFile == page2, 'SwitchPage(2) did not switch active page')
+    check(options.meterTab2.FontColor == '#ColorAccent#' and options.meterTab1.FontColor == '#ColorMuted#', 'SwitchPage(2) did not update tab styling')
+    check(saved(settingsPath, 'CurrentPage') == '2' and saved(settingsPath, 'DailyResetHour') == '4', 'SwitchPage(2) did not persist CurrentPage cleanly')
+    for i = callsBeforeSwitch + 1, #calls do
+        check(calls[i][1] ~= '!Refresh', 'SwitchPage triggered full !Refresh')
+    end
+    local writesBeforeSameTab = 0
+    io.open = function(p, m) if m == 'wb' then writesBeforeSameTab = writesBeforeSameTab + 1 end; return realOpen(p, m) end
+    SwitchPage(2)
+    io.open = realOpen
+    check(writesBeforeSameTab == 0, 'Clicking active tab wrote to disk')
+    SwitchPage(1)
+
+    -- In-place Undo restores variables without !Refresh.
+    local callsBeforeUndo = #calls
+    commit = 'Before undo test'; Save(1)
+    Undo()
+    check(vars.Note1 ~= 'Before undo test', 'In-place Undo did not update Note1 variable')
+    for i = callsBeforeUndo + 1, #calls do
+        check(calls[i][1] ~= '!Refresh', 'In-place Undo triggered full !Refresh')
+    end
+
+    -- Same-day Toggle skips re-reading inactive pages when rollover already succeeded.
+    at(2026, 11, 7, 10)
+    Ready()
+    local inactiveReads = 0
+    io.open = function(p, m)
+        if p == page2 or p == page3 then inactiveReads = inactiveReads + 1 end
+        return realOpen(p, m)
+    end
+    at(2026, 11, 7, 11)
+    Toggle(1)
+    io.open = realOpen
+    check(inactiveReads == 0, 'Same-day Toggle re-read inactive pages')
+
+    -- Corrupt inactive Page3.inc does not block active-page Toggle.
+    check(store.write(page3, 'not an ini file'), 'Corrupt inactive page fixture failed')
+    at(2026, 11, 8, 10)
+    Ready()
+    local beforeActiveToggle = vars.Status1
+    Toggle(1)
+    check(vars.Status1 ~= beforeActiveToggle, 'Corrupt inactive page blocked active-page Toggle')
+
     os.date, os.time = realDate, realTime
-    print('PASS: Daily 4AM rollover, inactive pages, restart catch-up, clock rollback, opt-in/out, menus, cleanup, undo, save failures and recovery')
+    print('PASS: Daily 4AM rollover, inactive pages, restart catch-up, clock rollback, opt-in/out, menus, cleanup, undo, in-place tabs, save failures and recovery')
 
     -- Encoding and unrelated bytes survive whole-page transactions.
     local unicode = '\233\155\168 \240\159\152\128'

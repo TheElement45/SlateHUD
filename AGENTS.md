@@ -151,7 +151,7 @@ SlateHUD/
 
 ### D. Rainmeter Syntax Sanitization & Tooltip Policy
 - Escape/sanitize all external or user-entered text (Notes tasks/titles, App names/labels, Game titles) before setting meter text, variables, or generating `.inc` files: flatten `\r\n\t`, replace `#`, `[`, `]` with fullwidth `＃`, `［`, `］` (or escape via `Convert-IniText` in `AppDiscovery.ps1`), and sanitize `"` (`Notes.lua` `cleanInput`/`Edit`). Never embed raw `#Var#` strings inside `InputText` `DefaultValue` bangs.
-- `Apps`, `Games`, and `Notes` intentionally use an in-card hover hint footer instead of native Rainmeter popup tooltips (`ToolTipHidden=1`) to avoid stacked popups.
+- `Apps`, `Games`, `Notes`, and `NowPlaying` intentionally use an in-card hover hint footer/pill instead of native Rainmeter popup tooltips (`ToolTipHidden=1`) to avoid stacked popups.
 
 ### E. Performance, Thread-Safety & Visualizer Suspension
 - **Low Wakeup & Throttled I/O**: Keep `Apps` event-driven (`Update=-1`), `Notes` on `Update=30000`, and helper snapshots throttled via `SnapshotPublisher` (immediate publish on content change; 2s heartbeat for `monitors.txt` and `media-health.txt`, 5s for `helper-health.txt`, 2s GPU polling, 1s media/display polling).

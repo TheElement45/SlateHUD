@@ -245,6 +245,9 @@ local function apply(force)
             SKIN:Bang('!Move', math.floor(point.x), math.floor(point.y), configPath(root,name))
         end
     end
+    if not skins or skins.apps then
+        SKIN:Bang('!CommandMeasure', 'MeasureApps', 'Refit()', root .. '\\Apps')
+    end
     -- Notes can be loaded without Games. Place it in the right column first;
     -- an active Game Hub then docks it below its actual card.
     if not skins or skins.notes ~= nil then

@@ -121,8 +121,7 @@ function Write-GameIcons([string]$SuiteRoot) {
                         if (-not $source) { $source = 'C:\Program Files (x86)\Steam\steam.exe' }
                     }
                     'Epic Games' {
-                        $source = 'C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe'
-                        if (-not [IO.File]::Exists($source)) { $source = 'C:\Program Files\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe' }
+                        $source = Get-EpicLauncherExe
                     }
                     'Discord' {
                         $discord = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Discord\app-*\Discord.exe') -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1

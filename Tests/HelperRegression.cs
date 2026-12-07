@@ -569,6 +569,7 @@ class HelperRegression
             CheckSharedMemoryAndPipe();
             CheckLaunchCatalogGame(root);
             CheckNativePluginExports(root);
+            CheckMemoryOnlySnapshotsAndCoverDir(root);
 
             Console.WriteLine("PASS: Notes creation/preservation, locked-write retry, concurrent snapshots, seek offsets, media wake and session reset");
             return 0;
@@ -753,6 +754,72 @@ class HelperRegression
         finally
         {
             FreeLibrary(mod);
+        }
+    }
+
+    static void CheckMemoryOnlySnapshotsAndCoverDir(string scratch)
+    {
+        string origCacheDir = SlateHUDHelper.CacheDir;
+        string origSharedTarget = SlateHUDHelper.SharedMemoryTarget;
+        bool origDaemon = SlateHUDHelper.isDaemonProcess;
+        Func<bool> origProbe = SlateHUDHelper.NativePluginActiveProbe;
+
+        string testCache = Path.Combine(scratch, "mem-only-cache");
+        string mapName = "Local\\SlateHUDHelper.TestMemOnly." + Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(testCache);
+
+        string healthDisk = Path.Combine(testCache, "helper-health.txt");
+        string mediaDisk = Path.Combine(testCache, "media.txt");
+        string gpuDisk = Path.Combine(testCache, "gpu.txt");
+        File.WriteAllText(healthDisk, "UPDATED=1");
+        File.WriteAllText(mediaDisk, "TITLE=Old");
+
+        try
+        {
+            SlateHUDHelper.CacheDir = testCache;
+            SlateHUDHelper.SharedMemoryTarget = mapName;
+            SlateHUDHelper.isDaemonProcess = true;
+            SlateHUDHelper.ResetSnapshotCleanupForTest();
+            SlateHUDHelper.NativePluginActiveProbe = delegate { return true; };
+
+            Check(SlateHUDHelper.WriteFast(healthDisk, "UPDATED=999"), "Memory-only WriteFast failed for helper-health");
+            Check(SlateHUDHelper.WriteFast(mediaDisk, "TITLE=LiveTrack||STATE=1"), "Memory-only WriteFast failed for media");
+
+            Check(SlateHUDHelper.ReadSharedStream(mapName, "helper-health.txt") == "UPDATED=999",
+                "Shared memory missing helper-health payload");
+            Check(SlateHUDHelper.ReadSharedStream(mapName, "media.txt") == "TITLE=LiveTrack||STATE=1",
+                "Shared memory missing media payload");
+            Check(!File.Exists(healthDisk), "Pre-existing helper-health.txt was not cleaned up in memory-only mode");
+            Check(!File.Exists(mediaDisk), "Pre-existing media.txt was not cleaned up in memory-only mode");
+
+            SlateHUDHelper.NativePluginActiveProbe = delegate { return false; };
+            Check(SlateHUDHelper.WriteFast(gpuDisk, "10, 512, 8192, 50, 40, 20\nUPDATED=1000"),
+                "Disk fallback WriteFast failed for gpu");
+            Check(File.Exists(gpuDisk), "gpu.txt was not written to disk when native plugin was inactive");
+            Check(SlateHUDHelper.ReadSharedStream(mapName, "gpu.txt") == "10, 512, 8192, 50, 40, 20\nUPDATED=1000",
+                "gpu.txt was not published to shared memory in fallback mode");
+
+            string coverDir = SlateHUDHelper.ResolveCoverCacheDir();
+            Check(!string.IsNullOrEmpty(coverDir), "ResolveCoverCacheDir returned empty");
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrEmpty(localAppData))
+            {
+                string expectedSuffix = Path.Combine("SlateHUD", "Cache", "Covers");
+                Check(coverDir.EndsWith(expectedSuffix, StringComparison.OrdinalIgnoreCase),
+                    "ResolveCoverCacheDir did not target SlateHUD\\Cache\\Covers: " + coverDir);
+                Check(!string.Equals(Path.GetFullPath(coverDir).TrimEnd('\\', '/'),
+                    Path.GetFullPath(testCache).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase),
+                    "ResolveCoverCacheDir unexpectedly pointed at CacheDir");
+            }
+        }
+        finally
+        {
+            SlateHUDHelper.CacheDir = origCacheDir;
+            SlateHUDHelper.SharedMemoryTarget = origSharedTarget;
+            SlateHUDHelper.isDaemonProcess = origDaemon;
+            SlateHUDHelper.NativePluginActiveProbe = origProbe;
+            SlateHUDHelper.ResetSnapshotCleanupForTest();
+            SlateHUDHelper.CloseSharedState(mapName);
         }
     }
 }

@@ -53,11 +53,11 @@ try {
                 if (-not $source) {
                     $item = $shellApp.NameSpace([IO.Path]::GetDirectoryName($path)).ParseName([IO.Path]::GetFileName($path))
                     $appId = [string]$item.ExtendedProperty('System.Link.TargetParsingPath')
-                    if ($appId -match '^[\w.]+![\w.]+$') { $source = 'shell:AppsFolder\' + $appId }
+                    if ($appId -match '^[\w.-]+![\w.-]+$') { $source = 'shell:AppsFolder\' + $appId }
                 }
             } else {
                 $urlText = Get-Content -LiteralPath $path -Raw
-                if ($urlText -match '(?m)^IconFile=(.+)') { $source = $Matches[1].Trim() }
+                if ($urlText -match '(?m)^IconFile=(.+)') { $source = [Environment]::ExpandEnvironmentVariables($Matches[1].Trim().Trim('"')) }
                 if ($urlText -match '(?m)^IconIndex=(-?\d+)') { $iconIndex = [int]$Matches[1] }
             }
             if (-not [IconExport]::Save($path,$source,$iconIndex,$icon)) { throw 'Icon unavailable' }
@@ -67,11 +67,15 @@ try {
             $warnings++
         }
         $secondary = ''
-        if ($row.Secondary -and $links.ContainsKey($row.Secondary)) { $secondary = Get-LaunchAction $links[$row.Secondary] }
+        $secondaryLabel = ''
+        if ($row.Secondary -and $links.ContainsKey($row.Secondary)) {
+            $secondary = Get-LaunchAction $links[$row.Secondary]
+            $secondaryLabel = Convert-IniText $row.Secondary
+        }
         $records += [pscustomobject]@{
             Id=$id; Key=(Get-AppShortcutKey $row.Shortcut); Name=(Convert-IniText $row.Shortcut)
             Label=(Convert-IniText $row.Label); Path=$path; Category=$row.Category
-            Favorite=$row.Favorite; Icon=$icon; Action=$action; SecondaryAction=$secondary
+            Favorite=$row.Favorite; Icon=$icon; Action=$action; SecondaryAction=$secondary; SecondaryLabel=$secondaryLabel
         }
     }
     $text = New-AppCatalogText -Records $records -ShortcutFolder $shortcutFolder -Warnings $warnings

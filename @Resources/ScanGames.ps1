@@ -206,7 +206,16 @@ function Get-ScanEnvironment([string]$resources) {
     foreach ($path in $hoyoRoots) {
         $sources.Add([PSCustomObject]@{ Kind='hoyo'; Path=$path; Optional=$true })
     }
-    $sources.Add([PSCustomObject]@{ Kind='epic'; Path=(Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\Manifests'); Optional=$true })
+    $epicV2Root = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'com.epicgames.eglv2' } else { '' }
+    $epicV1Manifests = if ($env:ProgramData) { Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\Manifests' } else { '' }
+    if ($epicV2Root -and (Test-OptionalPath $epicV2Root)) {
+        $sources.Add([PSCustomObject]@{ Kind='epic'; Path=$epicV2Root; Optional=$true })
+        if ($epicV1Manifests -and (Test-OptionalPath $epicV1Manifests)) {
+            $sources.Add([PSCustomObject]@{ Kind='epic'; Path=$epicV1Manifests; Optional=$true })
+        }
+    } elseif ($epicV1Manifests) {
+        $sources.Add([PSCustomObject]@{ Kind='epic'; Path=$epicV1Manifests; Optional=$true })
+    }
     $desktop = [Environment]::GetFolderPath('Desktop')
     if (-not $desktop -and $env:USERPROFILE) { $desktop = Join-Path $env:USERPROFILE 'Desktop' }
     $desktopGames = if ($desktop) { Join-Path $desktop 'Games' } else { '' }
@@ -217,8 +226,11 @@ function Get-ScanEnvironment([string]$resources) {
     if ($libs.Count -or ($desktopGames -and (Test-OptionalPath (Join-Path $desktopGames 'Steam.lnk')))) {
         $platforms.Add([PSCustomObject]@{ Title='Steam'; Path='steam://open/main' })
     }
-    if ((Test-OptionalPath 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Epic Games Launcher.lnk') -or
-        (Test-OptionalPath 'C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe') -or
+    $epicExe = Get-EpicLauncherExe
+    $epicUserStartLnk = if ($env:APPDATA) { Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Epic Games Launcher.lnk' } else { '' }
+    if (($epicExe -and (Test-OptionalPath $epicExe)) -or
+        ($epicUserStartLnk -and (Test-OptionalPath $epicUserStartLnk)) -or
+        (Test-OptionalPath 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Epic Games Launcher.lnk') -or
         ($desktopGames -and ((Test-OptionalPath (Join-Path $desktopGames 'Epic Games Launcher.lnk')) -or (Test-OptionalPath (Join-Path $desktopGames 'Epic Games.lnk'))))) {
         $platforms.Add([PSCustomObject]@{ Title='Epic Games'; Path='com.epicgames.launcher://' })
     }

@@ -12,6 +12,7 @@ local pillHover = false
 local volHover = false
 local volFlashing = false
 local volUnavailable = false
+local hoverControl = nil
 
 local errorMessage = nil
 local errorUntil = nil
@@ -272,6 +273,58 @@ local function applyVolumeColors()
     option('MeterVolIcon', 'MouseActionCursor', cursor)
 end
 
+local function updateAudioPillMeters()
+    SKIN:Bang('!UpdateMeter', 'MeterAudioPillBg')
+    SKIN:Bang('!UpdateMeter', 'MeterAudioPillIcon')
+    SKIN:Bang('!UpdateMeter', 'MeterAudioPillText')
+    SKIN:Bang('!UpdateMeter', 'MeterAudioPillSwitchIcon')
+end
+
+local function currentHoverHint()
+    if not hoverControl then return nil end
+    local musicApp = SanitizeMediaText(getVar('MusicAppName', 'YouTube Music'))
+    if hoverControl == 'art' then
+        if not connected then return 'Media helper is offline' end
+        if not active then return 'Click to open ' .. musicApp end
+        return 'Click: focus player | Mid-click: refresh art'
+    elseif hoverControl == 'title' then
+        if not connected then return 'Media helper is offline' end
+        if not active then return 'Click to open ' .. musicApp end
+        local prefix = currentSessionName ~= '' and (currentSessionName .. (currentLocked and ' (Locked)' or '') .. ' | ') or ''
+        return prefix .. currentTitle .. ' - ' .. currentArtist
+    elseif hoverControl == 'compact' then
+        if not connected then return 'Media helper is offline' end
+        return 'Click to open ' .. musicApp
+    elseif hoverControl == 'seek' then
+        return capabilities.seek and 'Click to seek' or 'Seeking not supported by this player'
+    elseif hoverControl == 'duration' then
+        return 'Click to toggle remaining / total time'
+    elseif hoverControl == 'prev' then
+        return (connected and active and capabilities.prev) and 'Previous track' or 'Not supported by this player'
+    elseif hoverControl == 'playpause' then
+        if not connected then return 'Media helper is offline' end
+        if not active then return 'Open ' .. musicApp end
+        return capabilities.playpause and 'Play / Pause' or 'Not supported by this player'
+    elseif hoverControl == 'next' then
+        return (connected and active and capabilities.next) and 'Next track' or 'Not supported by this player'
+    elseif hoverControl == 'shuffle' then
+        if not (connected and active and capabilities.shuffle == true) then
+            return 'Shuffle not supported by this player'
+        end
+        return currentShuffle == 1 and 'Shuffle: On' or 'Shuffle: Off'
+    elseif hoverControl == 'repeat' then
+        if not (connected and active and capabilities['repeat'] == true) then
+            return 'Repeat not supported by this player'
+        end
+        if currentRepeat == 1 then return 'Repeat: Track' end
+        if currentRepeat == 2 then return 'Repeat: All' end
+        return 'Repeat: Off'
+    elseif hoverControl == 'volume' then
+        return 'Scroll: volume | Click: mute | Mid: switch'
+    end
+    return nil
+end
+
 function SyncAudio()
     local now = os.time()
     if errorMessage and errorUntil and now >= errorUntil then
@@ -309,35 +362,48 @@ function SyncAudio()
     end
 
     applyVolumeColors()
-    option('MeterAudioPillIcon', 'Text', pillIcon)
 
     local accent = accentRgba()
     if errorMessage then
         local safeErr = SanitizeMediaText(errorMessage)
+        option('MeterAudioPillIcon', 'Text', pillIcon)
         option('MeterAudioPillText', 'Text', safeErr)
         option('MeterAudioPillText', 'FontColor', '#ColorCrit#')
         option('MeterAudioPillIcon', 'FontColor', '#ColorCrit#')
         option('MeterAudioPillSwitchIcon', 'FontColor', '#ColorCrit#')
         option('MeterAudioPillBg', 'Shape',
             'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color #ColorCrit#')
-        option('MeterAudioPillBg', 'ToolTipText', safeErr)
-    else
-        local safeDevice = SanitizeMediaText(device)
-        local pillText = hasAudioMeasure and (volUnavailable and 'No audio device' or safeDevice) or '%1'
-        local txtColor = volUnavailable and '#ColorMuted#' or (pillHover and '#ColorPrimary#' or '#ColorSecondary#')
-        local iconColor = volUnavailable and '#ColorMuted#' or (pillHover and accent or '#ColorSecondary#')
-        local switchColor = pillHover and accent or '#ColorMuted#'
-        local bgFill = pillHover and '255,255,255,24' or '#ColorSwitchFill#'
-        local bgStroke = pillHover and accent or '255,255,255,14'
-        option('MeterAudioPillText', 'Text', pillText)
-        option('MeterAudioPillText', 'FontColor', txtColor)
-        option('MeterAudioPillIcon', 'FontColor', iconColor)
-        option('MeterAudioPillSwitchIcon', 'FontColor', switchColor)
+    elseif pillHover then
+        option('MeterAudioPillIcon', 'Text', pillIcon)
+        option('MeterAudioPillText', 'Text', 'Click: switch output | Mid-click: mute')
+        option('MeterAudioPillText', 'FontColor', '#ColorPrimary#')
+        option('MeterAudioPillIcon', 'FontColor', volUnavailable and '#ColorMuted#' or accent)
+        option('MeterAudioPillSwitchIcon', 'FontColor', accent)
         option('MeterAudioPillBg', 'Shape',
-            'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color ' .. bgFill .. ' | StrokeWidth 1 | Stroke Color ' .. bgStroke)
-        local tipCurrent = hasAudioMeasure and (volUnavailable and 'Unavailable' or safeDevice) or '[MeasureVolumeRaw]'
-        option('MeterAudioPillBg', 'ToolTipText',
-            'Click: switch audio output | Middle-click: mute | Current: ' .. tipCurrent)
+            'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color 255,255,255,24 | StrokeWidth 1 | Stroke Color ' .. accent)
+    else
+        local hint = currentHoverHint()
+        if hint then
+            option('MeterAudioPillIcon', 'Text', '[\\xE946]')
+            option('MeterAudioPillIcon', 'FontColor', '#ColorMuted#')
+            option('MeterAudioPillText', 'Text', hint)
+            option('MeterAudioPillText', 'FontColor', '#ColorSecondary#')
+            option('MeterAudioPillSwitchIcon', 'FontColor', '0,0,0,0')
+            option('MeterAudioPillBg', 'Shape',
+                'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color 255,255,255,14')
+        else
+            local safeDevice = SanitizeMediaText(device)
+            local pillText = hasAudioMeasure and (volUnavailable and 'No audio device' or safeDevice) or '%1'
+            local txtColor = volUnavailable and '#ColorMuted#' or '#ColorSecondary#'
+            local iconColor = volUnavailable and '#ColorMuted#' or '#ColorSecondary#'
+            option('MeterAudioPillIcon', 'Text', pillIcon)
+            option('MeterAudioPillText', 'Text', pillText)
+            option('MeterAudioPillText', 'FontColor', txtColor)
+            option('MeterAudioPillIcon', 'FontColor', iconColor)
+            option('MeterAudioPillSwitchIcon', 'FontColor', '#ColorMuted#')
+            option('MeterAudioPillBg', 'Shape',
+                'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color 255,255,255,14')
+        end
     end
 end
 
@@ -360,12 +426,11 @@ local function applyControlButtons()
         local color = available and (command == 'playpause' and accent or '#ColorPrimary#') or '#ColorMuted#'
         option(meter, 'FontColor', color)
         option(meter, 'MouseActionCursor', available and '1' or '0')
-        option(meter, 'ToolTipText', not available and 'Not supported by this player' or
-            command == 'playpause' and (active and 'Play / Pause' or ('Open ' .. SanitizeMediaText(getVar('MusicAppName', 'YouTube Music')))) or
-            command == 'prev' and 'Previous track' or 'Next track')
         local hoverColor = command == 'playpause' and '#ColorPrimary#' or accent
+        local hoverHintBang = '[!CommandMeasure MeasureMedia "HoverControl(\'' .. command .. '\')"]'
         option(meter, 'MouseOverAction', available and
-            '[!SetOption ' .. meter .. ' FontColor "' .. hoverColor .. '"][!UpdateMeter ' .. meter .. '][!Redraw]' or '')
+            ('[!SetOption ' .. meter .. ' FontColor "' .. hoverColor .. '"][!UpdateMeter ' .. meter .. ']' .. hoverHintBang .. '[!Redraw]') or
+            hoverHintBang)
     end
 
     local showTransportExtras = (not compactActive) and connected and active
@@ -378,10 +443,9 @@ local function applyControlButtons()
     local shufHover = shufActive and '#ColorPrimary#' or accent
     option('MeterShuffleButton', 'FontColor', shufColor)
     option('MeterShuffleButton', 'MouseActionCursor', shufAvail and '1' or '0')
-    option('MeterShuffleButton', 'ToolTipText', not shufAvail and 'Shuffle not supported by this player' or
-        (shufActive and 'Shuffle: On' or 'Shuffle: Off'))
     option('MeterShuffleButton', 'MouseOverAction', shufAvail and
-        '[!SetOption MeterShuffleButton FontColor "' .. shufHover .. '"][!UpdateMeter MeterShuffleButton][!Redraw]' or '')
+        ('[!SetOption MeterShuffleButton FontColor "' .. shufHover .. '"][!UpdateMeter MeterShuffleButton][!CommandMeasure MeasureMedia "HoverControl(\'shuffle\')"][!Redraw]') or
+        '[!CommandMeasure MeasureMedia "HoverControl(\'shuffle\')"]')
 
     local repAvail = connected and active and capabilities['repeat'] == true
     local repActive = repAvail and currentRepeat > 0
@@ -390,10 +454,9 @@ local function applyControlButtons()
     local repHover = repActive and '#ColorPrimary#' or accent
     option('MeterRepeatButton', 'FontColor', repColor)
     option('MeterRepeatButton', 'MouseActionCursor', repAvail and '1' or '0')
-    option('MeterRepeatButton', 'ToolTipText', not repAvail and 'Repeat not supported by this player' or
-        (currentRepeat == 1 and 'Repeat: Track' or (currentRepeat == 2 and 'Repeat: All' or 'Repeat: Off')))
     option('MeterRepeatButton', 'MouseOverAction', repAvail and
-        '[!SetOption MeterRepeatButton FontColor "' .. repHover .. '"][!UpdateMeter MeterRepeatButton][!Redraw]' or '')
+        ('[!SetOption MeterRepeatButton FontColor "' .. repHover .. '"][!UpdateMeter MeterRepeatButton][!CommandMeasure MeasureMedia "HoverControl(\'repeat\')"][!Redraw]') or
+        '[!CommandMeasure MeasureMedia "HoverControl(\'repeat\')"]')
 end
 
 local function loadContextMenu()
@@ -473,8 +536,6 @@ local function applyCardMode(musicAppName)
 
     if wantCompact then
         option('MeterCompactSub', 'Text', 'Click to open ' .. SanitizeMediaText(musicAppName))
-        option('MeterCompactArtBg', 'ToolTipText', 'Click to open ' .. SanitizeMediaText(musicAppName))
-        option('MeterCompactTitle', 'ToolTipText', 'Click to open ' .. SanitizeMediaText(musicAppName))
     end
 
     applyBackgroundStroke(wantCompact)
@@ -596,30 +657,19 @@ function Update()
         option('MeterTrackTitle', 'MouseActionCursor', '0')
         option('MeterArtistName', 'FontColor', '#ColorMuted#')
         option('MeterArtistName', 'MouseActionCursor', '0')
-        option('MeterTrackTitle', 'ToolTipText', 'Media helper is offline - waiting for connection')
         option('MeterAlbumArtBorder', 'MouseActionCursor', '0')
-        option('MeterAlbumArtBorder', 'ToolTipText', 'Media helper is offline')
     elseif not active then
         option('MeterTrackTitle', 'FontColor', '#ColorSecondary#')
         option('MeterTrackTitle', 'MouseActionCursor', '1')
         option('MeterArtistName', 'FontColor', '#ColorSecondary#')
         option('MeterArtistName', 'MouseActionCursor', '1')
-        local openTip = 'Click to open ' .. SanitizeMediaText(musicAppName)
-        option('MeterTrackTitle', 'ToolTipText', openTip)
         option('MeterAlbumArtBorder', 'MouseActionCursor', '1')
-        option('MeterAlbumArtBorder', 'ToolTipText', openTip)
     else
         option('MeterTrackTitle', 'FontColor', '#ColorPrimary#')
         option('MeterTrackTitle', 'MouseActionCursor', '1')
         option('MeterArtistName', 'FontColor', '#ColorSecondary#')
         option('MeterArtistName', 'MouseActionCursor', '1')
-        local tip = title .. ' - ' .. artist
-        if currentAlbum ~= '' then tip = tip .. '#CRLF#Album: ' .. currentAlbum end
-        tip = tip .. '#CRLF#Player: ' .. currentSessionName .. (currentLocked and ' (Locked)' or '') ..
-            '#CRLF#Click: focus player | Middle-click: switch player'
-        option('MeterTrackTitle', 'ToolTipText', tip)
         option('MeterAlbumArtBorder', 'MouseActionCursor', '1')
-        option('MeterAlbumArtBorder', 'ToolTipText', 'Click: focus player | Middle-click: refresh album art')
     end
 
     local timeline = active and currentDurStr ~= '00:00'
@@ -628,7 +678,6 @@ function Update()
     option('MeterArtistName', 'Y', timeline and '((47+#CardShiftY#)*#UiScale#)' or '((58+#CardShiftY#)*#UiScale#)')
 
     option('MeterSeekTarget', 'MouseActionCursor', capabilities.seek and '1' or '0')
-    option('MeterSeekTarget', 'ToolTipText', capabilities.seek and 'Click to seek' or 'Seeking not supported by this player')
     updateProgressShape()
     applyControlButtons()
     SyncAudio()
@@ -648,11 +697,33 @@ local function canAnimate()
     return true
 end
 
+function HoverControl(id)
+    hoverControl = id
+    SyncAudio()
+    updateAudioPillMeters()
+    SKIN:Bang('!Redraw')
+end
+
+function LeaveControl(id)
+    if id == nil or hoverControl == id then
+        hoverControl = nil
+        SyncAudio()
+        updateAudioPillMeters()
+        SKIN:Bang('!Redraw')
+    end
+end
+
 function HoverSeek(on)
-    if on and not capabilities.seek then return end
-    seekHover = not not on
+    if on then
+        hoverControl = 'seek'
+    elseif hoverControl == 'seek' then
+        hoverControl = nil
+    end
+    seekHover = (not not on) and (capabilities.seek == true)
     updateProgressShape()
+    SyncAudio()
     SKIN:Bang('!UpdateMeter', 'MeterProgressBar')
+    updateAudioPillMeters()
     SKIN:Bang('!Redraw')
 end
 
@@ -673,26 +744,37 @@ end
 
 function HoverArt(on)
     artHover = not not on
+    if on then
+        hoverControl = 'art'
+    elseif hoverControl == 'art' then
+        hoverControl = nil
+    end
     applyArtBorder()
+    SyncAudio()
     SKIN:Bang('!UpdateMeter', 'MeterAlbumArtBorder')
+    updateAudioPillMeters()
     SKIN:Bang('!Redraw')
 end
 
 function HoverAudioPill(on)
     pillHover = not not on
     SyncAudio()
-    SKIN:Bang('!UpdateMeter', 'MeterAudioPillBg')
-    SKIN:Bang('!UpdateMeter', 'MeterAudioPillIcon')
-    SKIN:Bang('!UpdateMeter', 'MeterAudioPillText')
-    SKIN:Bang('!UpdateMeter', 'MeterAudioPillSwitchIcon')
+    updateAudioPillMeters()
     SKIN:Bang('!Redraw')
 end
 
 function HighlightVolume(on)
     volHover = not not on
+    if on then
+        hoverControl = 'volume'
+    elseif hoverControl == 'volume' then
+        hoverControl = nil
+    end
     applyVolumeColors()
+    SyncAudio()
     SKIN:Bang('!UpdateMeter', 'MeterVolume')
     SKIN:Bang('!UpdateMeter', 'MeterVolIcon')
+    updateAudioPillMeters()
     SKIN:Bang('!Redraw')
 end
 
@@ -711,11 +793,39 @@ function FlashVolume()
 end
 
 function RestoreControls()
+    if hoverControl == 'shuffle' or hoverControl == 'prev' or hoverControl == 'playpause' or
+       hoverControl == 'next' or hoverControl == 'repeat' then
+        hoverControl = nil
+    end
     for _, meter in ipairs({'MeterShuffleButton', 'MeterPrevButton', 'MeterPlayPauseButton', 'MeterNextButton', 'MeterRepeatButton'}) do
         options[meter .. ':FontColor'] = nil
     end
-    lastText = nil
-    Update()
+    if lastText == nil then
+        Update()
+    else
+        applyControlButtons()
+        SyncAudio()
+    end
+    updateAudioPillMeters()
+end
+
+function ResetHover()
+    if not seekHover and not artHover and not volHover and not pillHover and not hoverControl then return end
+    seekHover = false
+    artHover = false
+    volHover = false
+    pillHover = false
+    hoverControl = nil
+    updateProgressShape()
+    applyArtBorder()
+    applyVolumeColors()
+    for _, meter in ipairs({'MeterShuffleButton', 'MeterPrevButton', 'MeterPlayPauseButton', 'MeterNextButton', 'MeterRepeatButton'}) do
+        options[meter .. ':FontColor'] = nil
+    end
+    applyControlButtons()
+    SyncAudio()
+    SKIN:Bang('!UpdateMeter', '*')
+    SKIN:Bang('!Redraw')
 end
 
 function ToggleRemaining()

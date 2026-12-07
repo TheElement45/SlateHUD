@@ -70,20 +70,29 @@ function New-AppCatalogText {
     [void]$text.AppendLine('AppCount=' + $Records.Count)
     [void]$text.AppendLine('AppShortcutFolder=' + $ShortcutFolder)
     [void]$text.AppendLine('AppScanWarnings=' + $Warnings)
+    [void]$text.AppendLine('AppCatalogShapeHit=1')
     foreach ($app in $Records) {
+        $secLabel = if ($app.PSObject.Properties['SecondaryLabel'] -and $app.SecondaryLabel) { $app.SecondaryLabel } else { '' }
         foreach ($field in 'Key','Name','Label','Path','Category','Favorite','SecondaryAction') {
             [void]$text.AppendLine($app.Id + $field + '=' + $app.$field)
         }
+        [void]$text.AppendLine($app.Id + 'SecondaryLabel=' + $secLabel)
     }
     foreach ($app in $Records) {
         $id = $app.Id
+        $secTitle = if ($app.PSObject.Properties['SecondaryLabel'] -and $app.SecondaryLabel) { $app.SecondaryLabel } else { 'Personal profile' }
         foreach ($part in 'Hit','Icon','Label','Profile') {
             [void]$text.AppendLine("`n[$id$part]")
-            [void]$text.AppendLine('Meter=' + $(if ($part -in 'Label','Profile') { 'String' } else { 'Image' }))
-            [void]$text.AppendLine('MeterStyle=' + $(if ($part -in 'Label','Profile') { 'StyleAppLabel' } else { 'StyleAppHit' }))
+            if ($part -eq 'Hit') {
+                [void]$text.AppendLine('Meter=Shape')
+                [void]$text.AppendLine('MeterStyle=StyleAppHitShape')
+            } else {
+                [void]$text.AppendLine('Meter=' + $(if ($part -in 'Label','Profile') { 'String' } else { 'Image' }))
+                [void]$text.AppendLine('MeterStyle=' + $(if ($part -in 'Label','Profile') { 'StyleAppLabel' } else { 'StyleAppHit' }))
+            }
             [void]$text.AppendLine('Group=' + $id)
             switch ($part) {
-                Hit { [void]$text.AppendLine('W=(70*#UiScale#)'); [void]$text.AppendLine('H=(70*#UiScale#)') }
+                Hit { [void]$text.AppendLine('Shape=Rectangle 0,0,(70*#UiScale#),(70*#UiScale#),(8*#UiScale#) | Fill Color 0,0,0,1 | StrokeWidth 0') }
                 Icon {
                     [void]$text.AppendLine('ImageName=' + $app.Icon)
                     [void]$text.AppendLine('W=(32*#UiScale#)'); [void]$text.AppendLine('H=(32*#UiScale#)')
@@ -101,10 +110,10 @@ function New-AppCatalogText {
                     [void]$text.AppendLine('MouseActionCursor=1')
                 }
             }
-            [void]$text.AppendLine('ToolTipText=' + $(if ($part -eq 'Profile') { 'Open Personal profile' } else { $app.Name + '#CRLF#Right-click: app options' }))
+            [void]$text.AppendLine('ToolTipText=' + $(if ($part -eq 'Profile') { 'Open ' + $secTitle } else { $app.Name + '#CRLF#Right-click: app options' }))
             [void]$text.AppendLine('LeftMouseUpAction=' + $(if ($part -eq 'Profile') { '[!CommandMeasure MeasureApps "LaunchSecondary(''' + $id + ''')"]' } else { $app.Action }))
             [void]$text.AppendLine('RightMouseUpAction=[!CommandMeasure MeasureApps "OpenMenu(''' + $id + ''')"]')
-            [void]$text.AppendLine('MouseOverAction=[!CommandMeasure MeasureApps "Hover(''' + $id + ''')"]')
+            [void]$text.AppendLine('MouseOverAction=[!CommandMeasure MeasureApps "' + $(if ($part -eq 'Profile') { 'HoverSecondary' } else { 'Hover' }) + '(''' + $id + ''')"]')
             [void]$text.AppendLine('MouseLeaveAction=[!CommandMeasure MeasureApps "Leave(''' + $id + ''')"]')
         }
     }

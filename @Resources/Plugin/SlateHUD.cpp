@@ -15,8 +15,30 @@
 namespace {
 
 const wchar_t* kSharedMemoryName = L"Local\\SlateHUDHelper.SharedState";
+const wchar_t* kPluginActiveEventName = L"Local\\SlateHUDHelper.PluginActive";
 const wchar_t* kPipeName = L"\\\\.\\pipe\\SlateHUDHelper.Pipe";
 const wchar_t* kMediaWakeName = L"Local\\SlateHUDHelper.MediaWake";
+
+SRWLOCK g_PluginActiveLock = SRWLOCK_INIT;
+int g_ActiveMeasureCount = 0;
+HANDLE g_PluginActiveEvent = nullptr;
+
+void AcquirePluginActiveMarker() {
+    AcquireSRWLockExclusive(&g_PluginActiveLock);
+    if (++g_ActiveMeasureCount == 1 && !g_PluginActiveEvent) {
+        g_PluginActiveEvent = CreateEventW(nullptr, TRUE, TRUE, kPluginActiveEventName);
+    }
+    ReleaseSRWLockExclusive(&g_PluginActiveLock);
+}
+
+void ReleasePluginActiveMarker() {
+    AcquireSRWLockExclusive(&g_PluginActiveLock);
+    if (g_ActiveMeasureCount > 0 && --g_ActiveMeasureCount == 0 && g_PluginActiveEvent) {
+        CloseHandle(g_PluginActiveEvent);
+        g_PluginActiveEvent = nullptr;
+    }
+    ReleaseSRWLockExclusive(&g_PluginActiveLock);
+}
 
 const uint32_t kSharedMagic = 0x53485544u; // "SHUD"
 const uint32_t kSharedVersion = 1u;
@@ -370,6 +392,7 @@ extern "C" {
 
 __declspec(dllexport) void Initialize(void** data, void* rm) {
     EnsureApiResolved();
+    AcquirePluginActiveMarker();
     auto* measure = new MeasureData();
     measure->rm = rm;
     measure->handle = std::make_shared<MeasureHandle>();
@@ -468,6 +491,7 @@ __declspec(dllexport) void Finalize(void* data) {
         ReleaseSRWLockExclusive(&measure->handle->lifeLock);
     }
     delete measure;
+    ReleasePluginActiveMarker();
 }
 
 } // extern "C"

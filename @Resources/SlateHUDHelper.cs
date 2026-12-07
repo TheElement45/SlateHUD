@@ -25,6 +25,7 @@ partial class SlateHUDHelper
 {
     const string MutexName = "Local\\SlateHUDHelper.Daemon";
     internal const string SharedMemoryName = "Local\\SlateHUDHelper.SharedState";
+    internal const string PluginActiveEventName = "Local\\SlateHUDHelper.PluginActive";
     internal const string PipeName = "SlateHUDHelper.Pipe";
 
     const uint SharedMagic = 0x53485544u; // "SHUD"
@@ -36,9 +37,13 @@ partial class SlateHUDHelper
     const int SharedTotalBytes = 65536;
 
     static string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
-    static string CacheDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Cache");
+    internal static string CacheDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Cache");
+    internal static string CoverCacheDir = ResolveCoverCacheDir();
+    internal static string SharedMemoryTarget = SharedMemoryName;
+    internal static Func<bool> NativePluginActiveProbe = DefaultIsNativePluginActive;
+    static int cleanedDiskSnapshots = 0;
     static volatile bool mediaNeeded = true;
-    static volatile bool isDaemonProcess = false;
+    internal static volatile bool isDaemonProcess = false;
     static bool gpuNeeded = true;
 
     static int Main(string[] args)
@@ -137,6 +142,21 @@ partial class SlateHUDHelper
             if (!createdNew) return 0;
             isDaemonProcess = true;
             Directory.CreateDirectory(CacheDir);
+            CoverCacheDir = ResolveCoverCacheDir();
+            try
+            {
+                string cacheFull = Path.GetFullPath(CacheDir).TrimEnd('\\', '/');
+                string coverFull = Path.GetFullPath(CoverCacheDir).TrimEnd('\\', '/');
+                if (!string.Equals(coverFull, cacheFull, StringComparison.OrdinalIgnoreCase))
+                {
+                    var oldCovers = Directory.GetFiles(CacheDir, "cover_*.png");
+                    for (int i = 0; i < oldCovers.Length; i++)
+                    {
+                        try { File.Delete(oldCovers[i]); } catch { }
+                    }
+                }
+            }
+            catch { }
             try { EnsureUserSettings(BaseDir); } catch { }
             try { SyncWindowsAccent(CacheDir, false); } catch { }
             try { SyncRainmeterPlugin(BaseDir); } catch { }
@@ -206,7 +226,8 @@ partial class SlateHUDHelper
         internal bool Publish(string path, string body, long now, int heartbeatSeconds)
         {
             if (body == lastBody && now >= lastPublished &&
-                now - lastPublished < heartbeatSeconds && File.Exists(path)) return true;
+                now - lastPublished < heartbeatSeconds &&
+                (ShouldSkipDiskForStream(path) || File.Exists(path))) return true;
             if (!WriteFast(path, "UPDATED=" + now.ToString(CultureInfo.InvariantCulture) + "\n" + body)) return false;
             lastBody = body;
             lastPublished = now;
@@ -335,17 +356,94 @@ partial class SlateHUDHelper
     [return: MarshalAs(UnmanagedType.Bool)]
     static extern bool MoveFileEx(string existingPath, string newPath, uint flags);
 
-    static bool WriteFast(string path, string text)
+    internal static string ResolveCoverCacheDir()
     {
-        bool ok = WriteBytesFast(path, new UTF8Encoding(false).GetBytes(text));
-        if (ok && isDaemonProcess)
+        try
+        {
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrEmpty(localAppData))
+            {
+                string dir = Path.Combine(localAppData, "SlateHUD", "Cache", "Covers");
+                Directory.CreateDirectory(dir);
+                return dir;
+            }
+        }
+        catch { }
+        return CacheDir;
+    }
+
+    static bool DefaultIsNativePluginActive()
+    {
+        try
+        {
+            EventWaitHandle ev;
+            if (EventWaitHandle.TryOpenExisting(PluginActiveEventName, out ev))
+            {
+                ev.Dispose();
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    internal static void ResetSnapshotCleanupForTest()
+    {
+        Interlocked.Exchange(ref cleanedDiskSnapshots, 0);
+    }
+
+    static bool IsCacheStreamPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || GetSharedSlotIndex(path) < 0) return false;
+        try
+        {
+            string dir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
+            string cacheFull = Path.GetFullPath(CacheDir).TrimEnd('\\', '/');
+            return string.Equals(dir.TrimEnd('\\', '/'), cacheFull, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool ShouldSkipDiskForStream(string path)
+    {
+        return isDaemonProcess && IsCacheStreamPath(path) &&
+               NativePluginActiveProbe != null && NativePluginActiveProbe();
+    }
+
+    static void CleanupDiskSnapshotsOnce()
+    {
+        if (Interlocked.CompareExchange(ref cleanedDiskSnapshots, 1, 0) != 0) return;
+        string[] files = new[] { "media.txt", "media-health.txt", "gpu.txt", "monitors.txt", "helper-health.txt" };
+        for (int i = 0; i < files.Length; i++)
         {
             try
             {
-                string dir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
-                string cacheFull = Path.GetFullPath(CacheDir).TrimEnd('\\', '/');
-                if (string.Equals(dir.TrimEnd('\\', '/'), cacheFull, StringComparison.OrdinalIgnoreCase))
-                    PublishSharedStream(SharedMemoryName, Path.GetFileName(path), text);
+                string p = Path.Combine(CacheDir, files[i]);
+                if (File.Exists(p)) File.Delete(p);
+            }
+            catch { }
+        }
+    }
+
+    internal static bool WriteFast(string path, string text)
+    {
+        if (ShouldSkipDiskForStream(path))
+        {
+            if (PublishSharedStream(SharedMemoryTarget, Path.GetFileName(path), text))
+            {
+                CleanupDiskSnapshotsOnce();
+                return true;
+            }
+        }
+        bool ok = WriteBytesFast(path, new UTF8Encoding(false).GetBytes(text));
+        if (ok && isDaemonProcess && IsCacheStreamPath(path))
+        {
+            try
+            {
+                PublishSharedStream(SharedMemoryTarget, Path.GetFileName(path), text);
             }
             catch { }
         }

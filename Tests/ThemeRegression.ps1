@@ -192,6 +192,7 @@ $economyText = [IO.File]::ReadAllText((Join-Path $root "Visualizer\Economy.ini")
 Assert-True ($economyText -match '(?m)^@Include=Visualizer\.ini\r?$') "Visualizer\Economy.ini must inherit Visualizer.ini metadata"
 $nowPlayingText = [IO.File]::ReadAllText((Join-Path $root "NowPlaying.ini"))
 Assert-True ($nowPlayingText -match '#WideCardW#' -and $nowPlayingText -match '#MediaCardH#') "NowPlaying.ini must reference #WideCardW# and #MediaCardH#"
+Assert-True ($nowPlayingText -match '(?m)^ToolTipHidden=1\r?$' -and $nowPlayingText -notmatch '(?m)^ToolTipText=') "NowPlaying.ini must set ToolTipHidden=1 and omit native ToolTipText"
 $appsIniText = [IO.File]::ReadAllText((Join-Path $root "Apps\Apps.ini"))
 Assert-True ($appsIniText -match '#WideCardW#' -and $appsIniText -notmatch '\(320\*#UiScale#\)') "Apps\Apps.ini must reference #WideCardW#"
 $gamesIniText = [IO.File]::ReadAllText((Join-Path $root "Games\Games.ini"))
@@ -203,7 +204,8 @@ foreach ($bridgeCheck in @(
     @{ Rel = "NowPlaying.ini"; Sections = @("\[MeasureMediaBridge\]", "\[MeasureMediaHealthBridge\]", "\[MeasureHealthBridge\]") },
     @{ Rel = "System\System.ini"; Sections = @("\[MeasureGpuBridge\]", "\[MeasureMonitorsBridge\]", "\[MeasureHealthBridge\]") },
     @{ Rel = "Visualizer\Visualizer.ini"; Sections = @("\[MeasureMonitorsBridge\]") },
-    @{ Rel = "Visualizer\Idle.ini"; Sections = @("\[MeasureMonitorsBridge\]") }
+    @{ Rel = "Visualizer\Idle.ini"; Sections = @("\[MeasureMonitorsBridge\]") },
+    @{ Rel = "Visualizer\Suspended.ini"; Sections = @("\[MeasureMonitorsBridge\]") }
 )) {
     $t = [IO.File]::ReadAllText((Join-Path $root $bridgeCheck.Rel))
     foreach ($sec in $bridgeCheck.Sections) {

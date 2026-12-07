@@ -154,7 +154,7 @@ partial class SlateHUDHelper
                 if (mgr == null) mgr = await AsTask(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
                 TrackManagerEvents(mgr);
                 string media = await BuildMediaStatus(mgr);
-                connected = (media == lastMedia && File.Exists(mediaPath)) || WriteFast(mediaPath, media);
+                connected = (media == lastMedia && (ShouldSkipDiskForStream(mediaPath) || File.Exists(mediaPath))) || WriteFast(mediaPath, media);
                 if (connected) lastMedia = media;
             }
             catch
@@ -171,7 +171,7 @@ partial class SlateHUDHelper
             {
                 string currentCover;
                 lock (artworkLock) { currentCover = activeCoverPath; }
-                CleanupCovers(CacheDir, currentCover, DateTime.UtcNow);
+                CleanupCovers(CoverCacheDir, currentCover, DateTime.UtcNow);
             }
             int delay = followUp ? 150 : 1000;
             followUp = await Task.Run(() => wake.WaitOne(delay));
@@ -464,7 +464,7 @@ partial class SlateHUDHelper
                 }
                 if (!isStale)
                 {
-                    publishedPath = PublishCover(CacheDir, smtcBytes);
+                    publishedPath = PublishCover(CoverCacheDir, smtcBytes);
                     if (!string.IsNullOrEmpty(publishedPath))
                     {
                         smtcAccent = ExtractCoverAccent(smtcBytes);
@@ -750,7 +750,9 @@ partial class SlateHUDHelper
         string cmd = args[0].ToLowerInvariant();
         string mediaPath = Path.Combine(CacheDir, "media.txt");
         string healthPath = Path.Combine(CacheDir, "media-health.txt");
-        string baseline = ReadTextSafe(mediaPath);
+        string baseline = ShouldSkipDiskForStream(mediaPath)
+            ? (ReadSharedStream(SharedMemoryTarget, "media.txt") ?? ReadTextSafe(mediaPath))
+            : ReadTextSafe(mediaPath);
 
         if (cmd == "refetchcover")
         {

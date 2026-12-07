@@ -241,6 +241,44 @@ try {
     $expanded = Invoke-GameScan $scratch $expansionEnv -NoNetwork
     Assert-Game (@($expanded.Games | Where-Object Id -eq $epicGame.Id).Count -eq 1 -and
         -not @($expanded.Games | Where-Object Id -eq $epicGame.Id)[0].Available) 'Malformed Epic source erased or kept launching cached games'
+
+    # EGL v2 installations.jsonl + catalog-cache.json discovery, deduplication, incomplete & malformed handling
+    $epicV2Root = Join-Path $scratch 'EpicV2'
+    $epicV2InstallA = Join-Path $scratch 'EpicV2Games\GameA'
+    $epicV2InstallB = Join-Path $scratch 'EpicV2Games\GameB'
+    Write-Fixture (Join-Path $epicV2InstallA 'GameA.exe')
+    Write-Fixture (Join-Path $epicV2InstallB 'GameB.exe')
+    $epicV2Cache = Join-Path $epicV2Root 'cache\prod\catalog-cache.json'
+    Write-Fixture $epicV2Cache (@{
+        items = @{
+            'itemA' = @{ item = @{ id = 'itemA'; namespace = 'nsA'; title = 'Catalog Game A' } }
+        }
+    } | ConvertTo-Json -Depth 5)
+    $epicV2Journal = Join-Path $epicV2Root 'installations.jsonl'
+    $v2Lines = @(
+        '{"version":1,"writtenAt":"2026-12-06T07:00:00Z","entries":2}'
+        '{"installationId":"instA","complete":false,"dir":"' + ($epicV2InstallA -replace '\\','\\\\') + '","platform":"Windows","namespace":"nsA","itemId":"itemA","artifactId":"0123456789abcdef0123456789abcdef"}'
+        '{"installationId":"instA","complete":true,"dir":"' + ($epicV2InstallA -replace '\\','\\\\') + '","platform":"Windows","namespace":"nsA","itemId":"itemA","artifactId":"0123456789abcdef0123456789abcdef"}'
+        '{"installationId":"instB","complete":true,"dir":"' + ($epicV2InstallB -replace '\\','\\\\') + '","platform":"Windows","namespace":"nsB","itemId":"itemB","artifactId":"Readable B"}'
+    )
+    Write-Fixture $epicV2Journal ($v2Lines -join "`r`n")
+    $epicV2Env = [PSCustomObject]@{ GamesRoot=$standalone; Platforms=@(); Warnings=@(); ExcludedRoots=@(); Sources=@(
+        [PSCustomObject]@{Kind='epic';Path=$epicV2Root;Optional=$false}) }
+    $v2Scan = Invoke-GameScan $scratch $epicV2Env -NoNetwork
+    $v2GameA = @($v2Scan.Games | Where-Object Title -eq 'Catalog Game A')
+    $v2GameB = @($v2Scan.Games | Where-Object Title -eq 'Readable B')
+    Assert-Game ($v2Scan.Published -and $v2GameA.Count -eq 1 -and $v2GameB.Count -eq 1) 'EGL v2 journal did not discover and deduplicate games'
+    Assert-Game ($v2GameA[0].Id -eq (Get-GameId 'epic' 'nsA:itemA:0123456789abcdef0123456789abcdef')) 'EGL v2 game ID did not match v1 identity format'
+    Assert-Game ($v2GameA[0].Path -eq 'com.epicgames.launcher://apps/nsA%3AitemA%3A0123456789abcdef0123456789abcdef?action=launch&silent=true') 'EGL v2 launch URI was not encoded correctly'
+    $v2Lines[2] = '{"installationId":"instA","complete":false,"dir":"' + ($epicV2InstallA -replace '\\','\\\\') + '","platform":"Windows","namespace":"nsA","itemId":"itemA","artifactId":"0123456789abcdef0123456789abcdef"}'
+    Write-Fixture $epicV2Journal ($v2Lines -join "`r`n")
+    $v2Scan = Invoke-GameScan $scratch $epicV2Env -NoNetwork
+    Assert-Game (@($v2Scan.Games | Where-Object Id -eq $v2GameA[0].Id).Count -eq 0 -and @($v2Scan.Games | Where-Object Id -eq $v2GameB[0].Id).Count -eq 1) 'Incomplete latest EGL v2 entry was not excluded'
+    Write-Fixture $epicV2Journal '{bad json'
+    $v2Scan = Invoke-GameScan $scratch $epicV2Env -NoNetwork
+    Assert-Game (@($v2Scan.Games | Where-Object Id -eq $v2GameB[0].Id).Count -eq 1 -and
+        -not @($v2Scan.Games | Where-Object Id -eq $v2GameB[0].Id)[0].Available) 'Malformed EGL v2 journal erased or kept launching cached games'
+
     # Restore the original fixture snapshot for the final publication/deadline assertion.
     Write-Fixture $catalogPath $catalogBefore
     Write-Fixture $include $before

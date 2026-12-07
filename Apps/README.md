@@ -28,7 +28,7 @@ Launches open the original shortcut, preserving its arguments, working directory
 | Show hidden apps | Right-click the card and choose this item to browse hidden apps. Right-click a tile and choose **Restore app**. |
 | Move to a category | Apply and save a personal category override immediately. |
 | Open shortcut location | Open Explorer with the app's shortcut selected. |
-| Secondary arrow (`▾`) | When a row defines an optional `Secondary` shortcut in `Shortcuts.csv`, open that secondary shortcut. The same action appears in the app's menu. |
+| Secondary arrow (`▾`) | When a row defines an optional `Secondary` shortcut in `Shortcuts.csv`, open that secondary shortcut. Hovering `▾` previews its name in the footer, and the same action appears in the app's menu. |
 | Search apps | Type part of a shortcut name or display label, then press Enter. Results include favorites and all categories. |
 | Search **x** / right-click search | Clear the filter and restore the previous category and page. Escape dismisses an unfinished edit. |
 | Category button | Expand that group, switch from another group, or collapse the active group. Counts exclude favorites. |
