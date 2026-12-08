@@ -30,32 +30,49 @@ function Get-AppShortcutIndex {
     $catalog = Join-Path $apps 'Catalog.inc'
     [IO.File]::WriteAllText($catalog,'previous successful catalog')
     $scanner = Join-Path $resources 'ScanApps.ps1'
+    $iconRoot = Join-Path $resources 'Cache\AppIcons'
     $powershell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $result = & $powershell -NoProfile -ExecutionPolicy Bypass -File $scanner
+    $result = & $powershell -NoProfile -ExecutionPolicy Bypass -File $scanner -IconCacheDir $iconRoot
     Assert-Scan ($LASTEXITCODE -eq 0 -and ($result -join ' ').Contains('APPS:PUBLISHED 2 WARNINGS 1')) 'One unavailable icon blocked the scan or lacked a warning'
     $published = [IO.File]::ReadAllText($catalog)
     Assert-Scan ($published.Contains('AppCount=2') -and $published.Contains('AppScanWarnings=1')) 'Published catalog omitted the fallback app'
     Assert-Scan ([IO.File]::ReadAllText($catalog + '.bak') -eq 'previous successful catalog') 'Previous catalog was not retained'
-    $iconRoot = Join-Path $resources 'Cache\AppIcons'
-    $icons = @(Get-ChildItem -LiteralPath $iconRoot -Recurse -File)
+    $icons = @(Get-ChildItem -LiteralPath $iconRoot -File)
     Assert-Scan ($icons.Count -eq 2) 'Fallback PNG or normal icon is missing'
+    Assert-Scan (@(Get-ChildItem -LiteralPath $iconRoot -Directory).Count -eq 0) 'AppIcons should use flat hash cache without GUID subdirectories'
+    Assert-Scan ([IO.File]::Exists((Join-Path $iconRoot 'fallback.png'))) 'fallback.png is missing'
     $hashes = @{}
-    foreach ($icon in $icons) { $hashes[$icon.FullName] = (Get-FileHash -LiteralPath $icon.FullName).Hash }
+    $mtimes = @{}
+    foreach ($icon in $icons) {
+        $hashes[$icon.FullName] = (Get-FileHash -LiteralPath $icon.FullName).Hash
+        $mtimes[$icon.FullName] = $icon.LastWriteTimeUtc
+    }
+    $catalogMtime = (Get-Item -LiteralPath $catalog).LastWriteTimeUtc
+
+    Start-Sleep -Milliseconds 50
+    $result = & $powershell -NoProfile -ExecutionPolicy Bypass -File $scanner -IconCacheDir $iconRoot
+    Assert-Scan ($LASTEXITCODE -eq 0 -and ($result -join ' ').Contains('APPS:PUBLISHED 2 WARNINGS 1')) 'Second no-op scan failed'
+    Assert-Scan (@(Get-ChildItem -LiteralPath $iconRoot -File).Count -eq 2) 'No-op scan created extra icon files'
+    foreach ($path in $mtimes.Keys) {
+        Assert-Scan ((Get-Item -LiteralPath $path).LastWriteTimeUtc -eq $mtimes[$path]) 'No-op scan rewrote an existing icon PNG'
+    }
+    Assert-Scan ((Get-Item -LiteralPath $catalog).LastWriteTimeUtc -eq $catalogMtime) 'No-op scan rewrote unchanged Catalog.inc'
 
     Add-Content -LiteralPath $csv -Value 'Bad,Bad path,Utilities,0,'
-    $result = & $powershell -NoProfile -ExecutionPolicy Bypass -File $scanner
+    $result = & $powershell -NoProfile -ExecutionPolicy Bypass -File $scanner -IconCacheDir $iconRoot
     Assert-Scan ($LASTEXITCODE -ne 0 -and ($result -join ' ').Contains('APPS:FAILED')) 'Invalid launch path did not fail safely'
     Assert-Scan ([IO.File]::ReadAllText($catalog) -eq $published) 'Failed refresh changed the active catalog'
     foreach ($path in $hashes.Keys) { Assert-Scan ((Get-FileHash -LiteralPath $path).Hash -eq $hashes[$path]) 'Failed refresh overwrote a live icon' }
-    Assert-Scan (@(Get-ChildItem -LiteralPath $iconRoot -Directory).Count -eq 1) 'Failed scan left a partial icon generation'
+    Assert-Scan (@(Get-ChildItem -LiteralPath $iconRoot -File).Count -eq 2) 'Failed scan left extra or temporary icon files'
+    Assert-Scan (@(Get-ChildItem -LiteralPath $iconRoot -Directory).Count -eq 0) 'Failed scan left a partial icon directory'
 
     $lock = [IO.File]::Open((Join-Path $resources 'Cache\AppScan.lock'),[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     try {
-        $result = & $powershell -NoProfile -ExecutionPolicy Bypass -File $scanner
+        $result = & $powershell -NoProfile -ExecutionPolicy Bypass -File $scanner -IconCacheDir $iconRoot
         Assert-Scan ($LASTEXITCODE -ne 0 -and ($result -join ' ').Contains('APPS:FAILED')) 'Concurrent scanner bypassed the publication lock'
     } finally { $lock.Dispose() }
     Assert-Scan ([IO.File]::ReadAllText($catalog) -eq $published) 'Concurrent scanner changed the catalog'
-    Write-Output 'PASS: Fallback icon publication, previous-catalog backup, failed-scan icon/catalog rollback, partial-generation cleanup and exclusive scan lock'
+    Write-Output 'PASS: Hash-cached icons, no-op refresh skip, fallback icon, rollback and exclusive scan lock'
 } finally {
     $resolved = [IO.Path]::GetFullPath($scratch)
     $testRoot = [IO.Path]::GetFullPath($PSScriptRoot)

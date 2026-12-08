@@ -94,12 +94,12 @@ Choose **Hide app** in its tile menu. To restore it, open **Show hidden apps** f
 | `Catalog.inc` / `.bak` | Generated app metadata and meters; the backup retains the previous published catalog. |
 | `Preferences.txt` / `.bak` | Personal pins, favorite order, category overrides, and hidden apps. Choices use a case-insensitive shortcut name hash. Moving a shortcut preserves its identity. Renaming it creates a new one. |
 | `View.inc` | Expanded category and remembered page for each category. |
-| `../@Resources/Cache/AppIcons/` | Extracted icons, grouped into completed scan generations. |
+| `%LOCALAPPDATA%\SlateHUD\Cache\AppIcons\` | Extracted icons cached by source+timestamp hash (falls back to `../@Resources/Cache/AppIcons/`). |
 | `../@Resources/Cache/AppScan.lock` | Exclusive file handle prevents concurrent scan publication. |
 
 These generated files and personal settings are ignored by Git. Keep custom defaults in the CSV and controller changes in [`Apps.lua`](../@Resources/Apps.lua); do not edit the generated catalog.
 
-Icons are extracted locally. If one is unavailable, the scanner uses a generic icon and reports a warning while retaining the launch action. A scan builds a new icon generation before publishing its catalog, so a failed scan cannot overwrite the icons used by the previous successful catalog. Older unused generations are cleaned up while retaining the current catalog's icons, the backup catalog's icons, and recent generations.
+Icons are extracted locally and cached by source path and timestamp hash under `%LOCALAPPDATA%\SlateHUD\Cache\AppIcons\` (falling back to `../@Resources/Cache/AppIcons/`). If an icon is unavailable, the scanner uses `fallback.png` and reports a warning while retaining the launch action. Unchanged icons are reused without rewriting disk files, and `Catalog.inc` is only rewritten when its contents change. Older unused icon hashes are cleaned up while retaining icons referenced by the current and backup catalogs.
 
 The footer reports scan progress and failures. If **RETRY** appears, check the shortcut folder and CSV category names, then try again. Existing apps remain available after a failed refresh. If no shortcuts are found, the widget shows setup guidance.
 

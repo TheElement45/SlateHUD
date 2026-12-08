@@ -159,7 +159,7 @@ SlateHUD/
     ├── Layout.lua / DisplayState.lua / HelperWatchdog.lua / FileStore.lua
     ├── MediaUnicode.lua / Media.lua / System.lua / Network.lua / Disks.lua / Battery.lua
     ├── Notes.lua / NotesData.lua / Visualizer.lua
-    └── Cache/                    # Icons, locks, JSON caches & fallback snapshots (live streams skip disk when SlateHUD.dll is active; album art caches in %LOCALAPPDATA%\SlateHUD\Cache\Covers; git-ignored)
+    └── Cache/                    # Manifests, locks, JSON caches & fallback snapshots (live streams skip disk when SlateHUD.dll is active; album art, AppIcons, and GameIcons cache in %LOCALAPPDATA%\SlateHUD\Cache\; git-ignored)
 ```
 
 ---

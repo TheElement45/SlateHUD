@@ -164,6 +164,44 @@ class HelperRegression
             Check(!SlateHUDHelper.TryCommitOnlineArtwork(genB, "player\tSong B\tOther\tAlbum2", "cover_late.png", "hashLate"),
                 "Late online artwork commit succeeded after InvalidateArtwork");
 
+            // Stale-cover detection: same artist with empty album (e.g. YouTube channel) or different album
+            // must mark the previous track's cover hash as stale, while same non-empty album keeps it.
+            var staleHashField = typeof(SlateHUDHelper).GetField("staleCoverHash", helperFlags);
+            var staleSourceField = typeof(SlateHUDHelper).GetField("staleCoverSourceTrack", helperFlags);
+            var lastHashField = typeof(SlateHUDHelper).GetField("lastCoverHash", helperFlags);
+            SlateHUDHelper.UpdateTrackIdentity("brave.exe\tVideo A\tHoYoFair\t", "Video A", "HoYoFair", "");
+            lastHashField.SetValue(null, "hashVidA");
+            SlateHUDHelper.UpdateTrackIdentity("brave.exe\tVideo B\tHoYoFair\t", "Video B", "HoYoFair", "");
+            Check((string)staleHashField.GetValue(null) == "hashVidA",
+                "Same artist with empty album did not mark previous cover as stale");
+            Check((string)staleSourceField.GetValue(null) == "brave.exe\tVideo A\tHoYoFair\t",
+                "staleCoverSourceTrack did not record previous track");
+            SlateHUDHelper.UpdateTrackIdentity("brave.exe\tVideo A\tHoYoFair\t", "Video A", "HoYoFair", "");
+            Check((string)staleHashField.GetValue(null) == "" && (string)staleSourceField.GetValue(null) == "",
+                "Returning to source track did not clear staleCoverHash");
+
+            SlateHUDHelper.UpdateTrackIdentity("player\tSong 1\tArtist\tAlbum 1", "Song 1", "Artist", "Album 1");
+            lastHashField.SetValue(null, "hashAlb1");
+            SlateHUDHelper.UpdateTrackIdentity("player\tSong 2\tArtist\tAlbum 2", "Song 2", "Artist", "Album 2");
+            Check((string)staleHashField.GetValue(null) == "hashAlb1",
+                "Same artist with different album did not mark previous cover as stale");
+
+            SlateHUDHelper.InvalidateArtwork();
+            SlateHUDHelper.UpdateTrackIdentity("player\tTrack 1\tArtist\tAlbum 1", "Track 1", "Artist", "Album 1");
+            lastHashField.SetValue(null, "hashShared");
+            SlateHUDHelper.UpdateTrackIdentity("player\tTrack 2\tArtist\tAlbum 1", "Track 2", "Artist", "Album 1");
+            Check((string)staleHashField.GetValue(null) == "",
+                "Same non-empty album unexpectedly marked shared cover as stale");
+
+            SlateHUDHelper.UpdateTrackIdentity("brave.exe\tVideo X\tArtist\t", "Video X", "Artist", "");
+            lastHashField.SetValue(null, "hashX");
+            SlateHUDHelper.UpdateTrackIdentity("brave.exe\tVideo Y\tArtist\t", "Video Y", "Artist", "");
+            Check((string)staleSourceField.GetValue(null) == "brave.exe\tVideo X\tArtist\t",
+                "staleCoverSourceTrack was not set before InvalidateArtwork");
+            SlateHUDHelper.InvalidateArtwork();
+            Check((string)staleHashField.GetValue(null) == "" && (string)staleSourceField.GetValue(null) == "",
+                "InvalidateArtwork did not clear staleCoverHash and staleCoverSourceTrack");
+
             var procField = typeof(SlateHUDHelper).GetField("rainmeterProc", helperFlags);
             var originalProc = (Process)procField.GetValue(null);
             var exited = Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true, UseShellExecute = false });

@@ -493,6 +493,7 @@ partial class SlateHUDHelper
                                 activeCoverAccent = !string.IsNullOrEmpty(activeCoverPath) ? smtcAccent : "";
                                 lastCoverHash = smtcHash;
                                 staleCoverHash = "";
+                                staleCoverSourceTrack = "";
                                 if (IsBrowser(session.SourceAppUserModelId) && smtcHighResSquare && !string.IsNullOrEmpty(activeCoverPath))
                                     onlineLookupKey = trackKey;
                             }

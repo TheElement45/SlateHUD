@@ -23,10 +23,10 @@ partial class SlateHUDHelper
     static string activeCoverPath = "";
     static string activeCoverAccent = "";
     static string lastTrackKey = "";
-    static string lastTrackArtist = "";
     static string lastTrackAlbum = "";
     static string lastCoverHash = "";
     static string staleCoverHash = "";
+    static string staleCoverSourceTrack = "";
     static string onlineLookupKey = "";
     static string onlineArtworkTrack = "";
 
@@ -319,25 +319,32 @@ partial class SlateHUDHelper
             {
                 lastCoverHash = "";
                 staleCoverHash = "";
+                staleCoverSourceTrack = "";
                 activeCoverPath = "";
                 activeCoverAccent = "";
             }
             else
             {
-                bool sameSource = (!string.IsNullOrWhiteSpace(lastTrackArtist) && string.Equals(artist, lastTrackArtist, StringComparison.OrdinalIgnoreCase)) ||
-                                  (!string.IsNullOrWhiteSpace(lastTrackAlbum) && string.Equals(album, lastTrackAlbum, StringComparison.OrdinalIgnoreCase));
-                if (!sameSource && !string.IsNullOrEmpty(lastCoverHash))
+                bool sameAlbum = !string.IsNullOrWhiteSpace(lastTrackAlbum) &&
+                                 string.Equals(album, lastTrackAlbum, StringComparison.OrdinalIgnoreCase);
+                if (string.Equals(trackKey, staleCoverSourceTrack, StringComparison.Ordinal))
                 {
-                    // Track changed to a different artist/album. Any thumbnail matching the previous track's
-                    // cover hash is stale (lingering in Windows SMTC because Chromium never clears it).
+                    staleCoverHash = "";
+                    staleCoverSourceTrack = "";
+                }
+                else if (!sameAlbum && !string.IsNullOrEmpty(lastCoverHash))
+                {
+                    // Track changed to a different album (or has no album, e.g. YouTube/single).
+                    // Any thumbnail matching the previous track's cover hash is stale (lingering
+                    // in Windows SMTC because Chromium never clears it).
                     staleCoverHash = lastCoverHash;
+                    staleCoverSourceTrack = lastTrackKey;
                 }
                 activeCoverPath = "";
                 activeCoverAccent = "";
                 lastCoverHash = "";
             }
             lastTrackKey = trackKey;
-            lastTrackArtist = artist;
             lastTrackAlbum = album;
             onlineArtworkTrack = "";
         }
@@ -360,6 +367,7 @@ partial class SlateHUDHelper
             onlineArtworkTrack = trackKey;
             lastCoverHash = coverHash ?? "";
             staleCoverHash = "";
+            staleCoverSourceTrack = "";
             return true;
         }
     }
@@ -493,6 +501,7 @@ partial class SlateHUDHelper
             onlineLookupKey = "";
             onlineArtworkTrack = "";
             staleCoverHash = "";
+            staleCoverSourceTrack = "";
             lastCoverHash = "";
             activeCoverPath = "";
             activeCoverAccent = "";
@@ -534,8 +543,8 @@ partial class SlateHUDHelper
             activeCoverAccent = "";
             lastCoverHash = "";
             staleCoverHash = "";
+            staleCoverSourceTrack = "";
             lastTrackKey = "";
-            lastTrackArtist = "";
             lastTrackAlbum = "";
             onlineLookupKey = "";
             onlineArtworkTrack = "";

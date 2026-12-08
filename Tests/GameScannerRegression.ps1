@@ -28,6 +28,10 @@ try {
         Assert-Game ($LASTEXITCODE -eq 0) ('Windows PowerShell default-path initialization failed: ' + $scriptName)
     }
     $resources = Join-Path $scratch '@Resources'
+    $gameIconCache = Join-Path $resources 'Cache\GameIcons'
+    if ($env:LOCALAPPDATA) {
+        Assert-Game ((Resolve-GameIconCacheDir $scratch '') -eq (Join-Path $env:LOCALAPPDATA 'SlateHUD\Cache\GameIcons')) 'Default GameIcons cache did not target LOCALAPPDATA'
+    }
     $gamesDir = Join-Path $scratch 'Games'
     $standalone = Join-Path $scratch 'Installed'
     $steam = Join-Path $scratch 'Steam'
@@ -51,7 +55,7 @@ try {
     $catalogPath = Join-Path $resources 'Cache\game_library.json'
     $include = Join-Path $gamesDir 'GameList.inc'
     $statusPath = Join-Path $resources 'Cache\game_scan_status.txt'
-    $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+    $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
     Assert-Game ($scan.Published -and $scan.Games.Count -eq 4) ('Initial fixture scan failed: ' + $scan.Summary)
     $shortcut = @($scan.Games | Where-Object Title -eq 'Shortcut title')[0]
     Assert-Game ($shortcut.Path -eq 'example://play') 'Override-only game not discovered'
@@ -68,9 +72,14 @@ try {
     $fallbackIcon = Join-Path $resources 'Cache\GameIcons\fallback.png'
     $png = [IO.File]::ReadAllBytes($fallbackIcon)
     Assert-Game ($png.Length -gt 8 -and $png[0] -eq 137 -and $png[1] -eq 80) 'Unavailable icons have no valid PNG fallback'
+    $manifestMtime = (Get-Item -LiteralPath $iconManifest).LastWriteTimeUtc
+    Start-Sleep -Milliseconds 50
+    $noopScan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
+    Assert-Game $noopScan.Published 'No-op game scan failed'
+    Assert-Game ((Get-Item -LiteralPath $iconManifest).LastWriteTimeUtc -eq $manifestMtime) 'No-op scan rewrote unchanged GameIcons.inc'
     $lockedIcons = [IO.File]::Open($iconManifest,'Open','Read','Read')
     try {
-        $iconScan = Invoke-GameScan $scratch $envFixture -NoNetwork
+        $iconScan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
         Assert-Game $iconScan.Published 'Optional icon publication blocked the game library'
         Assert-Game ([IO.File]::ReadAllText($iconManifest) -eq $iconText) 'Failed icon update lost the previous mapping'
         Assert-Game (-not [IO.File]::Exists($iconManifest+'.tmp')) 'Failed icon publication leaked a temporary file'
@@ -78,16 +87,16 @@ try {
     Write-Output 'PASS: Stable icon identities, PNG fallback, optional-cache rollback and temporary-file cleanup'
     $notInstalled = Join-Path $steam 'steamapps\appmanifest_456.acf'
     Write-Fixture $notInstalled '"AppState" { "appid" "456" "name" "Not installed" "installdir" "Missing" }'
-    $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+    $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
     Assert-Game ($scan.Games.Count -eq 4) 'Stale Steam manifest was treated as installed'
     [IO.File]::Delete($notInstalled)
     $envFixture | Add-Member -NotePropertyName ExcludedRoots -NotePropertyValue @($steam) -Force
-    $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+    $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
     Assert-Game ($scan.Published -and $scan.State -eq 'Success' -and $scan.Games.Count -eq 3) 'Excluded cached source still generated a warning or games'
     Assert-Game (@($scan.Sources | Where-Object Kind -eq 'steam').Count -eq 0) 'Excluded source resurrected from snapshot'
     Assert-Game (-not (Test-ExcludedGameSource ($steam + '-other') @($steam))) 'Source exclusion ignored path boundaries'
     $envFixture.ExcludedRoots = @()
-    $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+    $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
     Assert-Game ($scan.Games.Count -eq 4) 'Removing an exclusion did not rediscover the source'
     Write-Output 'PASS: Source exclusions apply to saved/discovered libraries and allow rediscovery when removed'
     $first = $runner | Select-Object *
@@ -114,7 +123,7 @@ try {
     Write-Fixture (Join-Path $standalone 'Runner\NewRunner.exe')
     Add-Content -LiteralPath $overrideFile -Value "`n" # Rewrite the existing rule, preserving argument quoting.
     Write-Fixture $overrideFile "Shortcut | Shortcut title | OTHER | example://play`nHidden | | HIDE |`nRunner | Runner | ACTION | NewRunner.exe | --profile `"My Profile`" | ."
-    $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+    $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
     $updated = @($scan.Games | Where-Object Title -eq 'Runner')[0]
     Assert-Game ($updated.Id -eq $runner.Id -and $updated.Aliases -contains $runner.Path) 'Target change lost game ID or migration alias'
     $published = Get-Content -LiteralPath $include -Raw
@@ -134,11 +143,11 @@ try {
     Assert-Game ($stale -and -not $launched) 'Stale tile dispatched a target'
     Move-FixtureDirectory $steam ($steam + '.offline')
     try {
-        $recovered = Invoke-GameScan $scratch $envFixture -NoNetwork
+        $recovered = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
         $offline = $recovered.Games | Where-Object Id -eq 'steam:123'
         Assert-Game ($recovered.Published -and $offline -and -not $offline.Available) 'Rescan used the unpublished catalog as its baseline'
     } finally { Move-FixtureDirectory ($steam + '.offline') $steam }
-    $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+    $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
     $script:launched = $null
     Start-CatalogGame $catalogPath $updated.Id
     Assert-Game ($launched.Path -eq $updated.Path -and $launched.Arguments -eq '--profile "My Profile"' -and $launched.WorkingDirectory -eq $updated.WorkingDirectory) 'Launcher did not preserve target/cwd/arguments'
@@ -151,13 +160,13 @@ try {
     Assert-Game ($launched.Path -eq $updated.Path -and $launched.Arguments -eq $updated.Arguments -and $launched.WorkingDirectory -eq $updated.WorkingDirectory) 'Cache-free launch lost target/arguments/cwd'
     Start-CatalogGame $catalogPath $updated.Id -OpenFolder
     Assert-Game ($launched.Path -eq $updated.Folder) 'Cache-free folder action lost the installation location'
-    $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+    $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
     Assert-Game ($scan.Published -and $scan.Games.Count -eq 4 -and @($scan.Games | Where-Object Id -eq $updated.Id)[0].Aliases -contains $runner.Path) 'Cache-free rescan lost library data'
     Write-Output 'PASS: Deterministic uncertain targets, metadata preference, stable IDs/aliases, launch arguments/cwd, cache-free recovery'
 
     # Disconnection preserves entries as unavailable; source removal after a successful read is real removal.
     Move-FixtureDirectory $steam ($steam + '.offline')
-    $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+    $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
     Assert-Game ($scan.Published -and $scan.State -eq 'Warning' -and $scan.Games.Count -eq 4) 'Disconnected library erased entries'
     Assert-Game (-not @($scan.Games | Where-Object Id -eq 'steam:123')[0].Available) 'Disconnected game remained launchable'
     $blocked = $false
@@ -165,11 +174,11 @@ try {
     Assert-Game $blocked 'Offline launch was not blocked'
     Move-FixtureDirectory ($steam + '.offline') $steam
     Write-Fixture (Join-Path $steam 'steamapps\appmanifest_999.acf') 'invalid manifest'
-    $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+    $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
     Assert-Game ($scan.Games.Count -eq 4 -and -not @($scan.Games | Where-Object Id -eq 'steam:123')[0].Available) 'Malformed source published partial results'
     [IO.File]::Delete((Join-Path $steam 'steamapps\appmanifest_999.acf'))
     [IO.File]::Delete($manifest)
-    $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+    $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
     Assert-Game ($scan.Published -and $scan.Games.Count -eq 3) 'Successful empty source did not remove missing games'
     Write-Output 'PASS: Missing drives, offline launch blocking, malformed sources, successful empty source reconciliation'
 
@@ -178,23 +187,23 @@ try {
     $statusBefore = [IO.File]::ReadAllText($statusPath)
     $lock = [IO.File]::Open((Join-Path $resources 'Cache\game_scan.lock'),'OpenOrCreate','ReadWrite','None')
     try {
-        $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+        $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
         Assert-Game ($scan.State -eq 'Busy' -and [IO.File]::ReadAllText($statusPath) -eq $statusBefore) 'Concurrent scan modified scan state'
     } finally { $lock.Dispose() }
     $lockedInclude = [IO.File]::Open($include,'Open','Read','Read')
     try {
-        $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+        $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
         Assert-Game (-not $scan.Published -and $scan.State -eq 'Failed') 'Locked include was reported as successful'
         Assert-Game ([IO.File]::ReadAllText($catalogPath) -eq $catalogBefore) 'Failed publication changed catalog'
         Assert-Game ([IO.File]::ReadAllText($include) -eq $before) 'Failed publication changed previous meters'
     } finally { $lockedInclude.Dispose() }
     Assert-Game (@(Get-ChildItem -LiteralPath $scratch -Filter '*.tmp' -Recurse).Count -eq 0) 'Temporary publication files leaked'
     Write-Fixture $catalogPath '{bad json'
-    $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+    $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
     Assert-Game ($scan.State -eq 'Failed' -and [IO.File]::ReadAllText($include) -eq $before) 'Corrupt snapshot overwrote library'
     Write-Fixture $catalogPath $catalogBefore
     Write-Fixture $overrideFile 'Runner | Runner | INVALID |'
-    $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+    $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
     Assert-Game ($scan.State -eq 'Failed' -and [IO.File]::ReadAllText($include) -eq $before) 'Invalid override overwrote library'
     Write-Output 'PASS: Concurrent scan lock, failed-write rollback, temporary-file cleanup, corrupt snapshot/override preservation'
 
@@ -223,7 +232,7 @@ try {
         [PSCustomObject]@{Kind='standalone';Path=$secondRoot;Optional=$false},
         [PSCustomObject]@{Kind='epic';Path=$epicManifests;Optional=$false}) }
     Write-Fixture $overrideFile ''
-    $expanded = Invoke-GameScan $scratch $expansionEnv -NoNetwork
+    $expanded = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $expansionEnv -NoNetwork
     $epicGame = @($expanded.Games | Where-Object Title -eq 'Epic Example')[0]
     Assert-Game ($expanded.Published -and $epicGame.Id -like 'epic:*') 'Epic manifest did not produce a stable game entry'
     Assert-Game ($epicGame.Path -eq 'com.epicgames.launcher://apps/sandbox%3Aitem%3AExample%20App?action=launch&silent=true') 'Epic launch identity was not encoded correctly'
@@ -232,13 +241,13 @@ try {
     Assert-Game ($launched.Path -eq $epicGame.Path) 'Epic game was not launched through its platform URI'
     $epicItem.bIsIncompleteInstall = $true
     Write-Fixture $epicManifest ($epicItem | ConvertTo-Json)
-    $expanded = Invoke-GameScan $scratch $expansionEnv -NoNetwork
+    $expanded = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $expansionEnv -NoNetwork
     Assert-Game (@($expanded.Games | Where-Object Id -eq $epicGame.Id).Count -eq 0) 'Incomplete Epic install was included'
     $epicItem.bIsIncompleteInstall = $false
     Write-Fixture $epicManifest ($epicItem | ConvertTo-Json)
-    $expanded = Invoke-GameScan $scratch $expansionEnv -NoNetwork
+    $expanded = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $expansionEnv -NoNetwork
     Write-Fixture $epicManifest '{bad json'
-    $expanded = Invoke-GameScan $scratch $expansionEnv -NoNetwork
+    $expanded = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $expansionEnv -NoNetwork
     Assert-Game (@($expanded.Games | Where-Object Id -eq $epicGame.Id).Count -eq 1 -and
         -not @($expanded.Games | Where-Object Id -eq $epicGame.Id)[0].Available) 'Malformed Epic source erased or kept launching cached games'
 
@@ -264,7 +273,7 @@ try {
     Write-Fixture $epicV2Journal ($v2Lines -join "`r`n")
     $epicV2Env = [PSCustomObject]@{ GamesRoot=$standalone; Platforms=@(); Warnings=@(); ExcludedRoots=@(); Sources=@(
         [PSCustomObject]@{Kind='epic';Path=$epicV2Root;Optional=$false}) }
-    $v2Scan = Invoke-GameScan $scratch $epicV2Env -NoNetwork
+    $v2Scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $epicV2Env -NoNetwork
     $v2GameA = @($v2Scan.Games | Where-Object Title -eq 'Catalog Game A')
     $v2GameB = @($v2Scan.Games | Where-Object Title -eq 'Readable B')
     Assert-Game ($v2Scan.Published -and $v2GameA.Count -eq 1 -and $v2GameB.Count -eq 1) 'EGL v2 journal did not discover and deduplicate games'
@@ -272,10 +281,10 @@ try {
     Assert-Game ($v2GameA[0].Path -eq 'com.epicgames.launcher://apps/nsA%3AitemA%3A0123456789abcdef0123456789abcdef?action=launch&silent=true') 'EGL v2 launch URI was not encoded correctly'
     $v2Lines[2] = '{"installationId":"instA","complete":false,"dir":"' + ($epicV2InstallA -replace '\\','\\\\') + '","platform":"Windows","namespace":"nsA","itemId":"itemA","artifactId":"0123456789abcdef0123456789abcdef"}'
     Write-Fixture $epicV2Journal ($v2Lines -join "`r`n")
-    $v2Scan = Invoke-GameScan $scratch $epicV2Env -NoNetwork
+    $v2Scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $epicV2Env -NoNetwork
     Assert-Game (@($v2Scan.Games | Where-Object Id -eq $v2GameA[0].Id).Count -eq 0 -and @($v2Scan.Games | Where-Object Id -eq $v2GameB[0].Id).Count -eq 1) 'Incomplete latest EGL v2 entry was not excluded'
     Write-Fixture $epicV2Journal '{bad json'
-    $v2Scan = Invoke-GameScan $scratch $epicV2Env -NoNetwork
+    $v2Scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $epicV2Env -NoNetwork
     Assert-Game (@($v2Scan.Games | Where-Object Id -eq $v2GameB[0].Id).Count -eq 1 -and
         -not @($v2Scan.Games | Where-Object Id -eq $v2GameB[0].Id)[0].Available) 'Malformed EGL v2 journal erased or kept launching cached games'
 
@@ -366,7 +375,7 @@ try {
         )
     }
 
-    $desktopScan = Invoke-GameScan $scratch $desktopEnv -NoNetwork
+    $desktopScan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $desktopEnv -NoNetwork
     # Real-world duplicate shapes: launcher metadata plus a renamed shortcut, and Epic-only Fortnite.
     $aceFolder = Join-Path $standalone 'Ace Fixture'
     Write-Fixture (Join-Path $aceFolder 'Launcher.exe')
@@ -383,7 +392,7 @@ try {
     Write-Fixture (Join-Path $desktopGames 'Removed Steam.url') "[InternetShortcut]`nURL=steam://rungameid/9999`nIconFile=$scratch\Removed\game.exe"
     # A moved icon must not override an authoritative installed Steam record.
     Add-Content -LiteralPath $steamUrl -Value "`nIconFile=$scratch\OldLocation\game.exe"
-    $desktopScan = Invoke-GameScan $scratch $desktopEnv -NoNetwork
+    $desktopScan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $desktopEnv -NoNetwork
     $ace = @($desktopScan.Games | Where-Object Title -eq 'Ace Display')
     Assert-Game (@($desktopScan.Games | Where-Object Id -eq 'steam:9999').Count -eq 0) 'Deleted Steam game survived through a leftover shortcut'
     Assert-Game ($ace.Count -eq 1 -and $ace[0].Path -eq (Join-Path $aceFolder 'Play.bat')) 'Metadata launcher and renamed shortcut duplicated'
@@ -487,7 +496,7 @@ try {
     function Assert-ScanTime { throw 'Simulated scan deadline' }
     try {
         Write-Fixture $overrideFile ''
-        $scan = Invoke-GameScan $scratch $envFixture -NoNetwork
+        $scan = Invoke-GameScan $scratch -IconCacheDir $gameIconCache $envFixture -NoNetwork
         Assert-Game ($scan.State -eq 'Failed' -and [IO.File]::ReadAllText($include) -eq $before) 'Time-budget failure replaced the library'
     } finally { Set-Item Function:Assert-ScanTime $assertTime }
     Write-Output 'PASS: Stale manifest filtering, distinct-install IDs, escaped titles, deadline preservation'

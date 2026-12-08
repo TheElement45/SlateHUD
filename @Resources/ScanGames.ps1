@@ -1,6 +1,6 @@
 ﻿# GameHub scanner: bounded discovery, source snapshots, and generated Rainmeter meters.
 [CmdletBinding()]
-param([switch]$LibraryOnly, [switch]$NoNetwork, [string]$RootDirectory = '')
+param([switch]$LibraryOnly, [switch]$NoNetwork, [string]$RootDirectory = '', [string]$IconCacheDir = '')
 
 if (-not $RootDirectory) { $RootDirectory = Split-Path -Parent $PSScriptRoot }
 
@@ -290,7 +290,7 @@ function Write-ScanStatus([string]$path, [string]$state, [string]$summary, [stri
     Write-AtomicText $path "State=$state`nSummary=$summary`nDetail=$detail`nLastSuccess=$lastSuccess`n"
 }
 
-function Invoke-GameScan([string]$RootDirectory, $Environment=$null, [switch]$NoNetwork) {
+function Invoke-GameScan([string]$RootDirectory, $Environment=$null, [switch]$NoNetwork, [string]$IconCacheDir = '') {
     $ErrorActionPreference = 'Stop'
     $resDir = Join-Path $RootDirectory '@Resources'
     $skinDir = Join-Path $RootDirectory 'Games'
@@ -408,7 +408,7 @@ function Invoke-GameScan([string]$RootDirectory, $Environment=$null, [switch]$No
             throw
         }
         # Icons are an optional local presentation cache; library publication is independent.
-        try { Write-GameIcons $RootDirectory } catch { }
+        try { Write-GameIcons $RootDirectory $IconCacheDir } catch { }
         if ($script:genreCacheDirty) {
             try { Write-AtomicText $genreCacheFile ($genreCache | ConvertTo-Json -Depth 5) } catch { $warnings.Add('Genre cache could not be saved.') }
         }
@@ -432,7 +432,7 @@ function Invoke-GameScan([string]$RootDirectory, $Environment=$null, [switch]$No
 
 if (-not $LibraryOnly) {
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    $result = Invoke-GameScan -RootDirectory $RootDirectory -NoNetwork:$NoNetwork
+    $result = Invoke-GameScan -RootDirectory $RootDirectory -NoNetwork:$NoNetwork -IconCacheDir $IconCacheDir
     if ($result.Published) { Write-Output 'GAMEHUB:PUBLISHED' }
     elseif ($result.State -eq 'Busy') { Write-Output 'GAMEHUB:BUSY' }
     else { Write-Output ('GAMEHUB:FAILED ' + $result.Summary); exit 1 }

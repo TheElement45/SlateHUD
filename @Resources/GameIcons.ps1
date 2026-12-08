@@ -1,6 +1,12 @@
 # Local icon cache for the Game Hub tiles. This never changes game targets.
 
-function Write-GameIcons([string]$SuiteRoot) {
+function Resolve-GameIconCacheDir([string]$SuiteRoot, [string]$OverrideDir = '') {
+    if ($OverrideDir) { return $OverrideDir }
+    if ($env:LOCALAPPDATA) { return (Join-Path $env:LOCALAPPDATA 'SlateHUD\Cache\GameIcons') }
+    return (Join-Path $SuiteRoot '@Resources\Cache\GameIcons')
+}
+
+function Write-GameIcons([string]$SuiteRoot, [string]$IconCacheDir = '') {
     Add-Type -AssemblyName System.Drawing
     if (-not ('IconExport' -as [type])) {
         $iconCs = Join-Path $PSScriptRoot 'IconExport.cs'
@@ -8,10 +14,20 @@ function Write-GameIcons([string]$SuiteRoot) {
         Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition ([IO.File]::ReadAllText($iconCs))
     }
     $cache = Join-Path $SuiteRoot '@Resources\Cache'
-    $icons = Join-Path $cache 'GameIcons'
+    $icons = Resolve-GameIconCacheDir $SuiteRoot $IconCacheDir
+    [void][IO.Directory]::CreateDirectory($cache)
     [void][IO.Directory]::CreateDirectory($icons)
     $fallback = Join-Path $icons 'fallback.png'
-    if (-not [IO.File]::Exists($fallback)) { [IconExport]::Fallback($fallback) }
+    if (-not [IO.File]::Exists($fallback)) {
+        $fallbackTmp = $fallback + '.tmp'
+        try {
+            [IconExport]::Fallback($fallbackTmp)
+            if ([IO.File]::Exists($fallback)) { [IO.File]::Delete($fallbackTmp) }
+            else { [IO.File]::Move($fallbackTmp, $fallback) }
+        } finally {
+            if ([IO.File]::Exists($fallbackTmp)) { [IO.File]::Delete($fallbackTmp) }
+        }
+    }
     $records = [Collections.Generic.List[object]]::new()
     $gameVars = @{}
     $platformVars = @{}
@@ -190,10 +206,33 @@ function Write-GameIcons([string]$SuiteRoot) {
         }
     } finally { $sha.Dispose() }
     $manifest = Join-Path $cache 'GameIcons.inc'
-    $temporaryManifest = $manifest+'.tmp'
+    $manifestText = $lines -join "`r`n"
+    $existingManifest = if ([IO.File]::Exists($manifest)) { [IO.File]::ReadAllText($manifest) } else { $null }
+    if ($existingManifest -cne $manifestText) {
+        $temporaryManifest = $manifest+'.tmp'
+        try {
+            [IO.File]::WriteAllText($temporaryManifest,$manifestText,[Text.UTF8Encoding]::new($false))
+            if ([IO.File]::Exists($manifest)) { [IO.File]::Replace($temporaryManifest,$manifest,$manifest+'.bak') }
+            else { [IO.File]::Move($temporaryManifest,$manifest) }
+        } finally { if ([IO.File]::Exists($temporaryManifest)) { [IO.File]::Delete($temporaryManifest) } }
+    }
     try {
-        [IO.File]::WriteAllText($temporaryManifest,($lines -join "`r`n"),[Text.UTF8Encoding]::new($false))
-        if ([IO.File]::Exists($manifest)) { [IO.File]::Replace($temporaryManifest,$manifest,$manifest+'.bak') }
-        else { [IO.File]::Move($temporaryManifest,$manifest) }
-    } finally { if ([IO.File]::Exists($temporaryManifest)) { [IO.File]::Delete($temporaryManifest) } }
+        $legacyIcons = Join-Path $cache 'GameIcons'
+        $resolvedIcons = [IO.Path]::GetFullPath($icons).TrimEnd('\')
+        $resolvedLegacy = [IO.Path]::GetFullPath($legacyIcons).TrimEnd('\')
+        if (($resolvedLegacy -ne $resolvedIcons) -and (Test-Path -LiteralPath $resolvedLegacy -PathType Container)) {
+            $legacyInfo = Get-Item -LiteralPath $resolvedLegacy -Force
+            if (-not ($legacyInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $cutoff = [DateTime]::UtcNow.AddMinutes(-5)
+                foreach ($file in Get-ChildItem -LiteralPath $resolvedLegacy -Filter '*.png' -File) {
+                    if ($file.LastWriteTimeUtc -lt $cutoff) {
+                        Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue
+                    }
+                }
+                if (@(Get-ChildItem -LiteralPath $resolvedLegacy -Force).Count -eq 0) {
+                    Remove-Item -LiteralPath $resolvedLegacy -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    } catch { }
 }
