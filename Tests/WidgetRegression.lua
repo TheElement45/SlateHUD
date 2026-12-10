@@ -135,13 +135,14 @@ function RunWidgetTests(root,scratch)
     reload(); check(options.MeterHint.Text:find('8/8',1,true),'Pins not saved')
     local initialOrder=contents(favoritePath)
     OpenTileMenu(1)
-    check(options.Rainmeter.ContextTitle11=='Move favorite right' and options.Rainmeter.ContextTitle12=='',
-        'First favorite slot offered Move favorite left')
+    check(options.Rainmeter.ContextTitle5=='Change launch target...' and
+        options.Rainmeter.ContextTitle12=='Move favorite right' and options.Rainmeter.ContextTitle13=='',
+        'First favorite slot menu mismatch')
     MoveFavorite(-1)
     check(options.GameTile1Label.Text=='The Witcher 3: Wild Hunt - Complete Edition' and contents(favoritePath)==initialOrder,
         'Boundary MoveFavorite(-1) on first slot altered visible or saved order')
     OpenTileMenu(8)
-    check(options.Rainmeter.ContextTitle11=='Move favorite left' and options.Rainmeter.ContextTitle12=='',
+    check(options.Rainmeter.ContextTitle12=='Move favorite left' and options.Rainmeter.ContextTitle13=='',
         'Last favorite slot offered Move favorite right')
     MoveFavorite(1)
     check(options.GameTile8Label.Text=='Game 8' and contents(favoritePath)==initialOrder,
@@ -324,6 +325,26 @@ function RunWidgetTests(root,scratch)
     OpenTileMenu(assert(visible(title))); SetGameCategory()
     check(not visible(title),'Category reset retained the override')
     check(commands('MeasureScan')==scans+4,'Changing preferences triggered a game scan')
+
+    -- Change launch target flow: cancelled, failed, and saved->rescan
+    measures.MeasureSearchValue.text='witcher'; Filter()
+    OpenTileMenu(assert(visible(title)))
+    local picksBefore, scansBeforePick = commands('MeasurePickTarget'), commands('MeasureScan')
+    ChangeLaunchTarget()
+    check(variables.GameTargetId=='steam:101' and commands('MeasurePickTarget')==picksBefore+1,
+        'ChangeLaunchTarget did not set GameTargetId and run MeasurePickTarget')
+    measures.MeasurePickTarget={value=1,text='GAMEHUB:CANCELLED'}; FinishPickTarget()
+    check(options.MeterHint.Text:find('unchanged',1,true) and commands('MeasureScan')==scansBeforePick,
+        'Cancelled target picker should not trigger scan')
+    ChangeLaunchTarget()
+    measures.MeasurePickTarget={value=1,text='GAMEHUB:FAILED bad override'}; FinishPickTarget()
+    check(options.MeterHint.Text:find('bad override',1,true) and commands('MeasureScan')==scansBeforePick,
+        'Failed target picker did not surface error')
+    ChangeLaunchTarget()
+    measures.MeasurePickTarget={value=1,text='GAMEHUB:TARGET_SAVED'}; FinishPickTarget()
+    check(commands('MeasureScan')==scansBeforePick+1,
+        'Saved target did not trigger rescan')
+    measures.MeasureScan={value=1,text='GAMEHUB:PUBLISHED'}; FinishScan()
     do
         local dLines={'[Variables]','GameCardH=348','GameLibraryRevision=' .. string.rep('c',32),'GameEntryCount=1',
             'Game1Category=RPG','Game1Title=Data Only RPG','Game1GameId=steam:888',

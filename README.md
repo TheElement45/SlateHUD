@@ -154,7 +154,7 @@ SlateHUD/
     ├── SlateHUDHelper.cs / .exe  # C# background daemon (`.exe` git-ignored; built by build.ps1 / Releases)
     ├── build.ps1                 # Atomic helper & native plugin build script (`-RestartHelper`, `-SkipPlugin`)
     ├── ScanApps.ps1 / AppDiscovery.ps1 / Apps.lua
-    ├── ScanGames.ps1 / GameDiscovery.ps1 / GameIcons.ps1 / LaunchGame.ps1
+    ├── ScanGames.ps1 / GameDiscovery.ps1 / GameIcons.ps1 / LaunchGame.ps1 / SetGameTarget.ps1
     ├── GameHub.lua / GameHubData.lua / GameHubLayout.lua / IconExport.cs
     ├── Layout.lua / DisplayState.lua / HelperWatchdog.lua / FileStore.lua
     ├── MediaUnicode.lua / Media.lua / System.lua / Network.lua / Disks.lua / Battery.lua

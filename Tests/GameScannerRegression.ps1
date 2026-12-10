@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root '@Resources\ScanGames.ps1') -LibraryOnly
 . (Join-Path $root '@Resources\LaunchGame.ps1') -LibraryOnly
+. (Join-Path $root '@Resources\SetGameTarget.ps1') -LibraryOnly
 $scratch = Join-Path $PSScriptRoot ('.scratch-scanner-' + [Guid]::NewGuid().ToString('N'))
 
 function Assert-Game($condition, [string]$message) { if (-not $condition) { throw $message } }
@@ -23,7 +24,7 @@ function Start-Process {
 }
 
 try {
-    foreach ($scriptName in @('ScanGames.ps1','LaunchGame.ps1')) {
+    foreach ($scriptName in @('ScanGames.ps1','LaunchGame.ps1','SetGameTarget.ps1')) {
         & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root ('@Resources\' + $scriptName)) -LibraryOnly
         Assert-Game ($LASTEXITCODE -eq 0) ('Windows PowerShell default-path initialization failed: ' + $scriptName)
     }
@@ -486,6 +487,50 @@ try {
     Remove-Item -LiteralPath $userInc -Force
 
     Write-Output 'PASS: Desktop\Games .lnk/.url discovery, deduplication against Steam/standalone, overrides/hiding, launch, icons'
+
+    # 9. Bonus/diagnostic exclusions, acronym scoring, Riot Games container skip & SetGameTarget helper
+    $p3rRoot = Join-Path $scratch 'P3RTest'
+    Write-Fixture (Join-Path $p3rRoot 'Artbook\P3R_Artbook\Binaries\Win64\P3R_Artbook.exe')
+    Write-Fixture (Join-Path $p3rRoot 'P3R\Binaries\Win64\P3R.exe')
+    $p3rTarget = Find-GameTarget (Get-Item -LiteralPath $p3rRoot) 'Persona 3 Reload'
+    Assert-Game ($p3rTarget.Path.EndsWith('\P3R.exe') -and $p3rTarget.Confidence -eq 'heuristic') 'Persona 3 Reload picked Artbook or was uncertain'
+
+    $hoiRoot = Join-Path $scratch 'HOI4Test'
+    Write-Fixture (Join-Path $hoiRoot 'hoi4.exe')
+    Write-Fixture (Join-Path $hoiRoot 'dowser.exe')
+    $hoiTarget = Find-GameTarget (Get-Item -LiteralPath $hoiRoot) 'Hearts of Iron IV'
+    Assert-Game ($hoiTarget.Path.EndsWith('\hoi4.exe') -and $hoiTarget.Confidence -eq 'heuristic') 'Hearts of Iron IV did not pick hoi4.exe via acronym'
+
+    $armaRoot = Join-Path $scratch 'ArmaTest'
+    Write-Fixture (Join-Path $armaRoot 'ArmaReforgerSteamDiag.exe')
+    Write-Fixture (Join-Path $armaRoot 'ArmaReforgerSteam.exe')
+    $armaTarget = Find-GameTarget (Get-Item -LiteralPath $armaRoot) 'Arma Reforger'
+    Assert-Game ($armaTarget.Path.EndsWith('\ArmaReforgerSteam.exe') -and $armaTarget.Confidence -eq 'heuristic') 'Arma Reforger picked SteamDiag or was uncertain'
+
+    $containerTest = Join-Path $scratch 'ContainerTest'
+    Write-Fixture (Join-Path $containerTest 'Riot Games\Riot Client\RiotClientElectron\Riot Client.exe')
+    $scanDeadline = [DateTime]::UtcNow.AddMinutes(5)
+    $containerGames = @(Find-FolderGames $containerTest 'standalone:test' 'standalone')
+    Assert-Game ($containerGames.Count -eq 0) 'Riot Games container folder was not skipped'
+
+    $ovTestFile = Join-Path $scratch 'SetTargetOverrides.txt'
+    $relTarget = Format-OverrideTargetPath (Join-Path $p3rRoot 'P3R\Binaries\Win64\P3R.exe') $p3rRoot
+    Assert-Game ($relTarget -eq 'P3R\Binaries\Win64\P3R.exe') 'Format-OverrideTargetPath did not produce relative path'
+    $absTarget = Format-OverrideTargetPath (Join-Path $armaRoot 'ArmaReforgerSteam.exe') $p3rRoot
+    Assert-Game ($absTarget -eq (Join-Path $armaRoot 'ArmaReforgerSteam.exe')) 'Format-OverrideTargetPath did not keep external absolute path'
+    Set-GameOverrideTarget $ovTestFile 'Persona 3 Reload' $relTarget
+    $parsedOv = @(Read-GameOverrides $ovTestFile)
+    Assert-Game ($parsedOv.Count -eq 1 -and $parsedOv[0].Path -eq 'P3R\Binaries\Win64\P3R.exe') 'Set-GameOverrideTarget failed to append new rule'
+
+    Write-Fixture $ovTestFile "Persona 3 Reload | P3R Custom | RPG | Old.exe | --dx11 | .`r`nOther | | ACTION | other.exe`r`n"
+    Set-GameOverrideTarget $ovTestFile 'Persona 3 Reload' 'P3R\Binaries\Win64\P3R.exe'
+    $parsedOv = @(Read-GameOverrides $ovTestFile)
+    Assert-Game ($parsedOv.Count -eq 2 -and $parsedOv[0].Title -eq 'P3R Custom' -and $parsedOv[0].Category -eq 'RPG' -and $parsedOv[0].Path -eq 'P3R\Binaries\Win64\P3R.exe' -and $parsedOv[0].Arguments -eq '--dx11' -and $parsedOv[0].WorkingDirectory -eq '.') 'Set-GameOverrideTarget did not preserve existing rule fields'
+
+    $badPipeCaught = $false
+    try { Set-GameOverrideTarget $ovTestFile 'Bad|Key' 'game.exe' } catch { $badPipeCaught = $true }
+    Assert-Game $badPipeCaught 'Set-GameOverrideTarget accepted "|" in match key'
+    Write-Output 'PASS: Bonus/diag exclusions, acronym scoring, Riot container skip, and SetGameTarget overrides'
 
     # Restore the original fixture snapshot for the final publication/deadline assertion.
     Write-Fixture $catalogPath $catalogBefore

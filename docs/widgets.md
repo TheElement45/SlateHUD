@@ -181,7 +181,7 @@ My Game | My Game | ACTION | launcher.exe | --profile "Player One" | .
 | :--- | :--- |
 | Drive or library unavailable | Reconnect or restore read access, then click SCAN |
 | Cloud drive appears in scan warnings | Add its drive letter to `GamesExcludedDrives` in `UserSettings.inc` and rescan |
-| Wrong executable or uncertain target | Set `CustomExeOrURI` (and optional args/cwd) in `Overrides.txt`, then rescan |
+| Wrong executable or uncertain target | Right-click the tile → **Change launch target...** (via [`@Resources/SetGameTarget.ps1`](../@Resources/SetGameTarget.ps1)) or edit `Overrides.txt`, then rescan |
 | Favorite slots occupied by missing items | Right-click offline tiles to unpin them |
 | Runtime cache was cleared | Existing shortcuts use `GameList.inc` metadata; click SCAN to rebuild JSON history |
 | Saved library JSON is corrupt | Back up/move `game_library.json` aside and rescan (corrupt files are never silently discarded) |

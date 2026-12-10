@@ -1,6 +1,6 @@
 -- Persistent identities, removable offline favorites, scan feedback, and Notes docking.
 local entries, games, paths, favorites = {}, {}, {}, {}
-local ready, lastDock, scanning, launching = false, nil, false, false
+local ready, lastDock, scanning, launching, pickingTarget = false, nil, false, false, false
 local favoriteFile, statusFile, notesConfig, baseHeight, migration
 local status, limit, maxTiles = {}, 8, 20
 local groups, pages, pageNumber, pageCount = {}, {}, 1, 1
@@ -577,6 +577,7 @@ function OpenTileMenu(slot)
         items[#items + 1] = {pinned and 'Unpin from favorites' or 'Pin to favorites', menuAction('PinSelectedGame()')}
         if entry.game then
             items[#items + 1] = {'Open installation folder', menuAction('OpenInstallation()')}
+            items[#items + 1] = {'Change launch target...', menuAction('ChangeLaunchTarget()')}
             items[#items + 1] = {'Hide game', menuAction('SetGameHidden(true)')}
             for _, category in ipairs(categories) do
                 items[#items + 1] = {'Change category to ' .. categoryLabels[category], menuAction("SetGameCategory('" .. category .. "')")}
@@ -657,7 +658,7 @@ function OpenInstallation()
         SetHint('No installation folder is recorded for this game.')
         return
     end
-    if launching then SetHint('Game action already in progress.'); return end
+    if launching or pickingTarget then SetHint('Game action already in progress.'); return end
     launching, pendingLaunch = true, nil
     SKIN:Bang('!SetVariable','GameLaunchId',entry.id)
     SKIN:Bang('!SetVariable','GameLaunchRevision',libraryRevision)
@@ -665,6 +666,33 @@ function OpenInstallation()
     SKIN:Bang('!UpdateMeasure','MeasureLaunch')
     SKIN:Bang('!CommandMeasure','MeasureLaunch','Run')
     SetHint('Opening installation folder...')
+end
+function ChangeLaunchTarget()
+    local entry = menuSelection
+    if not entry or not entry.game then return end
+    if not entry.catalog then
+        SetHint('Scan your game library first to change launch targets.')
+        return
+    end
+    if scanning or launching or pickingTarget then SetHint('Game action already in progress.'); return end
+    pickingTarget = true
+    SKIN:Bang('!SetVariable', 'GameTargetId', entry.id)
+    SKIN:Bang('!UpdateMeasure', 'MeasurePickTarget')
+    SKIN:Bang('!CommandMeasure', 'MeasurePickTarget', 'Run')
+    SetHint('Select launch target for ' .. entry.title .. '...')
+end
+function FinishPickTarget()
+    pickingTarget = false
+    local measure = SKIN:GetMeasure('MeasurePickTarget')
+    local output = measure and measure:GetStringValue() or ''
+    if output:find('GAMEHUB:TARGET_SAVED', 1, true) then
+        SetHint('Launch target saved. Rescanning...')
+        BeginScan()
+    elseif output:find('GAMEHUB:CANCELLED', 1, true) then
+        SetHint('Launch target unchanged.')
+    else
+        SetHint(output:match('GAMEHUB:FAILED (.*)') or 'Could not update launch target.')
+    end
 end
 function EditSearch()
     SKIN:Bang('!SetOption','MeasureSearch','DefaultValue',search)
@@ -730,7 +758,7 @@ function Launch(index)
     local entry = entries[tonumber(index)]
     if not entry or not entry.game or isHidden(entry.id) then return end
     if not entry.available then entryHint(entry); return end
-    if launching then SetHint('Launch already in progress.'); return end
+    if launching or pickingTarget then SetHint('Launch already in progress.'); return end
     if not entry.catalog then SKIN:Bang(entry.action); remember(entry.id); render(); return end -- Legacy includes.
     launching = true
     pendingLaunch = entry.id
@@ -768,7 +796,7 @@ function FinishLaunch()
     pendingLaunch = nil
 end
 function BeginScan()
-    if scanning then SetHint('Scan already in progress.'); return end
+    if scanning or pickingTarget then SetHint('Scan already in progress.'); return end
     scanning = true
     option('MeterBtnScan', 'Text', 'SCANNING...'); option('MeterSubtitle', 'Text', 'Scanning installed games...')
     SKIN:Bang('!UpdateMeter', '*'); SKIN:Bang('!Redraw'); SKIN:Bang('!CommandMeasure', 'MeasureScan', 'Run')
@@ -793,10 +821,12 @@ function Update()
         if layoutSignature ~= maximum .. ':' .. scale() .. ':' .. sx .. ',' .. sy then render()
         elseif not lastDock or lastDock[1] ~= x or lastDock[2] ~= y or lastDock[3] ~= height then DockNotes() end
         -- RunCommand can fail to start without invoking FinishAction.
-        if scanning or launching then
-            local measure = SKIN:GetMeasure(scanning and 'MeasureScan' or 'MeasureLaunch')
+        if scanning or launching or pickingTarget then
+            local measure = SKIN:GetMeasure(scanning and 'MeasureScan' or (pickingTarget and 'MeasurePickTarget' or 'MeasureLaunch'))
             if measure and measure:GetValue() >= 100 then
-                if scanning then FinishScan() else FinishLaunch() end
+                if scanning then FinishScan()
+                elseif pickingTarget then FinishPickTarget()
+                else FinishLaunch() end
             end
         end
     end

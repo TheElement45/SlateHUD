@@ -151,8 +151,8 @@ function Find-GameTarget([IO.DirectoryInfo]$folder, [string]$title, [string]$kno
     }
     $exes = @(Get-ChildItem -LiteralPath $folder.FullName -Filter '*.exe' -File -Recurse -Depth 4 -ErrorAction Stop |
         Where-Object {
-            $_.Name -notmatch '(?i)unins\d*|uninstall|setup|installer|wizard|QuickSFV|Verify|Crash|Dump|EasyAntiCheat|CODSecure|CODBroker|downloader|updater|patcher|vc_redist|dxwebsetup|DotNet|UE4Prereq|Language|Changer|Benchmark|Server|Config|ErrorReporter|^7za|^scc\.exe$|^redMod' -and
-            $_.FullName -notmatch '(?i)[\\/](tools|CrashReporter|_CommonRedist|redist)[\\/]'
+            $_.Name -notmatch '(?i)unins\d*|uninstall|setup|installer|wizard|QuickSFV|Verify|Crash|Dump|EasyAntiCheat|CODSecure|CODBroker|downloader|updater|patcher|vc_redist|dxwebsetup|DotNet|UE4Prereq|Language|Changer|Benchmark|Server|Config|ErrorReporter|Artbook|Soundtrack|SteamDiag|Diagnostic|Diag\.exe$|Manual|ModManager|Editor\.exe$|^7za|^scc\.exe$|^redMod' -and
+            $_.FullName -notmatch '(?i)[\\/](tools|CrashReporter|_CommonRedist|redist|Artbook|Soundtrack|OST|Bonus|Extras|Support|Diagnostics)[\\/]'
         })
     if ($knownExe) {
         $known = @($exes | Where-Object Name -eq $knownExe | Sort-Object FullName)
@@ -164,11 +164,29 @@ function Find-GameTarget([IO.DirectoryInfo]$folder, [string]$title, [string]$kno
             $_.Name -notmatch '(?i)verify|install|setup|language|redist' } | Sort-Object FullName)
     if ($scripts.Count -eq 1) { return @{ Path=$scripts[0].FullName; Confidence='script' } }
     $normalizedTitle = ($title -replace '[^\p{L}\p{Nd}]','').ToLowerInvariant()
+    $titleWords = @($title -split '[^\p{L}\p{Nd}]+' | Where-Object { $_ })
+    $initials = -join ($titleWords | ForEach-Object { $_.Substring(0, 1).ToLowerInvariant() })
+    $romanMap = @{ II='2'; III='3'; IV='4'; V='5'; VI='6'; VII='7'; VIII='8'; IX='9'; X='10' }
+    $romanInitials = $initials
+    if ($titleWords.Count -ge 2) {
+        $lastWord = $titleWords[$titleWords.Count - 1].ToUpperInvariant()
+        if ($romanMap.ContainsKey($lastWord)) {
+            $prefix = -join ($titleWords[0..($titleWords.Count - 2)] | ForEach-Object { $_.Substring(0, 1).ToLowerInvariant() })
+            $romanInitials = $prefix + $romanMap[$lastWord]
+        }
+    }
+    $acronymPattern = ''
+    if ($initials.Length -ge 3) {
+        $acronymPattern = "(?i)^(?:$([regex]::Escape($initials))|$([regex]::Escape($romanInitials)))([-_]?win64[-_]?shipping)?$"
+    }
     $scored = @($exes | ForEach-Object {
         $score = [Math]::Min(50, [Math]::Floor($_.Length / 1MB))
         $normalizedName = ($_.BaseName -replace '[^\p{L}\p{Nd}]','').ToLowerInvariant()
         if ($normalizedTitle.Length -ge 4 -and $normalizedName.Length -ge 4 -and
             ($normalizedName.Contains($normalizedTitle) -or $normalizedTitle.Contains($normalizedName))) { $score += 500 }
+        elseif ($acronymPattern -and ($normalizedName -eq $initials -or $normalizedName -eq $romanInitials -or $_.BaseName -match $acronymPattern)) {
+            $score += 450
+        }
         if ($_.Name -match '(?i)^start_protected_game\.exe$') { $score += 650 }
         if ($_.Name -match '(?i)^(Game|Launcher|Start)\.exe$') { $score += 200 }
         if (Test-Path -LiteralPath (Join-Path $_.DirectoryName ($_.BaseName + '_Data'))) { $score += 300 }
@@ -188,7 +206,7 @@ function Find-FolderGames([string]$path, [string]$source, [string]$kind) {
     $folders = @(Get-ChildItem -LiteralPath $path -Directory -ErrorAction Stop | Sort-Object FullName)
     foreach ($folder in $folders) {
         Assert-ScanTime
-        if ($folder.Name -match '(?i)^(HoYoPlay|\$Recycle\.Bin|System Volume Information|SteamLibrary)$') { continue }
+        if ($folder.Name -match '(?i)^(HoYoPlay|Riot Games|Riot Client|\$Recycle\.Bin|System Volume Information|SteamLibrary)$') { continue }
         $info = if ($kind -eq 'hoyo') { Get-HoyoInfo $folder.Name } else { $null }
         $title = $folder.Name -replace '(?i)\s*-\s*GOG\b.*', ''
         $title = ($title -replace '(?i)\s*[\(\[].*?[\)\]]','').Trim()
