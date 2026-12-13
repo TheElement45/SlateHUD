@@ -154,7 +154,7 @@ DiskLogScale=1
 ; Optional network and system history strips (0=compact, 1=show).
 NetHistory=0
 SysHistory=0
-; System sensor provider: auto (NVML primary + LibreHardwareMonitor fallback/CPU temp), nvml, or lhm.
+; System sensor provider: auto (NVML GPU + HWiNFO -> MSI Afterburner -> LHM when SysLhmEnabled=1), hwinfo, afterburner, lhm, or nvml.
 SysSensorProvider=auto
 SysLhmEnabled=0
 LhmSource=auto

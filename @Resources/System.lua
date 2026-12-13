@@ -26,9 +26,40 @@ function ParsePageFile(text, now)
     return {used = used / 1073741824, total = total / 1073741824, pct = pct}
 end
 
-local options, variables, ctxMenu, lhmPendingUntil = {}, {}, nil, nil
+local options, variables, ctxMenu, externalPendingUntil = {}, {}, nil, nil
 local function trim(text) return tostring(text or ''):match('^%s*(.-)%s*$') end
 local function isFinite(n) return type(n) == 'number' and n == n and math.abs(n) ~= math.huge end
+
+local function normalizeProvider(raw)
+    local p = trim(raw):lower()
+    if p == 'ab' or p == 'mahm' or p == 'msiafterburner' then return 'afterburner' end
+    if p == 'hwinfo' or p == 'afterburner' or p == 'lhm' or p == 'nvml' or p == 'auto' then return p end
+    return 'auto'
+end
+
+local function normalizeSource(raw)
+    local s = trim(raw):lower()
+    if s == 'hwinfo' then return 'HWiNFO' end
+    if s == 'afterburner' or s == 'ab' or s == 'mahm' or s == 'msiafterburner' then return 'Afterburner' end
+    if s == 'nvml' then return 'NVML' end
+    return 'LHM'
+end
+
+local function sourceDisplayName(code)
+    if code == 'HWiNFO' then return 'HWiNFO' end
+    if code == 'Afterburner' then return 'MSI Afterburner' end
+    if code == 'NVML' then return 'NVML' end
+    return 'LibreHardwareMonitor'
+end
+
+local function providerMatchesSource(provider, sourceCode)
+    if provider == 'auto' then return true end
+    if provider == 'hwinfo' then return sourceCode == 'HWiNFO' end
+    if provider == 'afterburner' then return sourceCode == 'Afterburner' end
+    if provider == 'lhm' then return sourceCode == 'LHM' end
+    if provider == 'nvml' then return sourceCode == 'NVML' end
+    return false
+end
 
 local function hasFreshStamp(text, now)
     local stamp = tonumber((text or ''):match('UPDATED=(%d+)'))
@@ -40,51 +71,63 @@ function ParseCpuTemp(text, now)
     if not hasFreshStamp(text, now) then return nil end
     local raw = text:match('CPUTEMP=([^\r\n]+)')
     if not raw then return nil end
-    local valStr, name = raw:match('^([^|]+)|(.*)$')
+    local valStr, rest = raw:match('^([^|]+)|(.*)$')
+    if not valStr then return nil end
+    local name, srcRaw = rest:match('^(.-)|([^|]+)$')
+    if not name then
+        name = rest
+        srcRaw = 'LHM'
+    end
     local val = tonumber(trim(valStr))
     name = trim(name)
     if not isFinite(val) or val < -40 or val > 150 or name == '' then return nil end
     if name:lower():find('distance to tjmax', 1, true) then return nil end
-    return val, name
+    return val, name, normalizeSource(srcRaw)
 end
 
-function ParseLhmGpu(text, now)
+function ParseExternalGpu(text, now)
     local stamp = hasFreshStamp(text, now)
     if not stamp then return nil, 'Telemetry stale' end
-    local line = text:match('LHMGPU=([^\r\n]+)')
-    if not line then return nil, 'LHM GPU unavailable' end
-    local uStr, usedStr, totalStr, tempStr, powerStr, fanStr, fanUnitStr =
-        line:match('^%s*([^,]+),%s*([^,]+),%s*([^,]+),%s*([^,]+),%s*([^,]+),%s*([^,]+),%s*(.-)%s*$')
-    local usage = tonumber(uStr)
-    if not isFinite(usage) or usage < 0 or usage > 100 then return nil, 'LHM GPU unavailable' end
+    local line = text:match('EXTGPU=([^\r\n]+)') or text:match('LHMGPU=([^\r\n]+)')
+    if not line then return nil, 'External GPU unavailable' end
+    local parts = {}
+    for part in line:gmatch('[^,]+') do
+        parts[#parts + 1] = trim(part)
+    end
+    if #parts < 7 then return nil, 'External GPU unavailable' end
+    local usage = tonumber(parts[1])
+    if not isFinite(usage) or usage < 0 or usage > 100 then return nil, 'External GPU unavailable' end
 
-    local usedMiB = tonumber(usedStr)
-    local totalMiB = tonumber(totalStr)
+    local usedMiB = tonumber(parts[2])
+    local totalMiB = tonumber(parts[3])
     if isFinite(usedMiB) and isFinite(totalMiB) and usedMiB >= 0 and totalMiB > 0 and usedMiB <= totalMiB * 1.1 then
         usedMiB = math.min(usedMiB, totalMiB)
     else
         usedMiB, totalMiB = nil, nil
     end
 
-    local tempC = tonumber(tempStr)
+    local tempC = tonumber(parts[4])
     if not isFinite(tempC) or tempC < -40 or tempC > 150 then tempC = -1 end
 
-    local powerW = tonumber(powerStr)
+    local powerW = tonumber(parts[5])
     if not isFinite(powerW) or powerW < 0 or powerW > 2000 then powerW = -1 end
 
-    local fanVal = tonumber(fanStr)
+    local fanVal = tonumber(parts[6])
     local fan, fanUnit = nil, '%'
     if isFinite(fanVal) and fanVal >= 0 then
         fan = fanVal
-        fanUnit = trim(fanUnitStr):upper() == 'RPM' and 'RPM' or '%'
+        fanUnit = (parts[7] or ''):upper() == 'RPM' and 'RPM' or '%'
     end
 
+    local sourceCode = #parts >= 8 and normalizeSource(parts[8]) or 'LHM'
     return {
         usage = usage, usedMiB = usedMiB, totalMiB = totalMiB, tempC = tempC,
         powerW = powerW, fan = fan, fanUnit = fanUnit,
-        age = math.max(0, now - stamp), provider = 'LHM'
+        age = math.max(0, now - stamp), provider = sourceCode
     }
 end
+
+ParseLhmGpu = ParseExternalGpu
 local scriptDir = type(debug) == 'table' and debug.getinfo and (debug.getinfo(1, 'S').source:match('^@?(.*[/\\])') or '') or ''
 local function option(meter, key, value)
     local id = meter .. ':' .. key
@@ -169,8 +212,8 @@ local function applyGpu(data)
     end
     local power = data.powerW >= 0 and string.format('%.0f W', data.powerW) or 'Unavailable'
     local fan = data.fan and (data.fanUnit == 'RPM' and string.format('%.0f RPM', data.fan) or string.format('%.0f%%', data.fan)) or 'Unavailable'
-    local tooltip = data.provider == 'LHM'
-        and ('Source: LibreHardwareMonitor#CRLF#GPU power: ' .. power .. '#CRLF#Fan: ' .. fan .. '#CRLF#Sample age: ' .. data.age .. ' s')
+    local tooltip = data.provider ~= 'NVML'
+        and ('Source: ' .. sourceDisplayName(data.provider) .. '#CRLF#GPU power: ' .. power .. '#CRLF#Fan: ' .. fan .. '#CRLF#Sample age: ' .. data.age .. ' s')
         or ('GPU power: ' .. power .. '#CRLF#Fan: ' .. fan .. '#CRLF#Sample age: ' .. data.age .. ' s')
     option('meterValueGPU', 'ToolTipText', tooltip)
     variable('GpuUsage', data.usage)
@@ -184,17 +227,21 @@ local function updateContextMenu(provider)
     contextMenu().syncSuite(SKIN, option)
     local hist = SKIN:GetVariable('SysHistory', '0') == '1' and 'On' or 'Off'
     local anim = SKIN:GetVariable('UiAnimations', '0') == '1' and 'On' or 'Off'
-    local lhm = trim(SKIN:GetVariable('SysLhmEnabled', '0')) == '1' and 'On' or 'Off'
-    local provLabel = provider == 'lhm' and 'LHM' or (provider == 'nvml' and 'NVML' or 'Auto')
+    local ext = trim(SKIN:GetVariable('SysLhmEnabled', '0')) == '1' and 'On' or 'Off'
+    local provLabel = 'Auto'
+    if provider == 'hwinfo' then provLabel = 'HWiNFO'
+    elseif provider == 'afterburner' then provLabel = 'Afterburner'
+    elseif provider == 'lhm' then provLabel = 'LHM'
+    elseif provider == 'nvml' then provLabel = 'NVML' end
     option('Rainmeter', 'ContextTitle20', 'Toggle CPU/GPU history (' .. hist .. ')')
     option('Rainmeter', 'ContextTitle21', 'Toggle UI animations (' .. anim .. ')')
-    option('Rainmeter', 'ContextTitle22', 'Toggle LHM sensors (' .. lhm .. ')')
-    option('Rainmeter', 'ContextTitle23', 'GPU sensor priority: ' .. provLabel)
+    option('Rainmeter', 'ContextTitle22', 'Toggle external sensors (' .. ext .. ')')
+    option('Rainmeter', 'ContextTitle23', 'Sensor priority: ' .. provLabel)
 end
 
-local function updateGpu(text, provider, lhmActive, now)
+local function updateGpu(text, provider, externalActive, now)
     local gpuData, reason = nil, nil
-    if provider ~= 'lhm' then
+    if provider == 'auto' or provider == 'nvml' then
         local nvml, nvmlReason = ParseGpu(text, now)
         if nvml then
             local age = math.max(0, now - (tonumber(text:match('UPDATED=(%d+)')) or now))
@@ -208,28 +255,35 @@ local function updateGpu(text, provider, lhmActive, now)
             reason = nvmlReason
         end
     end
-    if not gpuData and lhmActive then
-        local lhm, lhmReason = ParseLhmGpu(text, now)
-        if lhm then gpuData = lhm
-        elseif provider == 'lhm' or not reason then reason = lhmReason end
+    if not gpuData and externalActive then
+        local ext, extReason = ParseExternalGpu(text, now)
+        if ext and providerMatchesSource(provider, ext.provider) then
+            gpuData = ext
+        elseif provider ~= 'auto' or not reason then
+            reason = extReason
+        end
     end
     if gpuData then
-        lhmPendingUntil = nil
+        externalPendingUntil = nil
         applyGpu(gpuData)
         return
     end
-    if provider == 'lhm' and lhmPendingUntil and now <= lhmPendingUntil and ParseGpu(text, now) then
+    if (provider == 'hwinfo' or provider == 'afterburner' or provider == 'lhm') and
+        externalPendingUntil and now <= externalPendingUntil and hasFreshStamp(text, now) then
+        local waitName = provider == 'hwinfo' and 'HWiNFO' or (provider == 'afterburner' and 'MSI Afterburner' or 'LibreHardwareMonitor')
         for _, name in ipairs({'meterValueGPU', 'meterValueVRAM'}) do
             option(name, 'Text', 'Checking...')
             option(name, 'FontColor', '#ColorMuted#')
-            option(name, 'ToolTipText', 'Waiting for LibreHardwareMonitor sample...')
+            option(name, 'ToolTipText', 'Waiting for ' .. waitName .. ' sample...')
         end
         return
     end
-    lhmPendingUntil = nil
-    local hint = (reason or 'GPU unavailable') .. (provider == 'lhm'
-        and '. Enable LibreHardwareMonitor (WMI or HTTP server).'
-        or '. The helper retries automatically.')
+    externalPendingUntil = nil
+    local suffix = '. The helper retries automatically.'
+    if provider == 'hwinfo' then suffix = '. Enable HWiNFO Shared Memory Support.'
+    elseif provider == 'afterburner' then suffix = '. Run MSI Afterburner with GPU graphs enabled.'
+    elseif provider == 'lhm' then suffix = '. Enable LibreHardwareMonitor (WMI or HTTP server).' end
+    local hint = (reason or 'GPU unavailable') .. suffix
     for _, name in ipairs({'meterValueGPU', 'meterValueVRAM'}) do
         option(name, 'Text', 'Unavailable')
         option(name, 'FontColor', '#ColorMuted#')
@@ -244,12 +298,20 @@ local function updateGpu(text, provider, lhmActive, now)
 end
 
 function CycleSensorProvider()
-    local current = trim(SKIN:GetVariable('SysSensorProvider', 'auto')):lower()
-    local nextProvider = current == 'auto' and 'lhm' or (current == 'lhm' and 'nvml' or 'auto')
+    local current = normalizeProvider(SKIN:GetVariable('SysSensorProvider', 'auto'))
+    local nextProvider = 'auto'
+    if current == 'auto' then nextProvider = 'hwinfo'
+    elseif current == 'hwinfo' then nextProvider = 'afterburner'
+    elseif current == 'afterburner' then nextProvider = 'lhm'
+    elseif current == 'lhm' then nextProvider = 'nvml' end
     local settings = userSettingsPath()
     SKIN:Bang('!WriteKeyValue', 'Variables', 'SysSensorProvider', nextProvider, settings)
     SKIN:Bang('!SetVariable', 'SysSensorProvider', nextProvider)
-    lhmPendingUntil = nextProvider == 'lhm' and (os.time() + 3) or nil
+    if nextProvider == 'hwinfo' or nextProvider == 'afterburner' or nextProvider == 'lhm' then
+        externalPendingUntil = os.time() + 3
+    else
+        externalPendingUntil = nil
+    end
     Update()
     SKIN:Bang('!UpdateMeter', '*')
     SKIN:Bang('!Redraw')
@@ -257,9 +319,9 @@ end
 
 function Update()
     local now = os.time()
-    local provider = trim(SKIN:GetVariable('SysSensorProvider', 'auto')):lower()
-    if provider ~= 'auto' and provider ~= 'nvml' and provider ~= 'lhm' then provider = 'auto' end
-    local lhmActive = provider == 'lhm' or (provider == 'auto' and trim(SKIN:GetVariable('SysLhmEnabled', '0')) == '1')
+    local provider = normalizeProvider(SKIN:GetVariable('SysSensorProvider', 'auto'))
+    local externalActive = (provider == 'hwinfo' or provider == 'afterburner' or provider == 'lhm') or
+        (provider == 'auto' and trim(SKIN:GetVariable('SysLhmEnabled', '0')) == '1')
     local bridge = SKIN and SKIN.GetMeasure and SKIN:GetMeasure('MeasureGpuBridge')
     local text = bridge and bridge.GetStringValue and bridge:GetStringValue() or ''
     if text == '' then
@@ -271,14 +333,20 @@ function Update()
     if SKIN.GetMeasure then
         local cpuMeasure = SKIN:GetMeasure('measureCPU')
         local cpuUsage = cpuMeasure and cpuMeasure.GetValue and cpuMeasure:GetValue()
-        local cpuTemp, cpuTempName
-        if lhmActive then cpuTemp, cpuTempName = ParseCpuTemp(text, now) end
+        local cpuTemp, cpuTempName, cpuSource
+        if externalActive then
+            cpuTemp, cpuTempName, cpuSource = ParseCpuTemp(text, now)
+            if cpuTemp and not providerMatchesSource(provider, cpuSource) then
+                cpuTemp, cpuTempName, cpuSource = nil, nil, nil
+            end
+        end
         if isFinite(cpuUsage) then
             local cpuColor = severity(cpuUsage, 'WarnUsage', 'CritUsage')
             if cpuTemp then
                 cpuColor = maxSeverity(cpuColor, severity(cpuTemp, 'WarnTemp', 'CritTemp'))
+                local prefix = cpuSource == 'HWiNFO' and 'HWiNFO' or (cpuSource == 'Afterburner' and 'MSI Afterburner' or 'LHM')
                 option('meterValueCPU', 'Text', string.format('%.0f%% (%.0f[\\x00B0]C)', cpuUsage, cpuTemp))
-                option('meterValueCPU', 'ToolTipText', string.format('LHM: %s (%.0f[\\x00B0]C)', cpuTempName, cpuTemp))
+                option('meterValueCPU', 'ToolTipText', string.format('%s: %s (%.0f[\\x00B0]C)', prefix, cpuTempName, cpuTemp))
             else
                 option('meterValueCPU', 'Text', '%1%')
                 option('meterValueCPU', 'ToolTipText', '')
@@ -306,7 +374,7 @@ function Update()
             end
         end
     end
-    updateGpu(text, provider, lhmActive, now)
+    updateGpu(text, provider, externalActive, now)
     updateContextMenu(provider)
 
     return 0

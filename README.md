@@ -68,7 +68,7 @@ If Visual Studio C++ Build Tools are not installed, pass `-SkipPlugin` to compil
 | [`Apps/Apps.ini`](Apps/Apps.ini) | Searchable 6-category launcher with 8 favorites, hide/restore, and optional secondary links | [Apps Guide](Apps/README.md) |
 | [`Games/Games.ini`](Games/Games.ini) | Steam, Epic, HoYoPlay, standalone & Desktop Games launcher with overrides and recent history | [Game Hub](docs/widgets.md#-game-hub--custom-overrides) |
 | [`Notes/Notes.ini`](Notes/Notes.ini) | 3-page checklist with inline editing, 4 AM daily reset, row reorder, and per-page undo | [Notes Shortcuts](docs/widgets.md#-interactive-shortcuts) |
-| [`System/System.ini`](System/System.ini) | CPU (+ optional LibreHardwareMonitor temp), NVIDIA NVML / optional LHM GPU, VRAM, RAM, pagefile, history & display layout host | [Display Layout](docs/widgets.md#-adaptive-display-layout) |
+| [`System/System.ini`](System/System.ini) | CPU (+ optional HWiNFO / Afterburner / LHM temp), NVIDIA NVML / optional external GPU, VRAM, RAM, pagefile, history & display layout host | [Display Layout](docs/widgets.md#-adaptive-display-layout) |
 | [`Network/Network.ini`](Network/Network.ini) | Public IPv4/IPv6, LAN adapter IP, optional ping, Auto/Fixed traffic bars & history | [Network Widget](docs/widgets.md#-network-widget) |
 | [`Disks/Disks.ini`](Disks/Disks.ini) | Volume labels, `% used` + free space (`GiB`/`GB`), threshold warnings, and log/linear R/W throughput | [Disks & Variables](docs/widgets.md#-theme-blur--threshold-customization) |
 | [`Battery/Battery.ini`](Battery/Battery.ini) | Charge %, AC/not-charging state & remaining time (auto-hides on desktops) | [Battery Controls](docs/widgets.md#-interactive-shortcuts) |
@@ -114,7 +114,7 @@ SlateHUD/
 ├── Battery/
 │   └── Battery.ini               # Laptop battery %, power source, time left (hides itself on desktops)
 ├── System/
-│   └── System.ini                # CPU, NVIDIA GPU (usage, temp, power), VRAM, RAM, Pagefile
+│   └── System.ini                # CPU (+ optional HWiNFO/Afterburner/LHM temp), GPU, VRAM, RAM, Pagefile
 ├── Apps/
 │   ├── Apps.ini                  # Searchable launcher, eight favorites, and six categories
 │   ├── README.md                 # Apps setup, controls, categories, CSV, and recovery
@@ -174,5 +174,5 @@ Portions of the codebase, documentation, and test suites in SlateHUD were develo
 
 - Built for [Rainmeter](https://www.rainmeter.net/).
 - Optional DWM blur support via third-party `FrostBehind.dll` or `FrostedGlass.dll`.
-- Optional extended CPU/GPU telemetry via [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) and NVIDIA NVML.
+- Optional extended CPU/GPU telemetry via [HWiNFO](https://www.hwinfo.com/), [MSI Afterburner](https://www.msi.com/Landing/afterburner/graphics-cards), [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor), and NVIDIA NVML.
 - Licensed under the [MIT License](LICENSE).

@@ -287,7 +287,7 @@ partial class SlateHUDHelper
                 }
 
                 string gpu = UnavailableGpu;
-                if (cfg.Provider != "lhm")
+                if (cfg.Provider == "auto" || cfg.Provider == "nvml")
                 {
                     if (!nvmlOk && DateTime.UtcNow >= nextGpuRetry)
                     {
@@ -304,25 +304,22 @@ partial class SlateHUDHelper
                 }
 
                 string cpuTempLine = null;
-                string lhmGpuLine = null;
-                if (cfg.LhmEnabled && DateTime.UtcNow >= nextLhmRetry)
+                string extGpuLine = null;
+                if (cfg.ExternalEnabled && cfg.Provider != "nvml")
                 {
-                    LhmTelemetryResult lhm = await ReadLhmTelemetryAsync(cfg);
-                    if (lhm.Reachable)
-                    {
-                        cpuTempLine = lhm.HasCpuTemp ? CpuTempLine(lhm) : null;
-                        lhmGpuLine = lhm.HasGpu ? LhmGpuLine(lhm) : null;
-                    }
-                    else
-                    {
+                    bool needExternalGpu = (cfg.Provider != "auto") || (gpu == UnavailableGpu);
+                    ExternalPollOutcome ext = await ReadExternalTelemetryAsync(
+                        cfg, needExternalGpu, DateTime.UtcNow >= nextLhmRetry, UnixSeconds(DateTimeOffset.UtcNow));
+                    if (ext.LhmTried && !ext.LhmReachable)
                         nextLhmRetry = DateTime.UtcNow.AddSeconds(30);
-                    }
+                    cpuTempLine = ext.Telemetry.HasCpuTemp ? CpuTempLine(ext.Telemetry) : null;
+                    extGpuLine = ext.Telemetry.HasGpu ? ExtGpuLine(ext.Telemetry) : null;
                 }
 
                 // A timestamp is published even for unchanged values. Consumers can
                 // distinguish a genuine idle GPU from a stopped or stalled helper.
                 WriteFast(Path.Combine(CacheDir, "gpu.txt"),
-                    GpuSnapshot(gpu, DateTimeOffset.UtcNow, ReadPageFile(), cpuTempLine, lhmGpuLine));
+                    GpuSnapshot(gpu, DateTimeOffset.UtcNow, ReadPageFile(), cpuTempLine, extGpuLine));
             }
 
             // Independent of media queries and widget demand; watchdogs never

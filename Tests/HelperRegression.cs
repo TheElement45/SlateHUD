@@ -304,6 +304,16 @@ class HelperRegression
                 !SlateHUDHelper.IsLoopbackEndpoint(""),
                 "Non-loopback or unsafe LHM endpoint was accepted");
 
+            var hwCfg = SlateHUDHelper.ParseTelemetryConfig("", "SysSensorProvider=hwinfo\n");
+            Check(hwCfg.Provider == "hwinfo" && hwCfg.ExternalEnabled && hwCfg.LhmEnabled,
+                "hwinfo provider config failed");
+            var abCfg = SlateHUDHelper.ParseTelemetryConfig("", "SysSensorProvider=ab\n");
+            Check(abCfg.Provider == "afterburner" && abCfg.ExternalEnabled && abCfg.LhmEnabled,
+                "afterburner alias config failed");
+            var mahmCfg = SlateHUDHelper.ParseTelemetryConfig("", "SysSensorProvider=mahm\n");
+            Check(mahmCfg.Provider == "afterburner" && mahmCfg.ExternalEnabled,
+                "mahm alias config failed");
+
             var lhmCfg = SlateHUDHelper.ParseTelemetryConfig(
                 "[Variables]\r\nSysSensorProvider=auto\r\nSysLhmEnabled=0\r\nLhmSource=auto\r\nLhmEndpoint=http://127.0.0.1:8085/data.json\r\n",
                 "[Variables]\r\nSysSensorProvider=lhm\r\nLhmSource=http\r\nLhmEndpoint=http://localhost:9090/data.json\r\n");
@@ -343,8 +353,8 @@ class HelperRegression
                 new DateTimeOffset(1970, 1, 1, 0, 1, 40, TimeSpan.Zero), "1024,2048",
                 SlateHUDHelper.CpuTempLine(intelAmdRes), SlateHUDHelper.LhmGpuLine(intelAmdRes));
             Check(fullGpuSnap.Contains("\nPAGEFILE=1024,2048") &&
-                fullGpuSnap.Contains("\nCPUTEMP=64.5|CPU Package") &&
-                fullGpuSnap.Contains("\nLHMGPU=42, 2048, 8192, 61, 145, 55, %"),
+                fullGpuSnap.Contains("\nCPUTEMP=64.5|CPU Package|LHM") &&
+                fullGpuSnap.Contains("\nEXTGPU=42, 2048, 8192, 61, 145, 55, %, LHM"),
                 "Extended LHM GpuSnapshot format incorrect: " + fullGpuSnap);
 
             string amdIntelJson = "{\"Text\":\"Sensor\",\"Children\":[{\"Text\":\"PC\",\"Children\":[" +
@@ -363,6 +373,11 @@ class HelperRegression
                 amdIntelRes.GpuVramTotalMiB == -1 && amdIntelRes.GpuFan == 1450 && amdIntelRes.GpuFanUnit == "RPM",
                 "Intel GPU RPM/partial VRAM parsing failed");
             Console.WriteLine("PASS: GPU heartbeat, unavailable sentinel, and LibreHardwareMonitor config/JSON telemetry");
+
+            TestHWiNFOTelemetry();
+            TestAfterburnerTelemetry();
+            TestAutoExternalPriority();
+            Console.WriteLine("PASS: HWiNFO, MSI Afterburner, and auto-priority external telemetry");
 
             var monitor = new DisplayProbe.Rect { Left = -1920, Top = 0, Right = 0, Bottom = 1080 };
             var work = new DisplayProbe.Rect { Left = -1920, Top = 0, Right = 0, Bottom = 1040 };
@@ -859,5 +874,304 @@ class HelperRegression
             SlateHUDHelper.ResetSnapshotCleanupForTest();
             SlateHUDHelper.CloseSharedState(mapName);
         }
+    }
+
+    static void WriteUInt32(byte[] buf, int offset, uint val)
+    {
+        byte[] b = BitConverter.GetBytes(val);
+        Buffer.BlockCopy(b, 0, buf, offset, 4);
+    }
+
+    static void WriteInt32(byte[] buf, int offset, int val)
+    {
+        byte[] b = BitConverter.GetBytes(val);
+        Buffer.BlockCopy(b, 0, buf, offset, 4);
+    }
+
+    static void WriteInt64(byte[] buf, int offset, long val)
+    {
+        byte[] b = BitConverter.GetBytes(val);
+        Buffer.BlockCopy(b, 0, buf, offset, 8);
+    }
+
+    static void WriteSingle(byte[] buf, int offset, float val)
+    {
+        byte[] b = BitConverter.GetBytes(val);
+        Buffer.BlockCopy(b, 0, buf, offset, 4);
+    }
+
+    static void WriteDouble(byte[] buf, int offset, double val)
+    {
+        byte[] b = BitConverter.GetBytes(val);
+        Buffer.BlockCopy(b, 0, buf, offset, 8);
+    }
+
+    static void WriteAnsiZ(byte[] buf, int offset, int maxLen, string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        byte[] bytes = Encoding.GetEncoding(1252).GetBytes(text);
+        int count = Math.Min(maxLen - 1, bytes.Length);
+        Buffer.BlockCopy(bytes, 0, buf, offset, count);
+        buf[offset + count] = 0;
+    }
+
+    struct HwSensorSpec
+    {
+        public string OrigName;
+        public string UserName;
+    }
+
+    struct HwReadingSpec
+    {
+        public int Type; // 1=TEMP, 3=FAN, 5=POWER, 7=USAGE, 8=OTHER
+        public uint SensorIdx;
+        public string Label;
+        public string Unit;
+        public double Value;
+    }
+
+    static byte[] BuildHWiNFOBuffer(uint signature, long pollTime, HwSensorSpec[] sensors, HwReadingSpec[] readings, int sensorStride, int readingStride)
+    {
+        int headerSize = 44;
+        int sensorOffset = headerSize;
+        int readingOffset = sensorOffset + sensors.Length * sensorStride;
+        int totalSize = readingOffset + readings.Length * readingStride;
+        byte[] buf = new byte[totalSize];
+
+        WriteUInt32(buf, 0, signature);
+        WriteUInt32(buf, 4, 1u);
+        WriteUInt32(buf, 8, 1u);
+        WriteInt64(buf, 12, pollTime);
+        WriteUInt32(buf, 20, (uint)sensorOffset);
+        WriteUInt32(buf, 24, (uint)sensorStride);
+        WriteUInt32(buf, 28, (uint)sensors.Length);
+        WriteUInt32(buf, 32, (uint)readingOffset);
+        WriteUInt32(buf, 36, (uint)readingStride);
+        WriteUInt32(buf, 40, (uint)readings.Length);
+
+        for (int i = 0; i < sensors.Length; i++)
+        {
+            int off = sensorOffset + i * sensorStride;
+            WriteUInt32(buf, off, (uint)(100 + i));
+            WriteUInt32(buf, off + 4, 0u);
+            WriteAnsiZ(buf, off + 8, 128, sensors[i].OrigName);
+            WriteAnsiZ(buf, off + 136, 128, sensors[i].UserName);
+        }
+
+        for (int i = 0; i < readings.Length; i++)
+        {
+            int off = readingOffset + i * readingStride;
+            WriteInt32(buf, off, readings[i].Type);
+            WriteUInt32(buf, off + 4, readings[i].SensorIdx);
+            WriteUInt32(buf, off + 8, (uint)(200 + i));
+            WriteAnsiZ(buf, off + 12, 128, readings[i].Label);
+            WriteAnsiZ(buf, off + 140, 128, readings[i].Label);
+            WriteAnsiZ(buf, off + 268, 16, readings[i].Unit);
+            WriteDouble(buf, off + 284, readings[i].Value);
+        }
+
+        return buf;
+    }
+
+    struct AbGpuSpec
+    {
+        public string GpuId;
+        public string Family;
+        public string Device;
+        public uint MemKb;
+    }
+
+    struct AbEntrySpec
+    {
+        public string Name;
+        public string Units;
+        public float Value;
+        public uint GpuIdx;
+    }
+
+    static byte[] BuildAfterburnerBuffer(uint signature, uint version, uint time, AbEntrySpec[] entries, AbGpuSpec[] gpus)
+    {
+        int headerSize = 32;
+        int entrySize = 1324;
+        int gpuEntrySize = 1304;
+        int entriesStart = headerSize;
+        int gpusStart = entriesStart + entries.Length * entrySize;
+        int totalSize = gpusStart + (gpus != null ? gpus.Length * gpuEntrySize : 0);
+        byte[] buf = new byte[totalSize];
+
+        WriteUInt32(buf, 0, signature);
+        WriteUInt32(buf, 4, version);
+        WriteUInt32(buf, 8, (uint)headerSize);
+        WriteUInt32(buf, 12, (uint)entries.Length);
+        WriteUInt32(buf, 16, (uint)entrySize);
+        WriteUInt32(buf, 20, time);
+        WriteUInt32(buf, 24, (uint)(gpus != null ? gpus.Length : 0));
+        WriteUInt32(buf, 28, (uint)gpuEntrySize);
+
+        for (int i = 0; i < entries.Length; i++)
+        {
+            int off = entriesStart + i * entrySize;
+            WriteAnsiZ(buf, off, 260, entries[i].Name);
+            WriteAnsiZ(buf, off + 260, 260, entries[i].Units);
+            WriteSingle(buf, off + 1300, entries[i].Value);
+            WriteUInt32(buf, off + 1316, entries[i].GpuIdx);
+        }
+
+        if (gpus != null)
+        {
+            for (int g = 0; g < gpus.Length; g++)
+            {
+                int off = gpusStart + g * gpuEntrySize;
+                WriteAnsiZ(buf, off, 260, gpus[g].GpuId);
+                WriteAnsiZ(buf, off + 260, 260, gpus[g].Family);
+                WriteAnsiZ(buf, off + 520, 260, gpus[g].Device);
+                WriteUInt32(buf, off + 1300, gpus[g].MemKb);
+            }
+        }
+
+        return buf;
+    }
+
+    static void TestHWiNFOTelemetry()
+    {
+        long now = 1700000000L;
+        var sensors = new[]
+        {
+            new HwSensorSpec { OrigName = "ASUS ROG Motherboard", UserName = "" },
+            new HwSensorSpec { OrigName = "Intel Core i7-14700K", UserName = "" },
+            new HwSensorSpec { OrigName = "Intel UHD Graphics 770", UserName = "" },
+            new HwSensorSpec { OrigName = "AMD Radeon RX 7800 XT", UserName = "" }
+        };
+        var readings = new[]
+        {
+            new HwReadingSpec { Type = 1, SensorIdx = 0, Label = "CPU", Unit = "\u00b0C", Value = 39.0 },
+            new HwReadingSpec { Type = 1, SensorIdx = 1, Label = "Distance to TjMax", Unit = "\u00b0C", Value = 25.0 },
+            new HwReadingSpec { Type = 1, SensorIdx = 1, Label = "CPU Package", Unit = "\u00b0C", Value = 67.5 },
+            new HwReadingSpec { Type = 7, SensorIdx = 2, Label = "GPU Core Load", Unit = "%", Value = 12.0 },
+            new HwReadingSpec { Type = 1, SensorIdx = 2, Label = "GPU Temperature", Unit = "\u00b0C", Value = 42.0 },
+            new HwReadingSpec { Type = 7, SensorIdx = 3, Label = "GPU Core Load", Unit = "%", Value = 63.0 },
+            new HwReadingSpec { Type = 1, SensorIdx = 3, Label = "GPU Temperature", Unit = "\u00b0C", Value = 64.0 },
+            new HwReadingSpec { Type = 7, SensorIdx = 3, Label = "GPU Memory Usage", Unit = "%", Value = 50.0 },
+            new HwReadingSpec { Type = 8, SensorIdx = 3, Label = "GPU D3D Memory Dedicated", Unit = "MB", Value = 4096.0 },
+            new HwReadingSpec { Type = 8, SensorIdx = 3, Label = "GPU Memory Free", Unit = "GB", Value = 12.0 },
+            new HwReadingSpec { Type = 5, SensorIdx = 3, Label = "GPU Power", Unit = "W", Value = 210.0 },
+            new HwReadingSpec { Type = 3, SensorIdx = 3, Label = "GPU Fan", Unit = "%", Value = 48.0 }
+        };
+
+        // Test extended struct strides (>264 / >316) as in HWiNFO v7.6+/v8.x
+        byte[] hwBuf = BuildHWiNFOBuffer(0x53695748u, now - 1, sensors, readings, 272, 336);
+        var res = SlateHUDHelper.ParseHWiNFOBuffer(hwBuf, now);
+        Check(res.Reachable && res.HasCpuTemp && Math.Abs(res.CpuTempC - 67.5) < 0.01 &&
+            res.CpuTempName == "CPU Package" && res.CpuSource == "HWiNFO",
+            "HWiNFO CPU Package parsing failed");
+        Check(res.HasGpu && res.GpuSource == "HWiNFO" && res.GpuUsage == 63 && res.GpuTempC == 64 &&
+            res.GpuVramUsedMiB == 4096 && res.GpuVramTotalMiB == 16384 && res.GpuPowerW == 210 &&
+            res.GpuFan == 48 && res.GpuFanUnit == "%",
+            "HWiNFO discrete GPU + computed VRAM total failed");
+
+        // Fahrenheit AMD Tctl/Tdie + RPM fan
+        var amdSensors = new[]
+        {
+            new HwSensorSpec { OrigName = "AMD Ryzen 7 7800X3D", UserName = "" },
+            new HwSensorSpec { OrigName = "Intel Arc A770", UserName = "" }
+        };
+        var amdReadings = new[]
+        {
+            new HwReadingSpec { Type = 1, SensorIdx = 0, Label = "CPU (Tctl/Tdie)", Unit = "\u00b0F", Value = 149.0 },
+            new HwReadingSpec { Type = 7, SensorIdx = 1, Label = "GPU Utilization", Unit = "%", Value = 33.0 },
+            new HwReadingSpec { Type = 1, SensorIdx = 1, Label = "GPU Core", Unit = "\u00b0C", Value = 55.0 },
+            new HwReadingSpec { Type = 3, SensorIdx = 1, Label = "GPU Fan", Unit = "RPM", Value = 1350.0 }
+        };
+        var amdRes = SlateHUDHelper.ParseHWiNFOBuffer(BuildHWiNFOBuffer(0x53695748u, now, amdSensors, amdReadings, 264, 316), now);
+        Check(amdRes.HasCpuTemp && Math.Abs(amdRes.CpuTempC - 65.0) < 0.01 && amdRes.CpuTempName == "CPU (Tctl/Tdie)",
+            "HWiNFO Fahrenheit Tctl/Tdie conversion failed");
+        Check(amdRes.HasGpu && amdRes.GpuFan == 1350 && amdRes.GpuFanUnit == "RPM",
+            "HWiNFO RPM fan parsing failed");
+
+        // Stale (>15s), bad signature, and truncated buffers must be rejected safely
+        Check(!SlateHUDHelper.ParseHWiNFOBuffer(BuildHWiNFOBuffer(0x53695748u, now - 30, sensors, readings, 264, 316), now).Reachable,
+            "Stale HWiNFO buffer was accepted");
+        Check(!SlateHUDHelper.ParseHWiNFOBuffer(BuildHWiNFOBuffer(0x12345678u, now, sensors, readings, 264, 316), now).Reachable,
+            "Invalid HWiNFO signature was accepted");
+        Check(!SlateHUDHelper.ParseHWiNFOBuffer(new byte[12], now).Reachable,
+            "Truncated HWiNFO buffer was accepted");
+    }
+
+    static void TestAfterburnerTelemetry()
+    {
+        uint now = 1700000000u;
+        var gpus = new[]
+        {
+            new AbGpuSpec { GpuId = "PCI\\VEN_8086&DEV_A780", Family = "Intel", Device = "Intel UHD Graphics 770", MemKb = 0u },
+            new AbGpuSpec { GpuId = "PCI\\VEN_10DE&DEV_2704", Family = "NVIDIA", Device = "GeForce RTX 4080", MemKb = 16777216u }
+        };
+        var entries = new[]
+        {
+            new AbEntrySpec { Name = "CPU1 temperature", Units = "\u00b0C", Value = 54.0f, GpuIdx = 0xFFFFFFFFu },
+            new AbEntrySpec { Name = "CPU temperature", Units = "\u00b0C", Value = 62.0f, GpuIdx = 0xFFFFFFFFu },
+            new AbEntrySpec { Name = "GPU usage", Units = "%", Value = 10.0f, GpuIdx = 0u },
+            new AbEntrySpec { Name = "GPU usage", Units = "%", Value = 74.0f, GpuIdx = 1u },
+            new AbEntrySpec { Name = "GPU temperature", Units = "\u00b0C", Value = 66.0f, GpuIdx = 1u },
+            new AbEntrySpec { Name = "Memory usage", Units = "MB", Value = 6144.0f, GpuIdx = 1u },
+            new AbEntrySpec { Name = "Power", Units = "%", Value = 88.0f, GpuIdx = 1u },
+            new AbEntrySpec { Name = "Power", Units = "W", Value = 245.0f, GpuIdx = 1u },
+            new AbEntrySpec { Name = "Fan speed", Units = "%", Value = 52.0f, GpuIdx = 1u },
+            new AbEntrySpec { Name = "Fan tachometer", Units = "RPM", Value = 1600.0f, GpuIdx = 1u },
+            new AbEntrySpec { Name = "GPU2 temperature", Units = "\u00b0C", Value = float.MaxValue, GpuIdx = 1u }
+        };
+
+        byte[] abBuf = BuildAfterburnerBuffer(0x4D41484Du, 0x00020000u, now - 1u, entries, gpus);
+        var res = SlateHUDHelper.ParseAfterburnerBuffer(abBuf, (long)now);
+        Check(res.Reachable && res.HasCpuTemp && Math.Abs(res.CpuTempC - 62.0) < 0.01 &&
+            res.CpuTempName == "CPU temperature" && res.CpuSource == "Afterburner",
+            "Afterburner CPU temperature parsing failed");
+        Check(res.HasGpu && res.GpuSource == "Afterburner" && res.GpuUsage == 74 && res.GpuTempC == 66 &&
+            res.GpuVramUsedMiB == 6144 && res.GpuVramTotalMiB == 16384 &&
+            res.GpuPowerW == 245 && res.GpuFan == 52 && res.GpuFanUnit == "%",
+            "Afterburner GPU parsing (or % TDP rejection / dwMemAmount KiB->MiB) failed");
+
+        // 0xDEAD signature on exit, stale time (>15s), and truncated buffer rejected
+        Check(!SlateHUDHelper.ParseAfterburnerBuffer(BuildAfterburnerBuffer(0xDEADu, 0x00020000u, now, entries, gpus), (long)now).Reachable,
+            "Afterburner 0xDEAD buffer was accepted");
+        Check(!SlateHUDHelper.ParseAfterburnerBuffer(BuildAfterburnerBuffer(0x4D41484Du, 0x00020000u, now - 30u, entries, gpus), (long)now).Reachable,
+            "Stale Afterburner buffer was accepted");
+        Check(!SlateHUDHelper.ParseAfterburnerBuffer(new byte[10], (long)now).Reachable,
+            "Truncated Afterburner buffer was accepted");
+    }
+
+    static void TestAutoExternalPriority()
+    {
+        var hw = new SlateHUDHelper.LhmTelemetryResult
+        {
+            Reachable = true, HasCpuTemp = true, CpuTempC = 60.0, CpuTempName = "CPU Package", CpuSource = "HWiNFO",
+            HasGpu = true, GpuUsage = 50, GpuVramUsedMiB = 2000, GpuVramTotalMiB = 8000, GpuTempC = 55, GpuPowerW = 120, GpuFan = 40, GpuFanUnit = "%", GpuSource = "HWiNFO"
+        };
+        var ab = new SlateHUDHelper.LhmTelemetryResult
+        {
+            Reachable = true, HasCpuTemp = true, CpuTempC = 65.0, CpuTempName = "CPU temperature", CpuSource = "Afterburner",
+            HasGpu = true, GpuUsage = 70, GpuVramUsedMiB = 3000, GpuVramTotalMiB = 8000, GpuTempC = 62, GpuPowerW = 150, GpuFan = 50, GpuFanUnit = "%", GpuSource = "Afterburner"
+        };
+        var lhm = new SlateHUDHelper.LhmTelemetryResult
+        {
+            Reachable = true, HasCpuTemp = true, CpuTempC = 70.0, CpuTempName = "Core (Tctl/Tdie)", CpuSource = "LHM",
+            HasGpu = true, GpuUsage = 80, GpuVramUsedMiB = 4000, GpuVramTotalMiB = 8000, GpuTempC = 68, GpuPowerW = 180, GpuFan = 60, GpuFanUnit = "%", GpuSource = "LHM"
+        };
+
+        var allThree = SlateHUDHelper.SelectAutoExternalTelemetry(hw, ab, lhm, true);
+        Check(allThree.CpuSource == "HWiNFO" && allThree.GpuSource == "HWiNFO",
+            "Auto priority did not prefer HWiNFO over Afterburner and LHM");
+
+        var noHw = SlateHUDHelper.SelectAutoExternalTelemetry(new SlateHUDHelper.LhmTelemetryResult(), ab, lhm, true);
+        Check(noHw.CpuSource == "Afterburner" && noHw.GpuSource == "Afterburner",
+            "Auto priority did not fall back from HWiNFO to Afterburner");
+
+        var abGpuOnly = new SlateHUDHelper.LhmTelemetryResult
+        {
+            Reachable = true, HasCpuTemp = false,
+            HasGpu = true, GpuUsage = 70, GpuVramUsedMiB = 3000, GpuVramTotalMiB = 8000, GpuTempC = 62, GpuPowerW = 150, GpuFan = 50, GpuFanUnit = "%", GpuSource = "Afterburner"
+        };
+        var split = SlateHUDHelper.SelectAutoExternalTelemetry(new SlateHUDHelper.LhmTelemetryResult(), abGpuOnly, lhm, true);
+        Check(split.CpuSource == "LHM" && split.GpuSource == "Afterburner",
+            "Auto priority per-metric fallback (LHM CPU + Afterburner GPU) failed");
     }
 }

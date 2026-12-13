@@ -43,11 +43,11 @@ Every card's right-click context menu provides quick presets for:
 | `maxDownload` / `maxUpload` | `125000000` | Fixed-mode bar ceilings in bytes/sec (`125000000` = 1 Gbps); `0` keeps that direction auto-scaled even in Fixed mode |
 | `NetPingEnabled` | `0` | Toggles periodic ping monitoring on the Network card (`0` or `1`; saved in `UserSettings.inc`) |
 | `NetHistory` / `SysHistory` | `0` / `0` | Compact 2-series history strips for Network traffic and System CPU/GPU load (`1` shows, `0` hides) |
-| `SysSensorProvider` / `SysLhmEnabled` | `auto` / `0` | System GPU/CPU telemetry source (`auto` = NVML GPU + optional LHM CPU temp/GPU fallback, `nvml`, or `lhm`). Enabling `SysLhmEnabled=1` or `lhm` polls running LibreHardwareMonitor for CPU temp and AMD/Intel/fallback GPU telemetry |
+| `SysSensorProvider` / `SysLhmEnabled` | `auto` / `0` | System GPU/CPU telemetry source (`auto` = NVML GPU + external chain `HWiNFO -> MSI Afterburner -> LibreHardwareMonitor` when `SysLhmEnabled=1`, or explicit `hwinfo`, `afterburner`, `lhm`, `nvml`). Explicit external providers enable reading without `SysLhmEnabled=1` |
 | `LhmSource` / `LhmEndpoint` | `auto` / `http://127.0.0.1:8085/data.json` | LHM transport (`auto`, `wmi` via `root\LibreHardwareMonitor`, or `http`) and validated loopback endpoint (`127.0.0.1` / `localhost` only) |
 | `ColorWarn` / `ColorCrit` | Amber / Red | Colors applied automatically when metrics cross warning/critical thresholds |
 | `WarnUsage` / `CritUsage` | `80` / `95` | CPU & GPU usage warning thresholds (%) |
-| `WarnTemp` / `CritTemp` | `75` / `85` | CPU (when LHM temp active) & GPU temperature warning thresholds (°C) |
+| `WarnTemp` / `CritTemp` | `75` / `85` | CPU (when external temp active) & GPU temperature warning thresholds (°C) |
 | `WarnMem` / `CritMem` | `80` / `92` | VRAM, RAM, and pagefile usage warning thresholds (%) |
 | `WarnDisk` / `CritDisk` | `85` / `95` | Disk space used warning thresholds (%) |
 | `WarnDiskFreeGB` / `CritDiskFreeGB` | `20` / `5` | Remaining GB thresholds on Disks (matches `DiskBinaryUnits` base; `0` disables). The stronger of percentage and free-space severity applies |
@@ -117,6 +117,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "@Resources\ScanApps.ps1"
 | IPv6 `No IPv6` | Windows reports no IPv6 internet route while IPv4 remains connected |
 | Ping `Timeout` | Probe failed to return a reply |
 | Ping `Unavailable` | No completion result arrived for 10 seconds; later results restore latency |
+
+---
+
+## 🖥️ System External Sensors (HWiNFO / MSI Afterburner / LHM)
+
+[`System/System.ini`](../System/System.ini) reads NVIDIA GPUs natively via `nvml.dll` with zero external software. When **Toggle external sensors** (`SysLhmEnabled=1`) or a specific **Sensor priority** (`SysSensorProvider`) is active, [`SlateHUDHelper.exe`](../@Resources/SlateHUDHelper.exe) supplements CPU temperature and AMD/Intel/fallback GPU telemetry from running hardware monitors:
+
+- **Auto priority (`SysSensorProvider=auto`):**
+  - **GPU:** `NVML` → `HWiNFO` → `MSI Afterburner` → `LibreHardwareMonitor`
+  - **CPU temperature** (when `SysLhmEnabled=1`): `HWiNFO` → `MSI Afterburner` → `LibreHardwareMonitor`
+  - **Short-circuiting & per-metric fallback:** Shared-memory providers (`HWiNFO`, `MSI Afterburner`) are checked first; once CPU temperature and any needed GPU metrics are satisfied, LibreHardwareMonitor WMI/HTTP polling is skipped completely. If a higher-priority tool lacks a metric (for example, Afterburner has GPU sensors enabled but no CPU temperature), that metric falls back to the next running provider without mixing GPU fields across sources.
+- **Per-tool setup:**
+  - **HWiNFO:** Enable **Shared Memory Support** in HWiNFO settings (`Global\HWiNFO_SENS_SM2`). If HWiNFO Free stops updating shared memory after 12 hours, stale `poll_time` triggers automatic fallback to the next running monitor.
+  - **MSI Afterburner:** Keep Afterburner running with desired graphs checked under **Settings → Monitoring → Active hardware monitoring graphs** (`Show in On-Screen Display` is optional; GPU fallback requires GPU usage, temperature, memory usage, power in `W`, and fan graphs checked).
+  - **LibreHardwareMonitor:** Run LHM with WMI (`root\LibreHardwareMonitor`) or its loopback HTTP server (`127.0.0.1` / `localhost`).
+- **Checking the active source:** Hover over the **CPU** or **GPU** value on the System card to see the active source (`HWiNFO`, `MSI Afterburner`, `LibreHardwareMonitor`, or built-in NVML), or right-click **System** for **Toggle external sensors** and **Sensor priority** (`Auto` / `HWiNFO` / `Afterburner` / `LHM` / `NVML`).
 
 ---
 
@@ -203,7 +219,7 @@ My Game | My Game | ACTION | launcher.exe | --profile "Player One" | .
   - **Context Menu (`Right-click`):** Includes **Open music app / Focus player**, **Refresh album art**, **Lock player**, **Switch player...** (live SMTC session picker & reset), **Album art accent** (`MediaCoverAccent`), and **Compact idle mode** (`MediaCompactIdle`).
 - **Disks:** Click **`DISKS`** to open `This PC`; click anywhere on a drive row (label, value, or bar) to open that drive in Explorer (missing drives show `Not present` and disable click actions; default `"Local Disk"` labels are omitted and values ≥ 1000 GB auto-format as TB). Click **Read (all)** / **Write (all)** labels or bars to toggle logarithmic/linear I/O scaling, or right-click Disks for **Disk display (`% + free` / `Free only`)**, **Disk units (`Binary (GiB)` / `Decimal (GB)`)**, and **Disk I/O scale (`Log` / `Linear`)**.
 - **Network:** Click **`NETWORK`**, public-address values, or ping value to refresh; hover WAN IPv4 to reveal full address; hover IPv6 or LAN label/value for full details; middle-click WAN IPv4, LAN IP, or IPv6 value to copy the address to the clipboard; click **`Auto` / `Fixed`**, Upload/Download labels, or traffic bars to toggle scaling (Auto mode uses a decaying rolling peak). Right-click card actions display live states for **Toggle traffic history (`On`/`Off`)**, **Toggle ping monitoring (`On`/`Off`)**, and **Switch traffic scale (`Auto`/`Fixed`)**.
-- **System:** Left-click **`SYSTEM`** for Task Manager; middle-click to toggle fitted-row / shelf layout; right-click to realign; VRAM and Pagefile display `% (used / total GB)` with unified helper-backed Pagefile bar fallback; right-click card actions display live states for **Toggle CPU / GPU history (`On`/`Off`)**, **Toggle UI animations (`On`/`Off`)**, **Toggle LHM sensors (`On`/`Off`)**, and **Cycle GPU sensor priority (`Auto` / `LHM` / `NVML`)**.
+- **System:** Left-click **`SYSTEM`** for Task Manager; middle-click to toggle fitted-row / shelf layout; right-click to realign; VRAM and Pagefile display `% (used / total GB)` with unified helper-backed Pagefile bar fallback; right-click card actions display live states for **Toggle CPU / GPU history (`On`/`Off`)**, **Toggle UI animations (`On`/`Off`)**, **Toggle external sensors (`On`/`Off`)**, and **Sensor priority (`Auto` / `HWiNFO` / `Afterburner` / `LHM` / `NVML`)**.
 - **Notes:**
   - **Initialization & Resilience:** On load, the helper seeds missing personal page files and tab settings (`Notes\Data\PageN.inc` and `Notes\Settings.inc`) before enabling editing, keeping right-click `SuiteMenu()` usable while loading. If initialization fails, `FailReady()` keeps retry/suite actions responsive and turns the footer hint into a click-to-retry prompt.
   - **Click Note Text / Checkbox:** Click text or `+` rows to edit inline (Enter saves; empty clears and unchecks; `"` converts to `'`; `#`, `[`, `]` display safely as fullwidth characters). Click a task checkbox to toggle completion (empty rows open the editor).

@@ -314,18 +314,26 @@ function TestGpu(root,scratch)
     check(animWrite and animWrite[1]=='!WriteKeyValue' and animWrite[3]=='UiAnimations' and
         animWrite[5]==scratch..'/UserSettings.inc','System animations toggle did not write to UserSettings.inc')
     do
-        local tempVal, tempName = ParseCpuTemp(('0, 0, 8192, 40, 10, 0\nUPDATED=%d\nCPUTEMP=64.5|CPU Package'):format(now), now)
-        check(tempVal and math.abs(tempVal - 64.5) < 0.01 and tempName == 'CPU Package', 'Valid CPUTEMP line rejected')
+        local tempVal, tempName, tempSrc = ParseCpuTemp(('0, 0, 8192, 40, 10, 0\nUPDATED=%d\nCPUTEMP=64.5|CPU Package'):format(now), now)
+        check(tempVal and math.abs(tempVal - 64.5) < 0.01 and tempName == 'CPU Package' and tempSrc == 'LHM', 'Valid legacy CPUTEMP line rejected')
+        local hwVal, hwName, hwSrc = ParseCpuTemp(('UPDATED=%d\nCPUTEMP=67.5|CPU (Tctl/Tdie)|HWiNFO'):format(now), now)
+        check(hwVal and math.abs(hwVal - 67.5) < 0.01 and hwName == 'CPU (Tctl/Tdie)' and hwSrc == 'HWiNFO', 'HWiNFO CPUTEMP line rejected')
+        local abVal, abName, abSrc = ParseCpuTemp(('UPDATED=%d\nCPUTEMP=62|CPU temperature|Afterburner'):format(now), now)
+        check(abVal and math.abs(abVal - 62) < 0.01 and abName == 'CPU temperature' and abSrc == 'Afterburner', 'Afterburner CPUTEMP line rejected')
         check(ParseCpuTemp(('UPDATED=%d\nCPUTEMP=64.5|CPU Package'):format(now - 20), now) == nil, 'Stale CPUTEMP sample accepted')
         check(ParseCpuTemp(('UPDATED=%d\nCPUTEMP=20|Distance to TjMax'):format(now), now) == nil, 'Distance to TjMax was treated as CPU temp')
         check(ParseCpuTemp(('UPDATED=%d\nCPUTEMP=999|CPU Package'):format(now), now) == nil, 'Out-of-range CPUTEMP accepted')
 
         local lhmParsed = ParseLhmGpu(('UPDATED=%d\nLHMGPU=42, 2048, 8192, 61, 145, 1450, RPM'):format(now), now)
         check(lhmParsed and lhmParsed.usage == 42 and lhmParsed.usedMiB == 2048 and lhmParsed.totalMiB == 8192 and
-            lhmParsed.tempC == 61 and lhmParsed.powerW == 145 and lhmParsed.fan == 1450 and lhmParsed.fanUnit == 'RPM',
-            'Valid LHMGPU snapshot parsing failed')
-        check(ParseLhmGpu(('UPDATED=%d\nLHMGPU=42, 2048, 8192, 61, 145, 1450, RPM'):format(now - 20), now) == nil,
-            'Stale LHMGPU snapshot accepted')
+            lhmParsed.tempC == 61 and lhmParsed.powerW == 145 and lhmParsed.fan == 1450 and lhmParsed.fanUnit == 'RPM' and lhmParsed.provider == 'LHM',
+            'Valid legacy LHMGPU snapshot parsing failed')
+        local extParsed = ParseExternalGpu(('UPDATED=%d\nEXTGPU=74, 6144, 16384, 66, 245, 52, %%, Afterburner'):format(now), now)
+        check(extParsed and extParsed.usage == 74 and extParsed.usedMiB == 6144 and extParsed.totalMiB == 16384 and
+            extParsed.tempC == 66 and extParsed.powerW == 245 and extParsed.fan == 52 and extParsed.fanUnit == '%' and extParsed.provider == 'Afterburner',
+            'Valid EXTGPU Afterburner snapshot parsing failed')
+        check(ParseExternalGpu(('UPDATED=%d\nEXTGPU=42, 2048, 8192, 61, 145, 1450, RPM, HWiNFO'):format(now - 20), now) == nil,
+            'Stale EXTGPU snapshot accepted')
 
         local origOpen = io.open
         io.open = function(p, m) if p == scratch .. '/Cache/gpu.txt' then return origOpen(gpuPath, m) end return origOpen(p, m) end
@@ -383,11 +391,31 @@ function TestGpu(root,scratch)
         check(options.meterValueCPU.Text == '%1%' and options.meterValueGPU.Text == 'Unavailable',
             'Explicit nvml mode still used LHM readings')
 
-        -- Menu actions persist to UserSettings.inc and cycle auto -> lhm -> nvml -> auto.
+        -- Explicit hwinfo / afterburner tooltips and isolation
+        vars.SysSensorProvider = 'hwinfo'
+        check(store.write(gpuPath, ('-1, -1, -1, -1, -1, -1\nUPDATED=%d\nCPUTEMP=68|CPU (Tctl/Tdie)|HWiNFO\nEXTGPU=63, 4096, 16384, 64, 210, 48, %%, HWiNFO'):format(now)),
+            'HWiNFO fixture failed')
+        Update()
+        check(options.meterValueCPU.ToolTipText == 'HWiNFO: CPU (Tctl/Tdie) (68[\\x00B0]C)', 'HWiNFO CPU tooltip incorrect')
+        check(options.meterValueGPU.ToolTipText:find('Source: HWiNFO', 1, true), 'HWiNFO GPU tooltip incorrect')
+
+        -- Explicit afterburner provider ignores HWiNFO snapshot data
+        vars.SysSensorProvider = 'afterburner'
+        Update()
+        check(options.meterValueCPU.Text == '%1%' and options.meterValueGPU.Text == 'Unavailable',
+            'Explicit afterburner mode still used HWiNFO readings')
+
+        check(store.write(gpuPath, ('-1, -1, -1, -1, -1, -1\nUPDATED=%d\nCPUTEMP=62|CPU temperature|Afterburner\nEXTGPU=74, 6144, 16384, 66, 245, 52, %%, Afterburner'):format(now)),
+            'Afterburner fixture failed')
+        Update()
+        check(options.meterValueCPU.ToolTipText == 'MSI Afterburner: CPU temperature (62[\\x00B0]C)', 'Afterburner CPU tooltip incorrect')
+        check(options.meterValueGPU.ToolTipText:find('Source: MSI Afterburner', 1, true), 'Afterburner GPU tooltip incorrect')
+
+        -- Menu actions persist to UserSettings.inc and cycle auto -> hwinfo -> afterburner -> lhm -> nvml -> auto.
         local beforeLhm = #calls
         vars.SysLhmEnabled = '0'; ToggleLhm()
         check(vars.SysLhmEnabled == '1', 'ToggleLhm did not enable SysLhmEnabled')
-        check(options.Rainmeter and options.Rainmeter.ContextTitle22 == 'Toggle LHM sensors (On)',
+        check(options.Rainmeter and options.Rainmeter.ContextTitle22 == 'Toggle external sensors (On)',
             'ToggleLhm did not update ContextTitle22 state')
         local wroteLhm = false
         for i = beforeLhm + 1, #calls do
@@ -403,23 +431,33 @@ function TestGpu(root,scratch)
         vars.SysSensorProvider = 'auto'; vars.SysLhmEnabled = '0'; Update()
         check(options.Rainmeter.ContextTitle20 == 'Toggle CPU/GPU history (On)' and
             options.Rainmeter.ContextTitle21 == 'Toggle UI animations (On)' and
-            options.Rainmeter.ContextTitle22 == 'Toggle LHM sensors (Off)' and
-            options.Rainmeter.ContextTitle23 == 'GPU sensor priority: Auto',
+            options.Rainmeter.ContextTitle22 == 'Toggle external sensors (Off)' and
+            options.Rainmeter.ContextTitle23 == 'Sensor priority: Auto',
             'System context menu titles did not reflect live state')
         CycleSensorProvider()
-        check(vars.SysSensorProvider == 'lhm' and vars.SysLhmEnabled == '0',
-            'CycleSensorProvider did not advance auto -> lhm without mutating SysLhmEnabled')
-        check(options.Rainmeter.ContextTitle23 == 'GPU sensor priority: LHM' and
+        check(vars.SysSensorProvider == 'hwinfo' and vars.SysLhmEnabled == '0',
+            'CycleSensorProvider did not advance auto -> hwinfo without mutating SysLhmEnabled')
+        check(options.Rainmeter.ContextTitle23 == 'Sensor priority: HWiNFO' and
             options.meterValueGPU.Text == 'Checking...',
-            'CycleSensorProvider auto -> lhm missed live label or Checking transition grace')
+            'CycleSensorProvider auto -> hwinfo missed live label or Checking transition grace')
+        CycleSensorProvider()
+        check(vars.SysSensorProvider == 'afterburner' and
+            options.Rainmeter.ContextTitle23 == 'Sensor priority: Afterburner' and
+            options.meterValueGPU.Text == 'Checking...',
+            'CycleSensorProvider hwinfo -> afterburner missed live label or Checking transition grace')
+        CycleSensorProvider()
+        check(vars.SysSensorProvider == 'lhm' and
+            options.Rainmeter.ContextTitle23 == 'Sensor priority: LHM' and
+            options.meterValueGPU.Text == 'Checking...',
+            'CycleSensorProvider afterburner -> lhm missed live label or Checking transition grace')
         CycleSensorProvider()
         check(vars.SysSensorProvider == 'nvml' and
-            options.Rainmeter.ContextTitle23 == 'GPU sensor priority: NVML' and
+            options.Rainmeter.ContextTitle23 == 'Sensor priority: NVML' and
             options.meterValueGPU.Text == '10% (45[\\x00B0]C)',
             'CycleSensorProvider did not advance lhm -> nvml')
         CycleSensorProvider()
         check(vars.SysSensorProvider == 'auto' and
-            options.Rainmeter.ContextTitle23 == 'GPU sensor priority: Auto',
+            options.Rainmeter.ContextTitle23 == 'Sensor priority: Auto',
             'CycleSensorProvider did not wrap nvml -> auto')
         vars.PreferredUiScale = '1.125'; vars.CardOpacity = '85'; vars.LayoutPlacement = 'auto'
         vars.CurrentTheme = 'Cyberpunk'; vars.AcrylicBlur = 'None'

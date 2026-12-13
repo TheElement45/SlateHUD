@@ -127,8 +127,8 @@ $hwinfoFile = Join-Path $root "@Resources\HWiNFO.inc"
 Assert-True (-not (Test-Path $hwinfoFile)) "Retired HWiNFO.inc must be removed"
 $sysIniText = [IO.File]::ReadAllText((Join-Path $root "System\System.ini"))
 Assert-True ($sysIniText -notmatch '@IncludeHWiNFO') "System.ini must not reference @IncludeHWiNFO"
-Assert-True ($sysIniText -match 'Toggle LHM sensors' -and $sysIniText -match 'GPU sensor priority:') "System.ini missing LHM context menu actions"
-Assert-True ($varText -notmatch '@IncludeHWiNFO|HWiNFOFile|HWiNFO') "Variables.inc must not retain retired HWiNFO keys"
+Assert-True ($sysIniText -match 'Toggle external sensors' -and $sysIniText -match 'Sensor priority:') "System.ini missing external sensor context menu actions"
+Assert-True ($varText -notmatch '@IncludeHWiNFO|HWiNFOFile') "Variables.inc must not retain retired HWiNFO include keys"
 
 Assert-True ($ctxText -match 'Blur: DWM Acrylic' -and $ctxText -match 'BlurTightFrame 1') "Context.inc missing explicit Acrylic + tight-frame preset"
 Assert-True ($ctxText -match 'Blur: Off' -and $ctxText -match 'BlurTightFrame 0') "Context.inc missing explicit Blur Off preset"

@@ -62,7 +62,7 @@ SlateHUD/
 │   ├── Idle.ini                  # VisualMode=1: peak-only wake probe (250ms, no FFT bands)
 │   ├── Suspended.ini             # VisualMode=3: fullscreen static card (zero AudioLevel measures)
 │   └── Appearance.inc            # Shared static background, baseline gradient, and MeterPad
-├── System/System.ini             # CPU (+ optional LHM temp), RAM, Pagefile, and NVML/LHM GPU telemetry + Layout host
+├── System/System.ini             # CPU (+ optional HWiNFO/Afterburner/LHM temp), RAM, Pagefile, and NVML/external GPU telemetry + Layout host
 ├── Network/Network.ini           # Public IPv4/IPv6, LAN IP, optional ping, Auto/Fixed traffic bars
 ├── Disks/Disks.ini               # Drive usage (C:, D:, E:), volume labels & disk R/W throughput
 ├── Battery/Battery.ini           # Battery %, AC/charging state & time left (auto-hides on desktop)
@@ -77,7 +77,7 @@ SlateHUD/
 │   ├── SlateHUDHelper.cs         # Daemon entry, lifecycle, SnapshotPublisher, WriteFast, EnsureUserSettings
 │   ├── MediaHelper.cs            # Bounded WinRT SMTC polling, session selection & control commands
 │   ├── ArtworkHelper.cs          # Thread-safe cover cache, SHA-256 dedup & bounded TLS 1.2+ fallback
-│   ├── TelemetryHelper.cs        # NVML GPU, Windows pagefile & optional LibreHardwareMonitor WMI/HTTP telemetry polling
+│   ├── TelemetryHelper.cs        # NVML GPU, Windows pagefile & optional HWiNFO/Afterburner/LHM telemetry polling
 │   ├── DisplayProbe.cs           # Physical monitor topology, roles, Rainmeter skins & fullscreen probe
 │   ├── Plugin/SlateHUD.cpp       # Thin native x64 Rainmeter plugin (shared memory + pipe IPC)
 │   ├── Plugins/SlateHUD.dll      # Compiled x64 bridge plugin (git-ignored; synced to Rainmeter Plugins)
