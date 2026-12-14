@@ -161,7 +161,7 @@ partial class SlateHUDHelper
         GlobalSystemMediaTransportControlsSessionManager mgr = null;
         string lastMedia = null;
         var healthPublisher = new SnapshotPublisher();
-        string mediaPath = Path.Combine(CacheDir, "media.txt");
+        string mediaPath = Path.Combine(SnapshotCacheDir, "media.txt");
         int tick = 0;
         bool followUp = false;
         using (var refresh = new EventWaitHandle(false, EventResetMode.AutoReset, CoverRefreshName))
@@ -196,7 +196,7 @@ partial class SlateHUDHelper
                 if (lastMedia != NoTrack && WriteFast(mediaPath, NoTrack)) lastMedia = NoTrack;
             }
 
-            healthPublisher.Publish(Path.Combine(CacheDir, "media-health.txt"),
+            healthPublisher.Publish(Path.Combine(SnapshotCacheDir, "media-health.txt"),
                 "CONNECTED=" + (connected ? "1" : "0"), UnixSeconds(DateTimeOffset.UtcNow), 2);
             if (tick++ % 60 == 0)
             {
@@ -787,8 +787,8 @@ partial class SlateHUDHelper
             return new ControlResult { Ok = true, Message = "OK" };
 
         string cmd = args[0].ToLowerInvariant();
-        string mediaPath = Path.Combine(CacheDir, "media.txt");
-        string healthPath = Path.Combine(CacheDir, "media-health.txt");
+        string mediaPath = Path.Combine(SnapshotCacheDir, "media.txt");
+        string healthPath = Path.Combine(SnapshotCacheDir, "media-health.txt");
         string baseline = ShouldSkipDiskForStream(mediaPath)
             ? (ReadSharedStream(SharedMemoryTarget, "media.txt") ?? ReadTextSafe(mediaPath))
             : ReadTextSafe(mediaPath);
@@ -805,7 +805,7 @@ partial class SlateHUDHelper
                 bool battPresent;
                 string battBody = ReadBatterySnapshotBody(out battPresent);
                 if (!string.IsNullOrEmpty(battBody))
-                    WriteFast(Path.Combine(CacheDir, "battery.txt"),
+                    WriteFast(Path.Combine(SnapshotCacheDir, "battery.txt"),
                         "UPDATED=" + UnixSeconds(DateTimeOffset.UtcNow).ToString(CultureInfo.InvariantCulture) + "\n" + battBody);
             }
             catch { }

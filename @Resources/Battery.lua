@@ -69,13 +69,34 @@ function Update()
     end
 
     local bridge = SKIN.GetMeasure and SKIN:GetMeasure('MeasureBatteryBridge')
-    local snap = ParseBatterySnapshot(bridge and bridge:GetStringValue() or '')
+    local raw = bridge and bridge:GetStringValue() or ''
+    if raw == '' then
+        local customPath = SKIN.GetVariable and SKIN:GetVariable('BatterySnapshotFile', '') or ''
+        local base = SKIN.GetVariable and SKIN:GetVariable('@', '') or ''
+        local file
+        if customPath ~= '' then
+            file = io.open(customPath, 'r')
+        elseif not base:find('.scratch-', 1, true) then
+            local localApp = os.getenv('LOCALAPPDATA')
+            if localApp and localApp ~= '' then
+                file = io.open(localApp .. '\\SlateHUD\\Cache\\battery.txt', 'r')
+            end
+        end
+        if not file and customPath == '' then
+            file = io.open(base .. 'Cache/battery.txt', 'r')
+        end
+        if file then
+            raw = file:read('*a') or ''
+            file:close()
+        end
+    end
+    local snap = ParseBatterySnapshot(raw)
 
     local mode = snap and snap.POWERMODE or ''
     local powerText = power
     if mode ~= '' then
         local short = power == 'Plugged in' and shortPowerMode(mode) or mode
-        powerText = power .. ' \194\183 ' .. short
+        powerText = power .. ' [\\x00B7] ' .. short
         local modeTip = 'Power mode: ' .. mode .. '#CRLF#Click to cycle Efficiency / Balanced / Performance'
         option('meterLabelBattAC', 'ToolTipText', modeTip)
         option('meterValueBattAC', 'ToolTipText', modeTip)

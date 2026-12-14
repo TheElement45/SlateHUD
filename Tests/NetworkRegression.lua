@@ -3,6 +3,7 @@ function RunNetworkTests(root, scratch)
     local function check(value, message) if not value then error(message, 2) end end
     local vars = {NetAutoScale = '1', ['@']=root..'/@Resources/', CURRENTPATH=root..'/Network/',
         NetUsageFile = scratch and (scratch .. '/net-usage-test.txt') or nil,
+        NetworkSnapshotFile = scratch and (scratch .. '/network-test.txt') or nil,
         colorText = 'normal', ColorAccent = 'accent', ColorWarn = 'warn', ColorCrit = 'critical',
         WarnPing = '80', CritPing = '150',
         NetIPv4PrimaryURL = 'https://ipv4.icanhazip.com', NetIPv4FallbackURL = 'https://4.ident.me',
@@ -269,8 +270,8 @@ function RunNetworkTests(root, scratch)
     pingEnabled = true
     values.measurePing = 20; PingFinished(); Update()
     values.measurePing = 24; PingFinished(); Update()
-    check(vars.NetPingJitterSuffix == ' \194\183 \194\1774', 'Ping jitter suffix incorrect: ' .. tostring(vars.NetPingJitterSuffix))
-    check(vars.NetPingTooltip:find('Jitter: \194\1774 ms', 1, true) and vars.NetPingTooltip:find('Loss: 0%', 1, true),
+    check(vars.NetPingJitterSuffix == ' [\\x00B7] [\\x00B1]4', 'Ping jitter suffix incorrect: ' .. tostring(vars.NetPingJitterSuffix))
+    check(vars.NetPingTooltip:find('Jitter: +/-4 ms', 1, true) and vars.NetPingTooltip:find('Loss: 0%', 1, true),
         'Ping tooltip missing jitter or loss: ' .. tostring(vars.NetPingTooltip))
 
     CyclePingHost()
@@ -289,7 +290,7 @@ function RunNetworkTests(root, scratch)
 
     values.MeasureNetworkBridge = 'VPN=1\nVPNNAME=WireGuard\nDNS=Cloudflare\nDNSRAW=1.1.1.1'
     Update()
-    check(vars.NetVpnDnsLabel == 'VPN / DNS' and vars.NetVpnDnsText == 'WireGuard \194\183 Cloudflare',
+    check(vars.NetVpnDnsLabel == 'VPN / DNS' and vars.NetVpnDnsText == 'WireGuard [\\x00B7] Cloudflare',
         'VPN / DNS bridge parsing failed: ' .. tostring(vars.NetVpnDnsText))
     values.MeasureNetworkBridge = 'VPN=0\nVPNNAME=\nDNS=Google\nDNSRAW=8.8.8.8'
     Update()

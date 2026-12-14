@@ -1,15 +1,27 @@
 local Display = {}
 
+local function localSnapshotPath(source, fileName)
+    if type(source) == 'string' and source:find('.scratch-', 1, true) then return nil end
+    local localApp = os.getenv('LOCALAPPDATA')
+    if not localApp or localApp == '' then return nil end
+    return localApp .. '\\SlateHUD\\Cache\\' .. fileName
+end
+
 function Display.read(path, now)
     local text
-    if SKIN and SKIN.GetMeasure and SKIN.GetVariable and
-        SKIN:GetVariable('MonitorSnapshotFile', '') == '' then
+    local customPath = (SKIN and SKIN.GetVariable) and SKIN:GetVariable('MonitorSnapshotFile', '') or ''
+    if SKIN and SKIN.GetMeasure and customPath == '' then
         local bridge = SKIN:GetMeasure('MeasureMonitorsBridge')
         local bridged = bridge and bridge.GetStringValue and bridge:GetStringValue() or ''
         if bridged ~= '' then text = bridged end
     end
     if not text then
-        local file = io.open(path, 'r')
+        local file
+        if customPath == '' then
+            local localPath = localSnapshotPath(path, 'monitors.txt')
+            file = localPath and io.open(localPath, 'r') or nil
+        end
+        if not file then file = io.open(path, 'r') end
         if not file then return end
         text = file:read('*a')
         file:close()

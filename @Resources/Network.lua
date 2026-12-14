@@ -476,9 +476,32 @@ local function updateDataUsage(now)
     end
 end
 
+local function localSnapshotPath(source, fileName)
+    if type(source) == 'string' and source:find('.scratch-', 1, true) then return nil end
+    local localApp = os.getenv('LOCALAPPDATA')
+    if not localApp or localApp == '' then return nil end
+    return localApp .. '\\SlateHUD\\Cache\\' .. fileName
+end
+
 local function updateVpnDns()
     local bridge = SKIN.GetMeasure and SKIN:GetMeasure('MeasureNetworkBridge')
     local raw = bridge and bridge:GetStringValue() or ''
+    if raw == '' then
+        local customPath = SKIN.GetVariable and SKIN:GetVariable('NetworkSnapshotFile', '') or ''
+        local base = SKIN.GetVariable and SKIN:GetVariable('@', '') or scriptDir
+        local file
+        if customPath ~= '' then
+            file = io.open(customPath, 'r')
+        else
+            local localPath = localSnapshotPath(base, 'network.txt')
+            file = localPath and io.open(localPath, 'r') or nil
+            if not file then file = io.open(base .. 'Cache/network.txt', 'r') end
+        end
+        if file then
+            raw = file:read('*a') or ''
+            file:close()
+        end
+    end
     if raw == '' then
         if lastVpnDnsLabel ~= 'DNS' then
             lastVpnDnsLabel = 'DNS'
@@ -499,7 +522,7 @@ local function updateVpnDns()
     local text
     if vpn then
         local vLabel = vpnName ~= '' and vpnName or 'VPN'
-        text = dns ~= '' and (vLabel .. ' \194\183 ' .. dns) or vLabel
+        text = dns ~= '' and (vLabel .. ' [\\x00B7] ' .. dns) or vLabel
     else
         text = dns ~= '' and dns or 'System'
     end
@@ -548,14 +571,14 @@ local function recordPingSample(ok, rtt)
     end
     local jitter = deltaCount > 0 and math.floor((deltaSum / deltaCount) + 0.5) or nil
     local lossPct = total > 0 and math.floor((lost / total) * 100 + 0.5) or 0
-    local suffix = jitter and (' \194\183 \194\177' .. tostring(jitter)) or ''
+    local suffix = jitter and (' [\\x00B7] [\\x00B1]' .. tostring(jitter)) or ''
     if lastJitterSuffix ~= suffix then
         lastJitterSuffix = suffix
         set('NetPingJitterSuffix', suffix)
     end
     local host = SKIN:GetVariable('NetPingHost', SKIN:GetVariable('pingHost', '1.1.1.1'))
     local tip = 'Target: ' .. host ..
-        (jitter and (' | Jitter: \194\177' .. jitter .. ' ms') or '') ..
+        (jitter and (' | Jitter: +/-' .. jitter .. ' ms') or '') ..
         ' | Loss: ' .. lossPct .. '%#CRLF#Click to switch target'
     if lastPingTooltip ~= tip then
         lastPingTooltip = tip

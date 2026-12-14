@@ -904,9 +904,17 @@ function TestMedia(root,scratch,entrySource)
             if command == '!SetVariable' then bridgeVarsOut[a] = b end
         end
         local origOpen = io.open
+        local localApp = os.getenv('LOCALAPPDATA') or ''
+        local localPrefix = localApp ~= '' and (localApp:gsub('\\', '/'):lower() .. '/slatehud/cache/') or nil
+        local cachePrefix = (root .. '/@Resources/Cache/'):gsub('\\', '/'):lower()
         io.open = function(p, m)
-            if type(p) == 'string' and p:find(root .. '/@Resources/Cache/', 1, true) == 1 then
-                return origOpen(scratch .. '/bridge-' .. p:sub(#(root .. '/@Resources/Cache/') + 1), m)
+            if type(p) == 'string' then
+                local norm = p:gsub('\\', '/'):lower()
+                if norm:find(cachePrefix, 1, true) == 1 then
+                    return origOpen(scratch .. '/bridge-' .. p:sub(#(root .. '/@Resources/Cache/') + 1), m)
+                elseif localPrefix and norm:find(localPrefix, 1, true) == 1 then
+                    return origOpen(scratch .. '/bridge-' .. norm:sub(#localPrefix + 1), m)
+                end
             end
             return origOpen(p, m)
         end

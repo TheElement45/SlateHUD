@@ -92,6 +92,15 @@ function Setup()
     if SKIN and SKIN.GetVariable and SKIN:GetVariable('MediaCoverAccent', '0') == '1' and not coverAccentRgb and SKIN.GetMeasure then
         local bridge = SKIN:GetMeasure('MeasureMediaBridge')
         local media = bridge and bridge.GetStringValue and bridge:GetStringValue() or ''
+        if media == '' then
+            local localApp = (not source:find('.scratch-', 1, true)) and os.getenv('LOCALAPPDATA') or nil
+            local file = (localApp and localApp ~= '') and io.open(localApp .. '\\SlateHUD\\Cache\\media.txt', 'rb') or nil
+            if not file then file = io.open(source .. 'Cache/media.txt', 'rb') end
+            if file then
+                media = file:read('*a') or ''
+                file:close()
+            end
+        end
         if media ~= '' then
             local state = tonumber(media:match('STATE=(%d+)'))
             local player = media:match('PLAYER=([^|]*)')

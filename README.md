@@ -31,7 +31,7 @@ A lightweight, translucent desktop HUD dashboard suite for **Rainmeter** (Window
    ```text
    %USERPROFILE%\Documents\Rainmeter\Skins\SlateHUD
    ```
-4. Refresh all skins in Rainmeter (or click **Refresh all** in Manage Rainmeter). When `NowPlaying.ini` or `System\System.ini` loads, `SlateHUDHelper.exe` automatically copies `SlateHUD.dll` into `%APPDATA%\Rainmeter\Plugins\` (or `<RainmeterDirectory>\Plugins\` in Portable Mode). Once `SlateHUD.dll` is loaded (restart Rainmeter once if an older `SlateHUD.dll` was already in memory), live snapshots stay in shared memory (`Local\SlateHUDHelper.SharedState`) and album art caches under `%LOCALAPPDATA%\SlateHUD\Cache\Covers`, preventing continuous disk writes inside cloud-synced `Documents` folders (e.g., Google Drive or OneDrive).
+4. Refresh all skins in Rainmeter (or click **Refresh all** in Manage Rainmeter). When `NowPlaying.ini` or `System\System.ini` loads, `SlateHUDHelper.exe` automatically syncs `SlateHUD.dll` into `%APPDATA%\Rainmeter\Plugins\` (or `<RainmeterDirectory>\Plugins\` in Portable Mode) by SHA-256 using NTFS rename-aside even while Rainmeter has an older DLL loaded (so a single Rainmeter restart activates updates). Once `SlateHUD.dll` is loaded, live snapshots stay in shared memory (`Local\SlateHUDHelper.SharedState`), and any fallback snapshots or album art stay under `%LOCALAPPDATA%\SlateHUD\Cache\` rather than cloud-synced `Documents` folders (e.g., Google Drive or OneDrive).
 
 ### Option B — From Source
 Prebuilt binaries (`SlateHUDHelper.exe` and `SlateHUD.dll`) are not committed to `main`. After cloning, build them locally before loading the skins:
@@ -42,7 +42,7 @@ cd "%USERPROFILE%\Documents\Rainmeter\Skins\SlateHUD"
 powershell -NoProfile -ExecutionPolicy Bypass -File "@Resources\build.ps1"
 ```
 
-If Visual Studio C++ Build Tools are not installed, pass `-SkipPlugin` to compile `SlateHUDHelper.exe` alone (Rainmeter skins fall back cleanly to reading `@Resources\Cache\*.txt` and invoking the helper CLI).
+If Visual Studio C++ Build Tools are not installed, pass `-SkipPlugin` to compile `SlateHUDHelper.exe` alone (Rainmeter skins fall back cleanly to reading `%LOCALAPPDATA%\SlateHUD\Cache\*.txt`—with legacy `@Resources\Cache\*.txt` compatibility—and invoking the helper CLI).
 
 ---
 
@@ -87,7 +87,7 @@ If Visual Studio C++ Build Tools are not installed, pass `-SkipPlugin` to compil
 ## 🔒 Security & Binaries
 
 - All compiled binaries (`SlateHUDHelper.exe` and `SlateHUD.dll`) are built transparently in GitHub Actions for each release (with `SHA256SUMS.txt` published alongside the release ZIP) and can be rebuilt from source via `@Resources\build.ps1`.
-- `SlateHUDHelper.exe` automatically copies `@Resources\Plugins\SlateHUD.dll` to `%APPDATA%\Rainmeter\Plugins\SlateHUD.dll` (or `<RainmeterDirectory>\Plugins\SlateHUD.dll` in Portable Mode) when newer.
+- `SlateHUDHelper.exe` automatically syncs `@Resources\Plugins\SlateHUD.dll` to `%APPDATA%\Rainmeter\Plugins\SlateHUD.dll` (or `<RainmeterDirectory>\Plugins\SlateHUD.dll` in Portable Mode) by SHA-256 using NTFS rename-aside when Rainmeter holds the DLL open.
 - Outbound HTTPS connections are limited to explicit features (public IP lookup, optional ping when enabled, missing/browser album art fallback over TLS 1.2+, and Steam genre lookups during manual Game Hub scans). See [SECURITY.md](SECURITY.md) for the complete list and IPC details.
 
 ---
@@ -152,14 +152,14 @@ SlateHUD/
     ├── Plugins/
     │   └── SlateHUD.dll          # Built x64 bridge plugin (git-ignored; built by build.ps1 / Releases)
     ├── SlateHUDHelper.cs / .exe  # C# background daemon (`.exe` git-ignored; built by build.ps1 / Releases)
-    ├── build.ps1                 # Atomic helper & native plugin build script (`-RestartHelper`, `-SkipPlugin`)
+    ├── build.ps1                 # Atomic helper & native plugin build script (`-RestartHelper`, `-RestartRainmeter`, `-SkipPlugin`)
     ├── ScanApps.ps1 / AppDiscovery.ps1 / Apps.lua
     ├── ScanGames.ps1 / GameDiscovery.ps1 / GameIcons.ps1 / LaunchGame.ps1 / SetGameTarget.ps1
     ├── GameHub.lua / GameHubData.lua / GameHubLayout.lua / IconExport.cs
     ├── Layout.lua / DisplayState.lua / HelperWatchdog.lua / FileStore.lua
     ├── MediaUnicode.lua / Media.lua / System.lua / Network.lua / Disks.lua / Battery.lua
     ├── Notes.lua / NotesData.lua / Visualizer.lua
-    └── Cache/                    # Manifests, locks, JSON caches & fallback snapshots (live streams skip disk when SlateHUD.dll is active; album art, AppIcons, and GameIcons cache in %LOCALAPPDATA%\SlateHUD\Cache\; git-ignored)
+    └── Cache/                    # `@Include` files (`Display.inc`, `WindowsAccent.inc`, `GameIcons.inc`), manual scan caches & locks; live fallback snapshots, album art, AppIcons, GameIcons, and daily network/disk usage store in `%LOCALAPPDATA%\SlateHUD\Cache\` (git-ignored)
 ```
 
 ---

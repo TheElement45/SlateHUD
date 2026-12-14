@@ -1,5 +1,5 @@
 # Compile before stopping the daemon. A failed build leaves the installed helper intact.
-param([switch]$RestartHelper, [switch]$SkipPlugin)
+param([switch]$RestartHelper, [switch]$SkipPlugin, [switch]$RestartRainmeter)
 $ErrorActionPreference = 'Stop'
 $here = [IO.Path]::GetFullPath($PSScriptRoot)
 $helperPath = Join-Path $here 'SlateHUDHelper.exe'
@@ -7,6 +7,53 @@ $stagedPath = Join-Path $here ('SlateHUDHelper.' + [Guid]::NewGuid().ToString('N
 $fw = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $winmd = Join-Path $env:WINDIR 'System32\WinMetadata'
 $restart = $false
+$rmStopped = $false
+$rmExePath = $null
+
+function Sync-RainmeterPlugin([string]$srcDll, [string]$pluginsDir) {
+    [void][IO.Directory]::CreateDirectory($pluginsDir)
+    Get-ChildItem -LiteralPath $pluginsDir -Filter 'SlateHUD.dll.*.old' -File -ErrorAction SilentlyContinue | ForEach-Object {
+        try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop } catch {}
+    }
+    $dstDll = Join-Path $pluginsDir 'SlateHUD.dll'
+    if ([IO.File]::Exists($dstDll)) {
+        $srcInfo = Get-Item -LiteralPath $srcDll
+        $dstInfo = Get-Item -LiteralPath $dstDll
+        if ($srcInfo.Length -eq $dstInfo.Length) {
+            $srcHash = (Get-FileHash -LiteralPath $srcDll -Algorithm SHA256).Hash
+            $dstHash = (Get-FileHash -LiteralPath $dstDll -Algorithm SHA256).Hash
+            if ($srcHash -eq $dstHash) { return 'unchanged' }
+        }
+    }
+    $staged = Join-Path $pluginsDir ('SlateHUD.dll.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        Copy-Item -LiteralPath $srcDll -Destination $staged -Force -ErrorAction Stop
+        try {
+            if ([IO.File]::Exists($dstDll)) {
+                [IO.File]::Replace($staged, $dstDll, [NullString]::Value)
+            } else {
+                [IO.File]::Move($staged, $dstDll)
+            }
+            return 'synced'
+        } catch {
+            if ([IO.File]::Exists($dstDll)) {
+                $stale = Join-Path $pluginsDir ('SlateHUD.dll.' + [Guid]::NewGuid().ToString('N') + '.old')
+                [IO.File]::Move($dstDll, $stale)
+                try {
+                    [IO.File]::Move($staged, $dstDll)
+                } catch {
+                    try { [IO.File]::Move($stale, $dstDll) } catch {}
+                    throw
+                }
+                try { Remove-Item -LiteralPath $stale -Force -ErrorAction Stop } catch {}
+                return 'staged'
+            }
+            throw
+        }
+    } finally {
+        if ([IO.File]::Exists($staged)) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+    }
+}
 try {
     & "$fw\csc.exe" /nologo /target:exe /platform:anycpu /optimize+ `
         "/out:$stagedPath" "/r:$fw\System.Runtime.WindowsRuntime.dll" "/r:$fw\System.Runtime.dll" `
@@ -84,18 +131,52 @@ if ($SkipPlugin) {
         }
         Write-Output "Built $dllPath"
 
+        $runningRm = @(Get-Process -Name Rainmeter -ErrorAction SilentlyContinue)
+        foreach ($proc in $runningRm) {
+            if (-not $rmExePath -and $proc.Path) { $rmExePath = $proc.Path }
+        }
+        if ($RestartRainmeter -and $runningRm.Count -gt 0) {
+            if ($rmExePath) {
+                try { & $rmExePath '!Quit' } catch {}
+            }
+            $deadline = [DateTime]::UtcNow.AddSeconds(5)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                $still = @(Get-Process -Name Rainmeter -ErrorAction SilentlyContinue)
+                if ($still.Count -eq 0) { break }
+                Start-Sleep -Milliseconds 150
+            }
+            foreach ($proc in @(Get-Process -Name Rainmeter -ErrorAction SilentlyContinue)) {
+                try {
+                    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+                    $proc.WaitForExit()
+                } catch {}
+            }
+            $rmStopped = $true
+        }
+
+        $rmPluginsDir = $null
         if ($env:APPDATA) {
             $rmUserDir = Join-Path $env:APPDATA 'Rainmeter'
             if (Test-Path -LiteralPath $rmUserDir -PathType Container) {
                 $rmPluginsDir = Join-Path $rmUserDir 'Plugins'
-                try {
-                    [void][IO.Directory]::CreateDirectory($rmPluginsDir)
-                    $rmDllPath = Join-Path $rmPluginsDir 'SlateHUD.dll'
-                    Copy-Item -LiteralPath $dllPath -Destination $rmDllPath -Force -ErrorAction Stop
+            }
+        }
+        if (-not $rmPluginsDir -and $rmExePath) {
+            $rmPluginsDir = Join-Path (Split-Path -Parent $rmExePath) 'Plugins'
+        }
+        if ($rmPluginsDir) {
+            $rmDllPath = Join-Path $rmPluginsDir 'SlateHUD.dll'
+            try {
+                $syncStatus = Sync-RainmeterPlugin $dllPath $rmPluginsDir
+                if ($syncStatus -eq 'synced') {
                     Write-Output "Synced $rmDllPath"
-                } catch {
-                    Write-Warning ("Could not overwrite locked Rainmeter plugin {0}: {1}" -f (Join-Path $rmPluginsDir 'SlateHUD.dll'), $_.Exception.Message)
+                } elseif ($syncStatus -eq 'unchanged') {
+                    Write-Output "Plugin already up to date: $rmDllPath"
+                } elseif ($syncStatus -eq 'staged') {
+                    Write-Warning "Staged $rmDllPath (previous DLL moved aside while loaded by Rainmeter; restart Rainmeter or re-run with -RestartRainmeter to activate immediately)."
                 }
+            } catch {
+                Write-Warning ("Could not sync Rainmeter plugin {0}: {1}" -f $rmDllPath, $_.Exception.Message)
             }
         }
     }
@@ -106,4 +187,8 @@ if ($SkipPlugin) {
     }
 }
 
+if ($rmStopped -and $rmExePath) {
+    Start-Process -FilePath $rmExePath
+    Write-Output "Restarted Rainmeter: $rmExePath"
+}
 if ($restart) { Start-Process -FilePath $helperPath -ArgumentList 'ensure' -WindowStyle Hidden }

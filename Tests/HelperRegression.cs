@@ -639,6 +639,7 @@ class HelperRegression
             CheckLaunchCatalogGame(root);
             CheckNativePluginExports(root);
             CheckMemoryOnlySnapshotsAndCoverDir(root);
+            CheckPluginSyncLockedRenameAside(root);
 
             Console.WriteLine("PASS: Notes creation/preservation, locked-write retry, concurrent snapshots, seek offsets, media wake and session reset");
             return 0;
@@ -829,53 +830,63 @@ class HelperRegression
     static void CheckMemoryOnlySnapshotsAndCoverDir(string scratch)
     {
         string origCacheDir = SlateHUDHelper.CacheDir;
+        string origSnapshotDir = SlateHUDHelper.SnapshotCacheDir;
         string origSharedTarget = SlateHUDHelper.SharedMemoryTarget;
         bool origDaemon = SlateHUDHelper.isDaemonProcess;
         Func<bool> origProbe = SlateHUDHelper.NativePluginActiveProbe;
 
         string testCache = Path.Combine(scratch, "mem-only-cache");
+        string testSnap = Path.Combine(scratch, "mem-only-snap");
         string mapName = "Local\\SlateHUDHelper.TestMemOnly." + Guid.NewGuid().ToString("N");
         Directory.CreateDirectory(testCache);
+        Directory.CreateDirectory(testSnap);
 
-        string healthDisk = Path.Combine(testCache, "helper-health.txt");
-        string mediaDisk = Path.Combine(testCache, "media.txt");
-        string gpuDisk = Path.Combine(testCache, "gpu.txt");
-        File.WriteAllText(healthDisk, "UPDATED=1");
-        File.WriteAllText(mediaDisk, "TITLE=Old");
+        string healthLegacyDisk = Path.Combine(testCache, "helper-health.txt");
+        string mediaLegacyDisk = Path.Combine(testCache, "media.txt");
+        string healthSnapDisk = Path.Combine(testSnap, "helper-health.txt");
+        string mediaSnapDisk = Path.Combine(testSnap, "media.txt");
+        string gpuSnapDisk = Path.Combine(testSnap, "gpu.txt");
+        string gpuLegacyDisk = Path.Combine(testCache, "gpu.txt");
+        File.WriteAllText(healthLegacyDisk, "UPDATED=1");
+        File.WriteAllText(mediaLegacyDisk, "TITLE=Old");
+        File.WriteAllText(healthSnapDisk, "UPDATED=2");
 
         try
         {
             SlateHUDHelper.CacheDir = testCache;
+            SlateHUDHelper.SnapshotCacheDir = testSnap;
             SlateHUDHelper.SharedMemoryTarget = mapName;
             SlateHUDHelper.isDaemonProcess = true;
             SlateHUDHelper.ResetSnapshotCleanupForTest();
             SlateHUDHelper.NativePluginActiveProbe = delegate { return true; };
 
-            Check(SlateHUDHelper.WriteFast(healthDisk, "UPDATED=999"), "Memory-only WriteFast failed for helper-health");
-            Check(SlateHUDHelper.WriteFast(mediaDisk, "TITLE=LiveTrack||STATE=1"), "Memory-only WriteFast failed for media");
+            Check(SlateHUDHelper.WriteFast(healthSnapDisk, "UPDATED=999"), "Memory-only WriteFast failed for helper-health");
+            Check(SlateHUDHelper.WriteFast(mediaSnapDisk, "TITLE=LiveTrack||STATE=1"), "Memory-only WriteFast failed for media");
 
             Check(SlateHUDHelper.ReadSharedStream(mapName, "helper-health.txt") == "UPDATED=999",
                 "Shared memory missing helper-health payload");
             Check(SlateHUDHelper.ReadSharedStream(mapName, "media.txt") == "TITLE=LiveTrack||STATE=1",
                 "Shared memory missing media payload");
-            Check(!File.Exists(healthDisk), "Pre-existing helper-health.txt was not cleaned up in memory-only mode");
-            Check(!File.Exists(mediaDisk), "Pre-existing media.txt was not cleaned up in memory-only mode");
+            Check(!File.Exists(healthLegacyDisk), "Pre-existing legacy helper-health.txt was not cleaned up in memory-only mode");
+            Check(!File.Exists(mediaLegacyDisk), "Pre-existing legacy media.txt was not cleaned up in memory-only mode");
+            Check(!File.Exists(healthSnapDisk), "Pre-existing snapshot helper-health.txt was not cleaned up in memory-only mode");
 
             Check(SlateHUDHelper.PluginActiveEventName.EndsWith(".v2", StringComparison.Ordinal),
                 "PluginActiveEventName must be versioned (.v2) for v2 shared memory");
 
             SlateHUDHelper.NativePluginActiveProbe = delegate { return false; };
-            Check(SlateHUDHelper.WriteFast(gpuDisk, "10, 512, 8192, 50, 40, 20\nUPDATED=1000"),
+            Check(SlateHUDHelper.WriteFast(gpuSnapDisk, "10, 512, 8192, 50, 40, 20\nUPDATED=1000"),
                 "Disk fallback WriteFast failed for gpu");
-            Check(File.Exists(gpuDisk), "gpu.txt was not written to disk when native plugin was inactive");
+            Check(File.Exists(gpuSnapDisk), "gpu.txt was not written to SnapshotCacheDir when native plugin was inactive");
+            Check(!File.Exists(gpuLegacyDisk), "gpu.txt unexpectedly wrote to legacy CacheDir instead of SnapshotCacheDir");
             Check(SlateHUDHelper.ReadSharedStream(mapName, "gpu.txt") == "10, 512, 8192, 50, 40, 20\nUPDATED=1000",
                 "gpu.txt was not published to shared memory in fallback mode");
 
             // Switching back to native plugin active must clean up transient disk snapshots again.
             SlateHUDHelper.NativePluginActiveProbe = delegate { return true; };
-            Check(SlateHUDHelper.WriteFast(healthDisk, "UPDATED=1001"),
+            Check(SlateHUDHelper.WriteFast(healthSnapDisk, "UPDATED=1001"),
                 "Memory-only WriteFast failed after disk fallback");
-            Check(!File.Exists(gpuDisk), "Transient gpu.txt was not cleaned up when native plugin became active again");
+            Check(!File.Exists(gpuSnapDisk), "Transient gpu.txt was not cleaned up when native plugin became active again");
 
             // SyncWindowsAccent must not rewrite WindowsAccent.inc when content is unchanged.
             string accentPath = Path.Combine(testCache, "WindowsAccent.inc");
@@ -890,13 +901,18 @@ class HelperRegression
             Check(File.GetLastWriteTimeUtc(accentPath) == oldAccentStamp, "SyncWindowsAccent touched unchanged WindowsAccent.inc on disk");
 
             string coverDir = SlateHUDHelper.ResolveCoverCacheDir();
+            string snapDir = SlateHUDHelper.ResolveSnapshotCacheDir();
             Check(!string.IsNullOrEmpty(coverDir), "ResolveCoverCacheDir returned empty");
+            Check(!string.IsNullOrEmpty(snapDir), "ResolveSnapshotCacheDir returned empty");
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (!string.IsNullOrEmpty(localAppData))
             {
-                string expectedSuffix = Path.Combine("SlateHUD", "Cache", "Covers");
-                Check(coverDir.EndsWith(expectedSuffix, StringComparison.OrdinalIgnoreCase),
+                string expectedCoverSuffix = Path.Combine("SlateHUD", "Cache", "Covers");
+                string expectedSnapSuffix = Path.Combine("SlateHUD", "Cache");
+                Check(coverDir.EndsWith(expectedCoverSuffix, StringComparison.OrdinalIgnoreCase),
                     "ResolveCoverCacheDir did not target SlateHUD\\Cache\\Covers: " + coverDir);
+                Check(snapDir.EndsWith(expectedSnapSuffix, StringComparison.OrdinalIgnoreCase),
+                    "ResolveSnapshotCacheDir did not target SlateHUD\\Cache: " + snapDir);
                 Check(!string.Equals(Path.GetFullPath(coverDir).TrimEnd('\\', '/'),
                     Path.GetFullPath(testCache).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase),
                     "ResolveCoverCacheDir unexpectedly pointed at CacheDir");
@@ -905,12 +921,58 @@ class HelperRegression
         finally
         {
             SlateHUDHelper.CacheDir = origCacheDir;
+            SlateHUDHelper.SnapshotCacheDir = origSnapshotDir;
             SlateHUDHelper.SharedMemoryTarget = origSharedTarget;
             SlateHUDHelper.isDaemonProcess = origDaemon;
             SlateHUDHelper.NativePluginActiveProbe = origProbe;
             SlateHUDHelper.ResetSnapshotCleanupForTest();
             SlateHUDHelper.CloseSharedState(mapName);
         }
+    }
+
+    static void CheckPluginSyncLockedRenameAside(string scratch)
+    {
+        if (IntPtr.Size != 8) return;
+        string realDll = Path.GetFullPath(Path.Combine(scratch, "..", "..", "@Resources", "Plugins", "SlateHUD.dll"));
+        if (!File.Exists(realDll)) return;
+
+        string pluginDir = Path.Combine(scratch, "plugin-sync-test");
+        Directory.CreateDirectory(pluginDir);
+        string dst = Path.Combine(pluginDir, "SlateHUD.dll");
+        string src = Path.Combine(scratch, "SlateHUD.new.dll");
+
+        byte[] origBytes = File.ReadAllBytes(realDll);
+        byte[] updatedBytes = new byte[origBytes.Length + 16];
+        Buffer.BlockCopy(origBytes, 0, updatedBytes, 0, origBytes.Length);
+        updatedBytes[origBytes.Length] = 0x42;
+
+        File.WriteAllBytes(dst, origBytes);
+        File.WriteAllBytes(src, updatedBytes);
+
+        IntPtr mod = LoadLibrary(dst);
+        Check(mod != IntPtr.Zero, "Failed to lock test SlateHUD.dll via LoadLibrary");
+        try
+        {
+            Check(SlateHUDHelper.SyncPluginFile(src, pluginDir),
+                "SyncPluginFile failed to replace locked SlateHUD.dll via rename-aside");
+            byte[] dstAfter = File.ReadAllBytes(dst);
+            Check(dstAfter.Length == updatedBytes.Length && dstAfter[origBytes.Length] == 0x42,
+                "Synced SlateHUD.dll contents did not match updated source");
+            Check(Directory.GetFiles(pluginDir, "SlateHUD.dll.*.old").Length >= 1,
+                "Locked old DLL was not moved aside to SlateHUD.dll.*.old");
+            Check(!SlateHUDHelper.SyncPluginFile(src, pluginDir),
+                "SyncPluginFile needlessly replaced identical SHA-256 SlateHUD.dll");
+        }
+        finally
+        {
+            FreeLibrary(mod);
+        }
+
+        // Once unlocked, a subsequent SyncPluginFile cleans up leftover .old files.
+        Check(!SlateHUDHelper.SyncPluginFile(src, pluginDir),
+            "SyncPluginFile reported change when already identical after unlock");
+        Check(Directory.GetFiles(pluginDir, "SlateHUD.dll.*.old").Length == 0,
+            "Leftover SlateHUD.dll.*.old was not cleaned up after unlock");
     }
 
     static void WriteUInt32(byte[] buf, int offset, uint val)

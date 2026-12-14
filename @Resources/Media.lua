@@ -157,6 +157,13 @@ local function displayDuration()
     return currentDurStr
 end
 
+local function localSnapshotPath(source, fileName)
+    if type(source) == 'string' and source:find('.scratch-', 1, true) then return nil end
+    local localApp = os.getenv('LOCALAPPDATA')
+    if not localApp or localApp == '' then return nil end
+    return localApp .. '\\SlateHUD\\Cache\\' .. fileName
+end
+
 local function readStream(measureName, fileVar, defaultPath, mode)
     local customPath = SKIN and SKIN.GetVariable and SKIN:GetVariable(fileVar, '') or ''
     if customPath == '' and SKIN and SKIN.GetMeasure then
@@ -164,8 +171,17 @@ local function readStream(measureName, fileVar, defaultPath, mode)
         local bridged = bridge and bridge.GetStringValue and bridge:GetStringValue() or ''
         if bridged ~= '' then return bridged end
     end
-    local path = customPath ~= '' and customPath or defaultPath
-    local file = io.open(path, mode or 'r')
+    local openMode = mode or 'r'
+    if customPath ~= '' then
+        local file = io.open(customPath, openMode)
+        local content = file and file:read('*a') or ''
+        if file then file:close() end
+        return content
+    end
+    local basename = defaultPath:match('([^/\\]+)$')
+    local localPath = basename and localSnapshotPath(defaultPath, basename) or nil
+    local file = localPath and io.open(localPath, openMode) or nil
+    if not file then file = io.open(defaultPath, openMode) end
     local content = file and file:read('*a') or ''
     if file then file:close() end
     return content

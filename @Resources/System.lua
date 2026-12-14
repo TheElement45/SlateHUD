@@ -359,6 +359,13 @@ function CycleSensorProvider()
     SKIN:Bang('!Redraw')
 end
 
+local function localSnapshotPath(source, fileName)
+    if type(source) == 'string' and source:find('.scratch-', 1, true) then return nil end
+    local localApp = os.getenv('LOCALAPPDATA')
+    if not localApp or localApp == '' then return nil end
+    return localApp .. '\\SlateHUD\\Cache\\' .. fileName
+end
+
 function Update()
     local now = os.time()
     local provider = normalizeProvider(SKIN:GetVariable('SysSensorProvider', 'auto'))
@@ -367,7 +374,16 @@ function Update()
     local bridge = SKIN and SKIN.GetMeasure and SKIN:GetMeasure('MeasureGpuBridge')
     local text = bridge and bridge.GetStringValue and bridge:GetStringValue() or ''
     if text == '' then
-        local file = io.open(SKIN:GetVariable('@') .. 'Cache/gpu.txt', 'rb')
+        local customPath = SKIN:GetVariable('GpuSnapshotFile', '')
+        local source = SKIN:GetVariable('@', '')
+        local file
+        if customPath ~= '' then
+            file = io.open(customPath, 'rb')
+        else
+            local localPath = localSnapshotPath(source, 'gpu.txt')
+            file = localPath and io.open(localPath, 'rb') or nil
+            if not file then file = io.open(source .. 'Cache/gpu.txt', 'rb') end
+        end
         text = file and file:read('*a') or ''
         if file then file:close() end
     end

@@ -100,6 +100,7 @@ struct MeasureData {
     uint32_t lastWriterGen = 0u;
     HANDLE hMap = nullptr;
     const uint8_t* pView = nullptr;
+    std::wstring localFallbackPath;
     std::wstring fallbackPath;
     std::wstring cachedText;
     std::shared_ptr<MeasureHandle> handle;
@@ -143,6 +144,34 @@ int ParseSlotIndex(const std::wstring& streamName) {
     if (s == L"network" || s == L"network.txt") return 5;
     if (s == L"battery" || s == L"battery.txt") return 6;
     return -1;
+}
+
+const wchar_t* SlotFileName(int slotIndex) {
+    switch (slotIndex) {
+    case 0: return L"media.txt";
+    case 1: return L"media-health.txt";
+    case 2: return L"gpu.txt";
+    case 3: return L"monitors.txt";
+    case 4: return L"helper-health.txt";
+    case 5: return L"network.txt";
+    case 6: return L"battery.txt";
+    default: return nullptr;
+    }
+}
+
+std::wstring ResolveLocalAppDataFallback(int slotIndex) {
+    const wchar_t* fileName = SlotFileName(slotIndex);
+    if (!fileName) return std::wstring();
+    DWORD needed = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+    if (needed == 0) return std::wstring();
+    std::wstring localApp(static_cast<size_t>(needed), L'\0');
+    DWORD copied = GetEnvironmentVariableW(L"LOCALAPPDATA", &localApp[0], needed);
+    if (copied == 0 || copied >= needed) return std::wstring();
+    localApp.resize(copied);
+    if (!localApp.empty() && localApp.back() != L'\\' && localApp.back() != L'/') {
+        localApp.push_back(L'\\');
+    }
+    return localApp + L"SlateHUD\\Cache\\" + fileName;
 }
 
 std::wstring Utf8ToWide(const std::string& utf8) {
@@ -478,6 +507,7 @@ __declspec(dllexport) void Reload(void* data, void* rm, double* /*maxValue*/) {
         }
     }
     measure->slotIndex = ParseSlotIndex(streamName);
+    measure->localFallbackPath = ResolveLocalAppDataFallback(measure->slotIndex);
     measure->hasSharedSeq = false;
     measure->lastSeq = 0u;
     measure->lastWriterGen = 0u;
@@ -496,7 +526,8 @@ __declspec(dllexport) double Update(void* data) {
         }
         return measure->cachedText.empty() ? 0.0 : 1.0;
     }
-    if (!TryReadDiskFallback(measure->fallbackPath, utf8)) {
+    if (!TryReadDiskFallback(measure->localFallbackPath, utf8) &&
+        !TryReadDiskFallback(measure->fallbackPath, utf8)) {
         measure->cachedText.clear();
         return 0.0;
     }

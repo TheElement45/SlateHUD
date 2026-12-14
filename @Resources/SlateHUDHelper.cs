@@ -15,6 +15,7 @@ using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -45,9 +46,11 @@ partial class SlateHUDHelper
     const int SharedMaxPayloadBytes = 8176;
     const int SharedTotalBytes = 65536;
 
+    internal static readonly string[] LiveSnapshotFiles = new[] { "media.txt", "media-health.txt", "gpu.txt", "monitors.txt", "helper-health.txt", "network.txt", "battery.txt" };
     static string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
     internal static string CacheDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Cache");
     internal static string CoverCacheDir = ResolveCoverCacheDir();
+    internal static string SnapshotCacheDir = ResolveSnapshotCacheDir();
     internal static string SharedMemoryTarget = SharedMemoryName;
     internal static Func<bool> NativePluginActiveProbe = DefaultIsNativePluginActive;
     static int cleanedDiskSnapshots = 0;
@@ -156,6 +159,7 @@ partial class SlateHUDHelper
             isDaemonProcess = true;
             Directory.CreateDirectory(CacheDir);
             CoverCacheDir = ResolveCoverCacheDir();
+            SnapshotCacheDir = ResolveSnapshotCacheDir();
             try
             {
                 string cacheFull = Path.GetFullPath(CacheDir).TrimEnd('\\', '/');
@@ -173,7 +177,8 @@ partial class SlateHUDHelper
             try { EnsureUserSettings(BaseDir); } catch { }
             try { SyncWindowsAccent(CacheDir, false); } catch { }
             try { SyncRainmeterPlugin(BaseDir); } catch { }
-            try { EnsureSharedState(SharedMemoryName); SeedSharedStateFromDisk(CacheDir, SharedMemoryName); } catch { }
+            try { EnsureSharedState(SharedMemoryName); SeedSharedStateFromDisk(SnapshotCacheDir, CacheDir, SharedMemoryName); } catch { }
+            if (!PathsEqual(SnapshotCacheDir, CacheDir)) CleanupSnapshotFilesInDir(CacheDir);
             UserPreferenceChangedEventHandler prefHandler = delegate { accentDirty = true; };
             PowerModeChangedEventHandler powerHandler = delegate { InvalidateBatteryCache(); batteryDirty = true; };
             NetworkAddressChangedEventHandler netAddrHandler = delegate { networkDirty = true; };
@@ -189,6 +194,7 @@ partial class SlateHUDHelper
             }
             finally
             {
+                try { SyncRainmeterPlugin(BaseDir); } catch { }
                 try { SystemEvents.UserPreferenceChanged -= prefHandler; } catch { }
                 try { SystemEvents.PowerModeChanged -= powerHandler; } catch { }
                 try { NetworkChange.NetworkAddressChanged -= netAddrHandler; } catch { }
@@ -287,7 +293,7 @@ partial class SlateHUDHelper
                 uint pid = GetActiveRainmeterPid();
                 state = DisplayProbe.Snapshot(UnixSeconds(DateTimeOffset.UtcNow), pid, suitePath);
                 if (state != null)
-                    displayPublisher.Publish(Path.Combine(CacheDir, "monitors.txt"),
+                    displayPublisher.Publish(Path.Combine(SnapshotCacheDir, "monitors.txt"),
                         state.Substring(state.IndexOf('\n') + 1), UnixSeconds(DateTimeOffset.UtcNow), 2);
             }
             catch { /* Leave the previous snapshot for stale-data handling. */ }
@@ -361,7 +367,7 @@ partial class SlateHUDHelper
 
                 // A timestamp is published even for unchanged values. Consumers can
                 // distinguish a genuine idle GPU from a stopped or stalled helper.
-                WriteFast(Path.Combine(CacheDir, "gpu.txt"),
+                WriteFast(Path.Combine(SnapshotCacheDir, "gpu.txt"),
                     GpuSnapshot(gpu, DateTimeOffset.UtcNow, ReadPageFile(), cpuTempLine, extGpuLine, cpuPowerLine, gpuPausedReason));
             }
 
@@ -373,7 +379,7 @@ partial class SlateHUDHelper
                     networkDirty = false;
                     string netBody = ReadNetworkSnapshotBody();
                     if (!string.IsNullOrEmpty(netBody))
-                        networkPublisher.Publish(Path.Combine(CacheDir, "network.txt"), netBody,
+                        networkPublisher.Publish(Path.Combine(SnapshotCacheDir, "network.txt"), netBody,
                             UnixSeconds(DateTimeOffset.UtcNow), 10);
                 }
                 catch { }
@@ -388,7 +394,7 @@ partial class SlateHUDHelper
                     string battBody = ReadBatterySnapshotBody(out batteryPresent);
                     if (!batteryPresent) nextBatteryProbe = DateTime.UtcNow.AddSeconds(30);
                     if (!string.IsNullOrEmpty(battBody))
-                        batteryPublisher.Publish(Path.Combine(CacheDir, "battery.txt"), battBody,
+                        batteryPublisher.Publish(Path.Combine(SnapshotCacheDir, "battery.txt"), battBody,
                             UnixSeconds(DateTimeOffset.UtcNow), 10);
                 }
                 catch { }
@@ -397,7 +403,7 @@ partial class SlateHUDHelper
             // Independent of media queries and widget demand; watchdogs never
             // spawn an extra CLR process while this heartbeat is healthy.
             if (tick % 5 == 0)
-                WriteFast(Path.Combine(CacheDir, "helper-health.txt"),
+                WriteFast(Path.Combine(SnapshotCacheDir, "helper-health.txt"),
                     "UPDATED=" + UnixSeconds(DateTimeOffset.UtcNow).ToString(CultureInfo.InvariantCulture));
 
             if (accentDirty || tick % 30 == 0)
@@ -441,6 +447,51 @@ partial class SlateHUDHelper
         return CacheDir;
     }
 
+    internal static string ResolveSnapshotCacheDir()
+    {
+        try
+        {
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrEmpty(localAppData))
+            {
+                string dir = Path.Combine(localAppData, "SlateHUD", "Cache");
+                Directory.CreateDirectory(dir);
+                return dir;
+            }
+        }
+        catch { }
+        return CacheDir;
+    }
+
+    static bool PathsEqual(string a, string b)
+    {
+        if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+        try
+        {
+            string fa = Path.GetFullPath(a).TrimEnd('\\', '/');
+            string fb = Path.GetFullPath(b).TrimEnd('\\', '/');
+            return string.Equals(fa, fb, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    static void CleanupSnapshotFilesInDir(string dir)
+    {
+        if (string.IsNullOrEmpty(dir)) return;
+        for (int i = 0; i < LiveSnapshotFiles.Length; i++)
+        {
+            try
+            {
+                string p = Path.Combine(dir, LiveSnapshotFiles[i]);
+                if (File.Exists(p)) File.Delete(p);
+            }
+            catch { }
+        }
+    }
+
     static bool DefaultIsNativePluginActive()
     {
         try
@@ -467,8 +518,7 @@ partial class SlateHUDHelper
         try
         {
             string dir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
-            string cacheFull = Path.GetFullPath(CacheDir).TrimEnd('\\', '/');
-            return string.Equals(dir.TrimEnd('\\', '/'), cacheFull, StringComparison.OrdinalIgnoreCase);
+            return PathsEqual(dir, SnapshotCacheDir) || PathsEqual(dir, CacheDir);
         }
         catch
         {
@@ -485,16 +535,8 @@ partial class SlateHUDHelper
     static void CleanupDiskSnapshotsOnce()
     {
         if (Interlocked.CompareExchange(ref cleanedDiskSnapshots, 1, 0) != 0) return;
-        string[] files = new[] { "media.txt", "media-health.txt", "gpu.txt", "monitors.txt", "helper-health.txt", "network.txt", "battery.txt" };
-        for (int i = 0; i < files.Length; i++)
-        {
-            try
-            {
-                string p = Path.Combine(CacheDir, files[i]);
-                if (File.Exists(p)) File.Delete(p);
-            }
-            catch { }
-        }
+        CleanupSnapshotFilesInDir(SnapshotCacheDir);
+        if (!PathsEqual(SnapshotCacheDir, CacheDir)) CleanupSnapshotFilesInDir(CacheDir);
     }
 
     internal static bool WriteFast(string path, string text)
@@ -525,7 +567,17 @@ partial class SlateHUDHelper
         string tempPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllBytes(tempPath, bytes);
+            try
+            {
+                File.WriteAllBytes(tempPath, bytes);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                if (!IsCacheStreamPath(path)) return false;
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllBytes(tempPath, bytes);
+            }
             // Keep the previous complete snapshot readable until its replacement is ready.
             // Same-directory rename: REPLACE_EXISTING | WRITE_THROUGH. A sharing
             // violation leaves the old snapshot intact and is retried next tick.
@@ -1016,35 +1068,85 @@ partial class SlateHUDHelper
         return null;
     }
 
-    static void SeedSharedStateFromDisk(string cacheDir, string mapName)
+    static void SeedSharedStateFromDisk(string snapshotDir, string legacyCacheDir, string mapName)
     {
-        string[] files = new[] { "media.txt", "media-health.txt", "gpu.txt", "monitors.txt", "helper-health.txt", "network.txt", "battery.txt" };
-        for (int i = 0; i < files.Length; i++)
+        for (int i = 0; i < LiveSnapshotFiles.Length; i++)
         {
-            string full = Path.Combine(cacheDir, files[i]);
+            string full = Path.Combine(snapshotDir, LiveSnapshotFiles[i]);
+            if (!File.Exists(full) && !PathsEqual(snapshotDir, legacyCacheDir))
+                full = Path.Combine(legacyCacheDir, LiveSnapshotFiles[i]);
             if (File.Exists(full))
             {
                 string content = ReadTextSafe(full);
-                if (content != null) PublishSharedStream(mapName, files[i], content);
+                if (content != null) PublishSharedStream(mapName, LiveSnapshotFiles[i], content);
             }
         }
     }
 
-    static void CopyPluginIfNewer(string src, string pluginsDir)
+    static bool FilesIdentical(string a, string b)
     {
-        if (string.IsNullOrEmpty(pluginsDir)) return;
-        Directory.CreateDirectory(pluginsDir);
-        string dst = Path.Combine(pluginsDir, "SlateHUD.dll");
-
-        var srcInfo = new FileInfo(src);
-        if (File.Exists(dst))
+        if (!File.Exists(a) || !File.Exists(b)) return false;
+        var ia = new FileInfo(a);
+        var ib = new FileInfo(b);
+        if (ia.Length != ib.Length) return false;
+        using (var sha = SHA256.Create())
+        using (var sa = new FileStream(a, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var sb = new FileStream(b, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         {
-            var dstInfo = new FileInfo(dst);
-            if (dstInfo.Length == srcInfo.Length &&
-                Math.Abs((dstInfo.LastWriteTimeUtc - srcInfo.LastWriteTimeUtc).TotalSeconds) <= 2.0)
-                return;
+            byte[] ha = sha.ComputeHash(sa);
+            byte[] hb = sha.ComputeHash(sb);
+            if (ha.Length != hb.Length) return false;
+            for (int i = 0; i < ha.Length; i++)
+            {
+                if (ha[i] != hb[i]) return false;
+            }
+            return true;
         }
-        File.Copy(src, dst, true);
+    }
+
+    internal static bool SyncPluginFile(string src, string pluginsDir)
+    {
+        if (string.IsNullOrEmpty(src) || !File.Exists(src) || string.IsNullOrEmpty(pluginsDir)) return false;
+        Directory.CreateDirectory(pluginsDir);
+
+        try
+        {
+            string[] oldStale = Directory.GetFiles(pluginsDir, "SlateHUD.dll.*.old");
+            for (int i = 0; i < oldStale.Length; i++)
+            {
+                try { File.Delete(oldStale[i]); } catch { }
+            }
+        }
+        catch { }
+
+        string dst = Path.Combine(pluginsDir, "SlateHUD.dll");
+        if (FilesIdentical(src, dst)) return false;
+
+        string stagedTmp = Path.Combine(pluginsDir, "SlateHUD.dll." + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.Copy(src, stagedTmp, true);
+            if (MoveFileEx(stagedTmp, dst, 0x1 | 0x8)) return true;
+
+            if (File.Exists(dst))
+            {
+                string stalePath = Path.Combine(pluginsDir, "SlateHUD.dll." + Guid.NewGuid().ToString("N") + ".old");
+                if (MoveFileEx(dst, stalePath, 0))
+                {
+                    if (MoveFileEx(stagedTmp, dst, 0x8))
+                    {
+                        try { File.Delete(stalePath); } catch { }
+                        return true;
+                    }
+                    MoveFileEx(stalePath, dst, 0);
+                }
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(stagedTmp)) File.Delete(stagedTmp); } catch { }
+        }
+        return false;
     }
 
     static void SyncRainmeterPlugin(string resourcesDir)
@@ -1059,7 +1161,7 @@ partial class SlateHUDHelper
             string rmDir = Path.Combine(appData, "Rainmeter");
             if (Directory.Exists(rmDir))
             {
-                CopyPluginIfNewer(src, Path.Combine(rmDir, "Plugins"));
+                SyncPluginFile(src, Path.Combine(rmDir, "Plugins"));
                 return;
             }
         }
@@ -1071,7 +1173,7 @@ partial class SlateHUDHelper
                 string exePath = rainmeterProc.MainModule.FileName;
                 string exeDir = !string.IsNullOrEmpty(exePath) ? Path.GetDirectoryName(exePath) : null;
                 if (!string.IsNullOrEmpty(exeDir))
-                    CopyPluginIfNewer(src, Path.Combine(exeDir, "Plugins"));
+                    SyncPluginFile(src, Path.Combine(exeDir, "Plugins"));
             }
             catch { }
         }

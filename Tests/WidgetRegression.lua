@@ -448,7 +448,7 @@ function RunWidgetTests(root,scratch)
     }
     Update()
     check(options.meterValueBattPct.Text == '76% (-14.2 W)', 'Battery wattage formatting failed: ' .. tostring(options.meterValueBattPct.Text))
-    check(options.meterValueBattAC.Text == 'On battery \194\183 Balanced', 'Battery power mode formatting failed: ' .. tostring(options.meterValueBattAC.Text))
+    check(options.meterValueBattAC.Text == 'On battery [\\x00B7] Balanced', 'Battery power mode formatting failed: ' .. tostring(options.meterValueBattAC.Text))
     check(options.meterValueBattHealth.Text == '90% (10% wear)' and options.meterValueBattHealth.FontColor == '#colorText#',
         'Battery health formatting failed: ' .. tostring(options.meterValueBattHealth.Text))
 
@@ -457,7 +457,7 @@ function RunWidgetTests(root,scratch)
     measures.measureBattStatus.value = 1
     Update()
     check(options.meterValueBattPct.Text == '76% (+42.5 W)', 'Charging wattage formatting failed')
-    check(options.meterValueBattAC.Text == 'Plugged in \194\183 Perf', 'Plugged-in short power mode formatting failed')
+    check(options.meterValueBattAC.Text == 'Plugged in [\\x00B7] Perf', 'Plugged-in short power mode formatting failed')
     check(options.meterValueBattHealth.FontColor == '#ColorCrit#', 'High wear did not use ColorCrit')
 
     local cmdsBefore = #calls
