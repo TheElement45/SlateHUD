@@ -1,4 +1,7 @@
-local last, options, variables, ctxMenu = {}, {}, {}, nil
+local last, options, variables, ctxMenu, fileStore = {}, {}, {}, nil, nil
+local sessionRead, sessionWrite, dailyRead, dailyWrite, usageDate, lastUsageSave, usageLoaded = 0, 0, 0, 0, nil, nil, false
+local savedDailyRead, savedDailyWrite, savedUsageDate, resolvedUsagePath, legacyUsagePath = 0, 0, nil, nil, nil
+local USAGE_SAVE_INTERVAL, USAGE_DIRTY_BYTES = 300, 1024
 local scriptDir = type(debug) == 'table' and debug.getinfo and (debug.getinfo(1, 'S').source:match('^@?(.*[/\\])') or '') or ''
 
 local function option(meter, key, value)
@@ -22,6 +25,115 @@ local function contextMenu()
         ctxMenu = dofile(base .. 'ContextMenu.lua')
     end
     return ctxMenu
+end
+
+local function store()
+    if not fileStore then
+        local base = scriptDir ~= '' and scriptDir or SKIN:GetVariable('@', '')
+        fileStore = dofile(base .. 'FileStore.lua')
+    end
+    return fileStore
+end
+
+local function canWriteUsageTarget(target)
+    local existing = io.open(target, 'rb')
+    if existing then existing:close(); return true end
+    local probe = target .. '.probe'
+    local file = io.open(probe, 'wb')
+    if file then
+        file:close()
+        os.remove(probe)
+        return true
+    end
+    return false
+end
+
+local function usageFilePath()
+    if resolvedUsagePath then return resolvedUsagePath end
+    local custom = SKIN and SKIN.GetVariable and SKIN:GetVariable('DiskUsageFile', '') or ''
+    if custom ~= '' then
+        resolvedUsagePath = custom
+        legacyUsagePath = nil
+        return resolvedUsagePath
+    end
+    local base = SKIN:GetVariable('@', '')
+    if base == '' then base = scriptDir end
+    legacyUsagePath = base .. 'Cache/disk-usage.txt'
+    if not base:find('.scratch-', 1, true) then
+        local localApp = os.getenv('LOCALAPPDATA')
+        if localApp and localApp ~= '' then
+            local target = localApp .. '\\SlateHUD\\Cache\\disk-usage.txt'
+            if canWriteUsageTarget(target) then
+                resolvedUsagePath = target
+                return resolvedUsagePath
+            end
+        end
+    end
+    resolvedUsagePath = legacyUsagePath
+    return resolvedUsagePath
+end
+
+function FormatDiskIO(bytes, binary)
+    local b = math.max(0, tonumber(bytes) or 0)
+    local k = binary and 1024 or 1000
+    local m = k * k
+    local g = m * k
+    local t = g * k
+    if b >= t then return string.format('%.2f TB', b / t) end
+    if b >= g then return string.format('%.2f GB', b / g) end
+    if b >= m then return string.format('%.1f MB', b / m) end
+    if b >= k then return string.format('%.0f KB', b / k) end
+    return '0.0 MB'
+end
+
+local function loadDailyUsage()
+    local today = os.date('%Y-%m-%d')
+    usageDate = today
+    dailyRead, dailyWrite = 0, 0
+    local primary = usageFilePath()
+    local raw = store().read(primary)
+    if (not raw or raw == '') and legacyUsagePath and legacyUsagePath ~= primary then
+        raw = store().read(legacyUsagePath)
+    end
+    if raw and raw ~= '' then
+        local savedDate = raw:match('DATE=([^\r\n]+)')
+        if savedDate == today then
+            dailyRead = tonumber(raw:match('READ=([%d.]+)')) or 0
+            dailyWrite = tonumber(raw:match('WRITE=([%d.]+)')) or 0
+        end
+    end
+    savedDailyRead, savedDailyWrite, savedUsageDate = dailyRead, dailyWrite, usageDate
+    usageLoaded = true
+end
+
+local function saveDailyUsage(now)
+    local target = usageFilePath()
+    local dateStr = usageDate or os.date('%Y-%m-%d')
+    local body = string.format('DATE=%s\nREAD=%.0f\nWRITE=%.0f\n', dateStr, dailyRead or 0, dailyWrite or 0)
+    if store().write(target, body) then
+        savedDailyRead, savedDailyWrite, savedUsageDate = dailyRead or 0, dailyWrite or 0, dateStr
+        lastUsageSave = now
+        if legacyUsagePath and legacyUsagePath ~= target then
+            os.remove(legacyUsagePath)
+        end
+    end
+end
+
+function FlushUsage()
+    if not usageLoaded then return end
+    local dateStr = usageDate or os.date('%Y-%m-%d')
+    if dateStr ~= savedUsageDate or
+        math.floor(dailyRead or 0) ~= math.floor(savedDailyRead or 0) or
+        math.floor(dailyWrite or 0) ~= math.floor(savedDailyWrite or 0) then
+        saveDailyUsage(os.time())
+    end
+end
+
+function Initialize()
+    resolvedUsagePath, legacyUsagePath = nil, nil
+    sessionRead, sessionWrite = 0, 0
+    lastUsageSave = os.time()
+    loadDailyUsage()
 end
 
 local function sanitizeLabel(text)
@@ -69,6 +181,40 @@ local function updateContextMenu(mode, binary, logScale)
     option('Rainmeter', 'ContextTitle20', mode == 'free' and 'Disk display: Free only' or 'Disk display: % + free')
     option('Rainmeter', 'ContextTitle21', binary and 'Disk units: Binary (GiB)' or 'Disk units: Decimal (GB)')
     option('Rainmeter', 'ContextTitle22', logScale and 'Disk I/O scale: Log' or 'Disk I/O scale: Linear')
+    option('Rainmeter', 'ContextTitle23', 'Reset session disk I/O')
+end
+
+local function updateDiskIOUsage(binary)
+    local now = os.time()
+    if not usageLoaded then
+        loadDailyUsage()
+        lastUsageSave = now
+    end
+    local today = os.date('%Y-%m-%d')
+    if usageDate ~= today then
+        usageDate = today
+        dailyRead, dailyWrite = 0, 0
+        saveDailyUsage(now)
+    end
+    local readMeasure = SKIN.GetMeasure and SKIN:GetMeasure('measureDiskRead')
+    local writeMeasure = SKIN.GetMeasure and SKIN:GetMeasure('measureDiskWrite')
+    local r = math.max(0, readMeasure and readMeasure:GetValue() or 0)
+    local w = math.max(0, writeMeasure and writeMeasure:GetValue() or 0)
+    sessionRead = sessionRead + r
+    sessionWrite = sessionWrite + w
+    dailyRead = dailyRead + r
+    dailyWrite = dailyWrite + w
+    local dirtyDelta = (dailyRead - (savedDailyRead or 0)) + (dailyWrite - (savedDailyWrite or 0))
+    if usageDate ~= savedUsageDate or
+        ((not lastUsageSave or now - lastUsageSave >= USAGE_SAVE_INTERVAL) and dirtyDelta >= USAGE_DIRTY_BYTES) then
+        saveDailyUsage(now)
+    end
+    local text = FormatDiskIO(sessionWrite, binary) .. ' / ' .. FormatDiskIO(dailyWrite, binary)
+    local tip = 'Session: ' .. FormatDiskIO(sessionWrite, binary) .. ' write / ' .. FormatDiskIO(sessionRead, binary) ..
+        ' read#CRLF#Today: ' .. FormatDiskIO(dailyWrite, binary) .. ' write / ' .. FormatDiskIO(dailyRead, binary) ..
+        ' read#CRLF#Click to reset session'
+    variable('DiskWrittenText', text)
+    variable('DiskWrittenTooltip', tip)
 end
 
 function Update()
@@ -86,6 +232,7 @@ function Update()
 
     variable('DiskIoScaleText', logScale and 'Log' or 'Linear')
     updateContextMenu(mode, binary, logScale)
+    updateDiskIOUsage(binary)
 
     for i, suffix in ipairs({'C', 'D', 'E'}) do
         local measureTotal = SKIN:GetMeasure('measureTotalDisk' .. suffix)
@@ -165,4 +312,19 @@ end
 function ToggleIoScale()
     local current = tostring(SKIN:GetVariable('DiskLogScale', '1')) ~= '0'
     toggleSetting('DiskLogScale', current and '0' or '1')
+end
+
+function ResetSessionIO()
+    if not usageLoaded then loadDailyUsage() end
+    sessionRead, sessionWrite = 0, 0
+    local binary = tostring(SKIN:GetVariable('DiskBinaryUnits', '1')) ~= '0'
+    local text = FormatDiskIO(0, binary) .. ' / ' .. FormatDiskIO(dailyWrite, binary)
+    local tip = 'Session: ' .. FormatDiskIO(0, binary) .. ' write / ' .. FormatDiskIO(0, binary) ..
+        ' read#CRLF#Today: ' .. FormatDiskIO(dailyWrite, binary) .. ' write / ' .. FormatDiskIO(dailyRead, binary) ..
+        ' read#CRLF#Click to reset session'
+    variable('DiskWrittenText', text)
+    variable('DiskWrittenTooltip', tip)
+    SKIN:Bang('!UpdateMeter', 'meterLabelWritten')
+    SKIN:Bang('!UpdateMeter', 'meterValueWritten')
+    SKIN:Bang('!Redraw')
 end

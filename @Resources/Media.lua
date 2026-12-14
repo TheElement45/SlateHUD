@@ -35,6 +35,7 @@ local currentDurStr = '00:00'
 local currentShuffle = 0
 local currentRepeat = 0
 local currentCover = ''
+local verifiedCoverPath, verifiedCoverOk, verifiedCoverAt = '', false, 0
 local currentAlbum = ''
 local currentTitle = 'Nothing playing'
 local currentArtist = 'Play music in any app'
@@ -603,8 +604,19 @@ function Update()
     currentRepeat = tonumber(fields.REPEAT) or 0
 
     local cover = fields.COVER or ''
-    local image = cover ~= '' and io.open(cover, 'rb')
-    if image then image:close() else cover = '' end
+    if cover ~= '' then
+        local now = os.time()
+        if cover ~= verifiedCoverPath or not verifiedCoverOk or (now - verifiedCoverAt) >= 30 then
+            local image = io.open(cover, 'rb')
+            verifiedCoverOk = image ~= nil
+            if image then image:close() end
+            verifiedCoverPath = cover
+            verifiedCoverAt = now
+        end
+        if not verifiedCoverOk then cover = '' end
+    else
+        verifiedCoverPath, verifiedCoverOk, verifiedCoverAt = '', false, 0
+    end
     currentCover = cover
 
     local r, g, b = (fields.ACCENT or ''):match('^(%d+),(%d+),(%d+)$')

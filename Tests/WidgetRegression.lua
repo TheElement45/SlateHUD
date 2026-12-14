@@ -436,5 +436,33 @@ function RunWidgetTests(root,scratch)
     check(not present, 'Battery card visible on a desktop')
     power, label, text = DescribeBattery(255, 255, 255, -1, 'Unknown')
     check(text == 'Power unknown', 'Unavailable power state was guessed')
-    print('PASS: Battery charging, full charge, AC limit, lifetime estimate, unavailable time, no battery')
+
+    -- Battery.lua Update() with MeasureBatteryBridge: wattage, health/wear, power mode, CyclePowerMode()
+    measures.measureBattPct = {value = 76, text = '76'}
+    measures.measureBattAC = {value = 0, text = '0'}
+    measures.measureBattStatus = {value = 4, text = '4'}
+    measures.measureBattLife = {value = 7500, text = '02:05'}
+    measures.MeasureBatteryBridge = {
+        value = 1,
+        text = 'PRESENT=1\nDESIGNMWH=50000\nFULLMWH=45000\nHEALTHPCT=90\nWEARPCT=10\nRATEMW=-14200\nPOWERMODE=Balanced\nPOWERKIND=overlay'
+    }
+    Update()
+    check(options.meterValueBattPct.Text == '76% (-14.2 W)', 'Battery wattage formatting failed: ' .. tostring(options.meterValueBattPct.Text))
+    check(options.meterValueBattAC.Text == 'On battery \194\183 Balanced', 'Battery power mode formatting failed: ' .. tostring(options.meterValueBattAC.Text))
+    check(options.meterValueBattHealth.Text == '90% (10% wear)' and options.meterValueBattHealth.FontColor == '#colorText#',
+        'Battery health formatting failed: ' .. tostring(options.meterValueBattHealth.Text))
+
+    measures.MeasureBatteryBridge.text = 'PRESENT=1\nDESIGNMWH=50000\nFULLMWH=28000\nHEALTHPCT=56\nWEARPCT=44\nRATEMW=42500\nPOWERMODE=Performance\nPOWERKIND=overlay'
+    measures.measureBattAC.value = 1
+    measures.measureBattStatus.value = 1
+    Update()
+    check(options.meterValueBattPct.Text == '76% (+42.5 W)', 'Charging wattage formatting failed')
+    check(options.meterValueBattAC.Text == 'Plugged in \194\183 Perf', 'Plugged-in short power mode formatting failed')
+    check(options.meterValueBattHealth.FontColor == '#ColorCrit#', 'High wear did not use ColorCrit')
+
+    local cmdsBefore = #calls
+    CyclePowerMode()
+    check(calls[#calls][1] == '!CommandMeasure' and calls[#calls][2] == 'MeasureBatteryBridge' and calls[#calls][3] == 'powermode cycle',
+        'CyclePowerMode did not dispatch powermode cycle bang')
+    print('PASS: Battery charging, full charge, AC limit, lifetime estimate, unavailable time, no battery, health/wattage/power mode')
 end

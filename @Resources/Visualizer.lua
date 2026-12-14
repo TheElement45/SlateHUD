@@ -121,10 +121,19 @@ local function checkFullscreen(current)
     checkedAt = now
     display = display or dofile(source .. 'DisplayState.lua')
     local monitors, updated, skins = display.read(SKIN:GetVariable('MonitorSnapshotFile',source .. 'Cache/monitors.txt'), now)
-    local external = monitors and display.roles(monitors,
-        SKIN:GetVariable('LayoutExternalId',''):upper(), SKIN:GetVariable('LayoutLaptopId',''):upper())
+    local targetMonitor
+    if monitors then
+        local external, laptop, primary = display.roles(monitors,
+            SKIN:GetVariable('LayoutExternalId',''):upper(), SKIN:GetVariable('LayoutLaptopId',''):upper())
+        local placement = (SKIN:GetVariable('LayoutPlacement', 'auto') or 'auto'):lower()
+        if placement == 'laptop' then
+            targetMonitor = laptop or external or primary
+        else
+            targetMonitor = external or laptop or primary
+        end
+    end
     if fullscreen.active == nil then fullscreen.active = current == 3 end
-    local occupied = display.stabilize(fullscreen, external, updated)
+    local occupied = display.stabilize(fullscreen, targetMonitor, updated)
     if occupied == (current == 3) then return end
     store = store or dofile(source .. 'FileStore.lua')
     local path = modePath(source)

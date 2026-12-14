@@ -48,6 +48,7 @@ partial class SlateHUDHelper
     internal static PlayerPreference ReadPlayerPreference(string cacheFolder)
     {
         string preference = Path.Combine(cacheFolder, "media_player.txt");
+        if (!File.Exists(preference)) return new PlayerPreference();
         for (int attempt = 0; attempt < 3; attempt++)
         {
             try
@@ -125,6 +126,36 @@ partial class SlateHUDHelper
         }
     }
 
+    static Task<bool> WaitHandleAsync(WaitHandle handle, int timeoutMs)
+    {
+        var tcs = new TaskCompletionSource<bool>();
+        object gate = new object();
+        RegisteredWaitHandle reg = null;
+        bool completed = false;
+        reg = ThreadPool.RegisterWaitForSingleObject(handle, delegate(object state, bool timedOut)
+        {
+            RegisteredWaitHandle toUnregister = null;
+            lock (gate)
+            {
+                if (completed) return;
+                completed = true;
+                toUnregister = reg;
+                reg = null;
+            }
+            if (toUnregister != null) { try { toUnregister.Unregister(null); } catch { } }
+            tcs.TrySetResult(!timedOut);
+        }, null, timeoutMs, true);
+        lock (gate)
+        {
+            if (completed && reg != null)
+            {
+                try { reg.Unregister(null); } catch { }
+                reg = null;
+            }
+        }
+        return tcs.Task;
+    }
+
     static async Task MediaLoop()
     {
         GlobalSystemMediaTransportControlsSessionManager mgr = null;
@@ -144,7 +175,7 @@ partial class SlateHUDHelper
                 mgr = null;
                 lastMedia = null;
                 followUp = false;
-                await Task.Run(() => wake.WaitOne(1000));
+                await WaitHandleAsync(wake, 1000);
                 continue;
             }
             bool connected = false;
@@ -173,8 +204,9 @@ partial class SlateHUDHelper
                 lock (artworkLock) { currentCover = activeCoverPath; }
                 CleanupCovers(CoverCacheDir, currentCover, DateTime.UtcNow);
             }
-            int delay = followUp ? 150 : 1000;
-            followUp = await Task.Run(() => wake.WaitOne(delay));
+            bool isPlaying = lastMedia != null && lastMedia.IndexOf("||STATE=1||", StringComparison.Ordinal) >= 0;
+            int delay = followUp ? 150 : (isPlaying ? 1000 : 2000);
+            followUp = await WaitHandleAsync(wake, delay);
         }
     }
 
@@ -335,6 +367,11 @@ partial class SlateHUDHelper
 
     static GlobalSystemMediaTransportControlsSession SelectBestSession(GlobalSystemMediaTransportControlsSessionManager mgr)
     {
+        return SelectBestSession(mgr, ReadPlayerPreference(CacheDir));
+    }
+
+    static GlobalSystemMediaTransportControlsSession SelectBestSession(GlobalSystemMediaTransportControlsSessionManager mgr, PlayerPreference pref)
+    {
         var sessions = mgr.GetSessions();
         if (sessions == null || sessions.Count == 0) return mgr.GetCurrentSession();
         var current = mgr.GetCurrentSession();
@@ -352,7 +389,7 @@ partial class SlateHUDHelper
                 IsCurrent = current != null && string.Equals(id, current.SourceAppUserModelId, StringComparison.OrdinalIgnoreCase)
             };
         }
-        int best = ChooseSessionIndex(candidates, ReadPlayerPreference(CacheDir));
+        int best = ChooseSessionIndex(candidates, pref);
         return best >= 0 && best < sessions.Count ? sessions[best] : (current ?? sessions[0]);
     }
 
@@ -374,7 +411,8 @@ partial class SlateHUDHelper
     static async Task<string> BuildMediaStatus(GlobalSystemMediaTransportControlsSessionManager mgr)
     {
         if (mgr == null) return NoTrack;
-        var session = SelectBestSession(mgr);
+        PlayerPreference pref = ReadPlayerPreference(CacheDir);
+        var session = SelectBestSession(mgr, pref);
         TrackMediaSession(session);
         if (session == null) return NoTrack;
 
@@ -527,7 +565,6 @@ partial class SlateHUDHelper
         }
         if (triggerOnline) TriggerOnlineArtworkLookup(title, artist, trackKey);
 
-        PlayerPreference pref = ReadPlayerPreference(CacheDir);
         bool isLocked = pref.Locked && !string.IsNullOrEmpty(pref.Id) &&
                         string.Equals(pref.Id, player, StringComparison.OrdinalIgnoreCase);
         var allSessions = mgr.GetSessions();
@@ -740,7 +777,8 @@ partial class SlateHUDHelper
         return cmd == "playpause" || cmd == "next" || cmd == "prev" || cmd == "seek" ||
                cmd == "shuffle" || cmd == "repeat" ||
                cmd == "nextplayer" || cmd == "lockplayer" || cmd == "resetplayer" ||
-               cmd == "refetchcover" || cmd == "selectplayer" || cmd == "focusplayer";
+               cmd == "refetchcover" || cmd == "selectplayer" || cmd == "focusplayer" ||
+               cmd == "powermode";
     }
 
     static async Task<ControlResult> ExecuteControlCoreAsync(string[] args)
@@ -755,6 +793,24 @@ partial class SlateHUDHelper
             ? (ReadSharedStream(SharedMemoryTarget, "media.txt") ?? ReadTextSafe(mediaPath))
             : ReadTextSafe(mediaPath);
 
+        if (cmd == "powermode")
+        {
+            string target = args.Length > 1 ? args[1] : "cycle";
+            string applied;
+            if (!TrySetPowerMode(target, out applied))
+                return new ControlResult { Ok = false, Message = "MEDIA:ERROR Could not switch Windows power mode" };
+            batteryDirty = true;
+            try
+            {
+                bool battPresent;
+                string battBody = ReadBatterySnapshotBody(out battPresent);
+                if (!string.IsNullOrEmpty(battBody))
+                    WriteFast(Path.Combine(CacheDir, "battery.txt"),
+                        "UPDATED=" + UnixSeconds(DateTimeOffset.UtcNow).ToString(CultureInfo.InvariantCulture) + "\n" + battBody);
+            }
+            catch { }
+            return new ControlResult { Ok = true, Message = "OK" };
+        }
         if (cmd == "refetchcover")
         {
             if (!RequestCoverRefresh(CoverRefreshName, MediaWakeName))
@@ -950,8 +1006,7 @@ partial class SlateHUDHelper
                 if (line != null && line.Length > PipeMaxLineLength) return;
 
                 string reply = await ExecutePipeCommandAsync(line, pipeName);
-                var utf8NoBom = new UTF8Encoding(false);
-                using (var writer = new StreamWriter(server, utf8NoBom, 512, true))
+                using (var writer = new StreamWriter(server, Utf8NoBom, 512, true))
                 {
                     writer.NewLine = "\n";
                     writer.WriteLine(reply);
@@ -1024,8 +1079,7 @@ partial class SlateHUDHelper
             using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.None))
             {
                 client.Connect(connectTimeoutMs);
-                var utf8NoBom = new UTF8Encoding(false);
-                using (var writer = new StreamWriter(client, utf8NoBom, 512, true))
+                using (var writer = new StreamWriter(client, Utf8NoBom, 512, true))
                 using (var reader = new StreamReader(client, Encoding.UTF8, false, 512, true))
                 {
                     writer.NewLine = "\n";

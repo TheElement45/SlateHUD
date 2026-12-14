@@ -15,6 +15,28 @@ function DescribeBattery(percent, ac, status, seconds, formatted)
     return 'Unavailable', 'Status', 'Power unknown', true
 end
 
+function ParseBatterySnapshot(raw)
+    if type(raw) ~= 'string' or raw == '' then return nil end
+    local info = {}
+    for line in raw:gmatch('[^\r\n]+') do
+        local k, v = line:match('^([A-Z]+)=(.*)$')
+        if k then info[k] = v end
+    end
+    return info
+end
+
+local function shortPowerMode(mode)
+    if mode == 'Efficiency' then return 'Eff' end
+    if mode == 'Performance' then return 'Perf' end
+    return mode
+end
+
+local function formatWatts(rateMw)
+    local mw = tonumber(rateMw)
+    if not mw or math.abs(mw) < 100 then return nil end
+    return string.format('%+.1f W', mw / 1000)
+end
+
 local visible, blurType
 local options, fill, iconFill = {}, nil, nil
 local function option(meter, key, value)
@@ -45,13 +67,52 @@ function Update()
         syncBlur(present)
         visible = present
     end
-    option('meterValueBattAC', 'Text', power)
+
+    local bridge = SKIN.GetMeasure and SKIN:GetMeasure('MeasureBatteryBridge')
+    local snap = ParseBatterySnapshot(bridge and bridge:GetStringValue() or '')
+
+    local mode = snap and snap.POWERMODE or ''
+    local powerText = power
+    if mode ~= '' then
+        local short = power == 'Plugged in' and shortPowerMode(mode) or mode
+        powerText = power .. ' \194\183 ' .. short
+        local modeTip = 'Power mode: ' .. mode .. '#CRLF#Click to cycle Efficiency / Balanced / Performance'
+        option('meterLabelBattAC', 'ToolTipText', modeTip)
+        option('meterValueBattAC', 'ToolTipText', modeTip)
+    else
+        option('meterLabelBattAC', 'ToolTipText', 'Click to switch Windows Power Mode')
+        option('meterValueBattAC', 'ToolTipText', 'Click to switch Windows Power Mode')
+    end
+    option('meterValueBattAC', 'Text', powerText)
     option('meterLabelBattLife', 'Text', label)
     option('meterValueBattLife', 'Text', value)
+
     -- Low charge while connected is different from a critical discharge.
     local percent = SKIN:GetMeasure('measureBattPct'):GetValue()
     local valid = percent >= 0 and percent <= 100
-    option('meterValueBattPct', 'Text', valid and string.format('%.0f%%', percent) or 'Unavailable')
+    local watts = snap and formatWatts(snap.RATEMW) or nil
+    local pctText = valid and string.format('%.0f%%', percent) or 'Unavailable'
+    if valid and watts then pctText = pctText .. ' (' .. watts .. ')' end
+    option('meterValueBattPct', 'Text', pctText)
+
+    local healthPct = snap and tonumber(snap.HEALTHPCT) or -1
+    local wearPct = snap and tonumber(snap.WEARPCT) or -1
+    if healthPct and healthPct >= 0 and wearPct and wearPct >= 0 then
+        option('meterValueBattHealth', 'Text', string.format('%d%% (%d%% wear)', healthPct, wearPct))
+        local healthColor = '#colorText#'
+        if wearPct >= 40 then healthColor = '#ColorCrit#'
+        elseif wearPct >= 25 then healthColor = '#ColorWarn#' end
+        option('meterValueBattHealth', 'FontColor', healthColor)
+        local designWh = (tonumber(snap.DESIGNMWH) or 0) / 1000
+        local fullWh = (tonumber(snap.FULLMWH) or 0) / 1000
+        local hTip = string.format('Design: %.1f Wh | Full: %.1f Wh | Wear: %d%%', designWh, fullWh, wearPct)
+        option('meterLabelBattHealth', 'ToolTipText', hTip)
+        option('meterValueBattHealth', 'ToolTipText', hTip)
+    else
+        option('meterValueBattHealth', 'Text', 'Unavailable')
+        option('meterValueBattHealth', 'FontColor', '#ColorMuted#')
+    end
+
     local nextFill = valid and tostring(percent) or '0'
     if fill ~= nextFill then
         fill = nextFill
@@ -71,4 +132,8 @@ function Update()
         SKIN:Bang('!SetVariable', 'BatteryFillColor', iconFill)
     end
     return 0
+end
+
+function CyclePowerMode()
+    SKIN:Bang('!CommandMeasure', 'MeasureBatteryBridge', 'powermode cycle')
 end

@@ -1,8 +1,13 @@
 -- WebParser handles periodic requests; failures back off independently per family.
 local failures, identity, pingReady, pingStarted, lastRefresh
 local providers, selected, attempted, pending
-local pingEnabled, ctxMenu
+local pingEnabled, ctxMenu, fileStore
 local downPeak, upPeak, lastDownPeak, lastUpPeak, lastCeilings, copyFlash
+local pingSamples, lastJitterSuffix, lastPingTooltip
+local sessionRx, sessionTx, dailyRx, dailyTx, usageDate, lastUsageSave, lastDataText, lastDataTooltip
+local savedDailyRx, savedDailyTx, savedUsageDate, resolvedUsagePath, legacyUsagePath = 0, 0, nil, nil, nil
+local USAGE_SAVE_INTERVAL, USAGE_DIRTY_BYTES = 300, 1024
+local lastVpnDnsLabel, lastVpnDnsText, lastVpnDnsTooltip, lastVpnActive
 local scriptDir = type(debug) == 'table' and debug.getinfo and (debug.getinfo(1, 'S').source:match('^@?(.*[/\\])') or '') or ''
 
 local function set(name, value)
@@ -67,14 +72,114 @@ local function contextMenu()
     return ctxMenu
 end
 
+local function store()
+    if not fileStore then
+        local base = scriptDir ~= '' and scriptDir or SKIN:GetVariable('@', '')
+        fileStore = dofile(base .. 'FileStore.lua')
+    end
+    return fileStore
+end
+
+local function canWriteUsageTarget(target)
+    local existing = io.open(target, 'rb')
+    if existing then existing:close(); return true end
+    local probe = target .. '.probe'
+    local file = io.open(probe, 'wb')
+    if file then
+        file:close()
+        os.remove(probe)
+        return true
+    end
+    return false
+end
+
+local function usageFilePath()
+    if resolvedUsagePath then return resolvedUsagePath end
+    local custom = SKIN and SKIN.GetVariable and SKIN:GetVariable('NetUsageFile', '') or ''
+    if custom ~= '' then
+        resolvedUsagePath = custom
+        legacyUsagePath = nil
+        return resolvedUsagePath
+    end
+    local base = SKIN:GetVariable('@', '')
+    if base == '' then base = scriptDir end
+    legacyUsagePath = base .. 'Cache/net-usage.txt'
+    if not base:find('.scratch-', 1, true) then
+        local localApp = os.getenv('LOCALAPPDATA')
+        if localApp and localApp ~= '' then
+            local target = localApp .. '\\SlateHUD\\Cache\\net-usage.txt'
+            if canWriteUsageTarget(target) then
+                resolvedUsagePath = target
+                return resolvedUsagePath
+            end
+        end
+    end
+    resolvedUsagePath = legacyUsagePath
+    return resolvedUsagePath
+end
+
+local function formatBytes(bytes)
+    local b = math.max(0, tonumber(bytes) or 0)
+    if b >= 1073741824 then return string.format('%.2f GB', b / 1073741824) end
+    if b >= 1048576 then return string.format('%.1f MB', b / 1048576) end
+    if b >= 1024 then return string.format('%.0f KB', b / 1024) end
+    return '0.0 MB'
+end
+
+local function loadDailyUsage()
+    local today = os.date('%Y-%m-%d')
+    usageDate = today
+    dailyRx, dailyTx = 0, 0
+    local primary = usageFilePath()
+    local raw = store().read(primary)
+    if (not raw or raw == '') and legacyUsagePath and legacyUsagePath ~= primary then
+        raw = store().read(legacyUsagePath)
+    end
+    if raw and raw ~= '' then
+        local savedDate = raw:match('DATE=([^\r\n]+)')
+        if savedDate == today then
+            dailyRx = tonumber(raw:match('RX=([%d.]+)')) or 0
+            dailyTx = tonumber(raw:match('TX=([%d.]+)')) or 0
+        end
+    end
+    savedDailyRx, savedDailyTx, savedUsageDate = dailyRx, dailyTx, usageDate
+end
+
+local function saveDailyUsage(now)
+    local target = usageFilePath()
+    local dateStr = usageDate or os.date('%Y-%m-%d')
+    local body = string.format('DATE=%s\nRX=%.0f\nTX=%.0f\n', dateStr, dailyRx or 0, dailyTx or 0)
+    if store().write(target, body) then
+        savedDailyRx, savedDailyTx, savedUsageDate = dailyRx or 0, dailyTx or 0, dateStr
+        lastUsageSave = now
+        if legacyUsagePath and legacyUsagePath ~= target then
+            os.remove(legacyUsagePath)
+        end
+    end
+end
+
+function FlushUsage()
+    local dateStr = usageDate or os.date('%Y-%m-%d')
+    if dateStr ~= savedUsageDate or
+        math.floor(dailyRx or 0) ~= math.floor(savedDailyRx or 0) or
+        math.floor(dailyTx or 0) ~= math.floor(savedDailyTx or 0) then
+        saveDailyUsage(os.time())
+    end
+end
+
 local function syncContextMenu()
     contextMenu().syncSuite(SKIN)
     local hist = SKIN:GetVariable('NetHistory', '0') == '1' and 'On' or 'Off'
     local ping = SKIN:GetVariable('NetPingEnabled', '0') == '1' and 'On' or 'Off'
     local scaleMode = SKIN:GetVariable('NetAutoScale', '1') == '1' and 'Auto' or 'Fixed'
+    local host = SKIN:GetVariable('NetPingHost', SKIN:GetVariable('pingHost', '1.1.1.1'))
+    local pingTitle = 'Ping target: ' .. host
+    if #pingTitle > 30 then pingTitle = pingTitle:sub(1, 27) .. '...' end
     SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle20', 'Toggle traffic history (' .. hist .. ')')
     SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle21', 'Toggle ping monitoring (' .. ping .. ')')
     SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle22', 'Switch traffic scale (' .. scaleMode .. ')')
+    SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle23', pingTitle)
+    SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle24', 'Reset session data')
 end
 
 function UpdateTrafficPeak(currentBytes, prevPeak, fixedLimit, autoScale, floorBytes)
@@ -135,9 +240,18 @@ function Initialize()
     end
     identity, pingReady, lastRefresh = nil, false, nil
     downPeak, upPeak, lastDownPeak, lastUpPeak, lastCeilings, copyFlash = 10240, 10240, nil, nil, nil, {}
+    pingSamples, lastJitterSuffix, lastPingTooltip = {}, '', nil
+    resolvedUsagePath, legacyUsagePath = nil, nil
+    sessionRx, sessionTx, lastUsageSave, lastDataText, lastDataTooltip = 0, 0, os.time(), nil, nil
+    lastVpnDnsLabel, lastVpnDnsText, lastVpnDnsTooltip, lastVpnActive = nil, nil, nil, nil
+    loadDailyUsage()
     pingEnabled = SKIN:GetVariable('NetPingEnabled', '1') == '1'
     pingStarted = pingEnabled and os.time() or nil
     set('NetScaleText', SKIN:GetVariable('NetAutoScale', '1') == '1' and 'Auto' or 'Fixed')
+    set('NetPingJitterSuffix', '')
+    local host = SKIN:GetVariable('NetPingHost', SKIN:GetVariable('pingHost', '1.1.1.1'))
+    set('pingHost', host)
+    set('NetPingTooltip', 'Latency to ' .. host .. ' | Click to switch target')
     syncContextMenu()
 end
 
@@ -272,10 +386,189 @@ function TogglePing()
     SKIN:Bang('!Refresh')
 end
 
+function CyclePingHost()
+    local current = SKIN:GetVariable('NetPingHost', SKIN:GetVariable('pingHost', '1.1.1.1'))
+    local custom = SKIN:GetVariable('NetPingCustomHost', ''):match('^%s*(.-)%s*$') or ''
+    local hosts = {'1.1.1.1', '8.8.8.8'}
+    if custom ~= '' and custom ~= '1.1.1.1' and custom ~= '8.8.8.8' then
+        hosts[#hosts + 1] = custom
+    end
+    local nextHost = hosts[1]
+    for i, h in ipairs(hosts) do
+        if h == current then
+            nextHost = hosts[i % #hosts + 1]
+            break
+        end
+    end
+    SKIN:Bang('!WriteKeyValue', 'Variables', 'NetPingHost', nextHost, userSettingsPath())
+    set('NetPingHost', nextHost)
+    set('pingHost', nextHost)
+    pingSamples = {}
+    lastJitterSuffix = ''
+    set('NetPingJitterSuffix', '')
+    set('NetPingTooltip', 'Latency to ' .. nextHost .. ' | Click to switch target')
+    lastPingTooltip = 'Latency to ' .. nextHost .. ' | Click to switch target'
+    SKIN:Bang('!SetOption', 'meterPingLabel', 'Text', 'Ping (' .. nextHost .. ')')
+    SKIN:Bang('!SetOption', 'measurePing', 'DestAddress', nextHost)
+    syncContextMenu()
+    if pingEnabled then
+        set('NetPingText', 'Checking...')
+        SKIN:Bang('!SetOption', 'meterPingValue', 'FontColor', SKIN:GetVariable('colorText'))
+        pingReady, pingStarted = false, os.time()
+        SKIN:Bang('!SetOption', 'measurePing', 'UpdateRate', '1')
+        SKIN:Bang('!UpdateMeasure', 'measurePing')
+    end
+    render()
+end
+
+function ResetSessionData()
+    sessionRx, sessionTx = 0, 0
+    local sessStr = formatBytes(0)
+    local dayStr = formatBytes((dailyRx or 0) + (dailyTx or 0))
+    local text = sessStr .. ' / ' .. dayStr
+    lastDataText = text
+    set('NetDataText', text)
+    local tip = 'Session: ' .. sessStr .. ' | Today: ' .. dayStr .. ' | Click to reset session'
+    lastDataTooltip = tip
+    set('NetDataTooltip', tip)
+    render()
+end
+
+local function updateDataUsage(now)
+    local netInMeasure = SKIN:GetMeasure('measureNetIn')
+    local netOutMeasure = SKIN:GetMeasure('measureNetOut')
+    local rx = math.max(0, netInMeasure and netInMeasure:GetValue() or 0)
+    local tx = math.max(0, netOutMeasure and netOutMeasure:GetValue() or 0)
+
+    local today = os.date('%Y-%m-%d')
+    if usageDate ~= today then
+        usageDate = today
+        dailyRx, dailyTx = 0, 0
+        saveDailyUsage(now)
+    end
+
+    sessionRx = (sessionRx or 0) + rx
+    sessionTx = (sessionTx or 0) + tx
+    dailyRx = (dailyRx or 0) + rx
+    dailyTx = (dailyTx or 0) + tx
+
+    local dirtyDelta = ((dailyRx or 0) - (savedDailyRx or 0)) + ((dailyTx or 0) - (savedDailyTx or 0))
+    if usageDate ~= savedUsageDate or
+        ((not lastUsageSave or now - lastUsageSave >= USAGE_SAVE_INTERVAL) and dirtyDelta >= USAGE_DIRTY_BYTES) then
+        saveDailyUsage(now)
+    end
+
+    local sessTotal = sessionRx + sessionTx
+    local dayTotal = dailyRx + dailyTx
+    local sessStr = formatBytes(sessTotal)
+    local dayStr = formatBytes(dayTotal)
+    local text = sessStr .. ' / ' .. dayStr
+    if lastDataText ~= text then
+        lastDataText = text
+        set('NetDataText', text)
+    end
+    local tip = 'Session: ' .. formatBytes(sessionRx) .. ' down / ' .. formatBytes(sessionTx) ..
+        ' up#CRLF#Today: ' .. formatBytes(dailyRx) .. ' down / ' .. formatBytes(dailyTx) ..
+        ' up#CRLF#Click to reset session'
+    if lastDataTooltip ~= tip then
+        lastDataTooltip = tip
+        set('NetDataTooltip', tip)
+    end
+end
+
+local function updateVpnDns()
+    local bridge = SKIN.GetMeasure and SKIN:GetMeasure('MeasureNetworkBridge')
+    local raw = bridge and bridge:GetStringValue() or ''
+    if raw == '' then
+        if lastVpnDnsLabel ~= 'DNS' then
+            lastVpnDnsLabel = 'DNS'
+            set('NetVpnDnsLabel', 'DNS')
+        end
+        if lastVpnDnsText ~= 'System' then
+            lastVpnDnsText = 'System'
+            set('NetVpnDnsText', 'System')
+        end
+        return
+    end
+    local vpn = raw:match('VPN=([^\r\n]+)') == '1'
+    local vpnName = raw:match('VPNNAME=([^\r\n]*)') or ''
+    local dns = raw:match('DNS=([^\r\n]*)') or ''
+    local dnsRaw = raw:match('DNSRAW=([^\r\n]*)') or ''
+
+    local label = vpn and 'VPN / DNS' or 'DNS'
+    local text
+    if vpn then
+        local vLabel = vpnName ~= '' and vpnName or 'VPN'
+        text = dns ~= '' and (vLabel .. ' \194\183 ' .. dns) or vLabel
+    else
+        text = dns ~= '' and dns or 'System'
+    end
+    local tip = (vpn and ('VPN: ' .. (vpnName ~= '' and vpnName or 'Active') .. '#CRLF#') or 'VPN: Not detected#CRLF#') ..
+        'DNS: ' .. (dnsRaw ~= '' and dnsRaw or (dns ~= '' and dns or 'System'))
+
+    if lastVpnDnsLabel ~= label then
+        lastVpnDnsLabel = label
+        set('NetVpnDnsLabel', label)
+    end
+    if lastVpnDnsText ~= text then
+        lastVpnDnsText = text
+        set('NetVpnDnsText', text)
+    end
+    if lastVpnDnsTooltip ~= tip then
+        lastVpnDnsTooltip = tip
+        set('NetVpnDnsTooltip', tip)
+    end
+    if lastVpnActive ~= vpn then
+        lastVpnActive = vpn
+        local color = vpn and SKIN:GetVariable('ColorAccent', '#ColorAccent#') or SKIN:GetVariable('colorText', '#colorText#')
+        SKIN:Bang('!SetOption', 'meterVpnDnsValue', 'FontColor', color)
+    end
+end
+
+local function recordPingSample(ok, rtt)
+    pingSamples = pingSamples or {}
+    pingSamples[#pingSamples + 1] = {ok = ok, rtt = rtt}
+    if #pingSamples > 12 then
+        table.remove(pingSamples, 1)
+    end
+    local total, lost = #pingSamples, 0
+    local deltaSum, deltaCount = 0, 0
+    local prevRtt = nil
+    for _, s in ipairs(pingSamples) do
+        if s.ok then
+            if prevRtt ~= nil then
+                deltaSum = deltaSum + math.abs(s.rtt - prevRtt)
+                deltaCount = deltaCount + 1
+            end
+            prevRtt = s.rtt
+        else
+            lost = lost + 1
+            prevRtt = nil
+        end
+    end
+    local jitter = deltaCount > 0 and math.floor((deltaSum / deltaCount) + 0.5) or nil
+    local lossPct = total > 0 and math.floor((lost / total) * 100 + 0.5) or 0
+    local suffix = jitter and (' \194\183 \194\177' .. tostring(jitter)) or ''
+    if lastJitterSuffix ~= suffix then
+        lastJitterSuffix = suffix
+        set('NetPingJitterSuffix', suffix)
+    end
+    local host = SKIN:GetVariable('NetPingHost', SKIN:GetVariable('pingHost', '1.1.1.1'))
+    local tip = 'Target: ' .. host ..
+        (jitter and (' | Jitter: \194\177' .. jitter .. ' ms') or '') ..
+        ' | Loss: ' .. lossPct .. '%#CRLF#Click to switch target'
+    if lastPingTooltip ~= tip then
+        lastPingTooltip = tip
+        set('NetPingTooltip', tip)
+    end
+end
+
 function Update()
+    local now = os.time()
     syncTrafficScale(false)
+    updateDataUsage(now)
+    updateVpnDns()
     if copyFlash then
-        local now = os.time()
         local restored = false
         for meter, expires in pairs(copyFlash) do
             if now >= expires then
@@ -304,10 +597,12 @@ function Update()
         if value < 0 or value >= 2001 then
             set('NetPingText', 'Timeout')
             color = 'ColorCrit'
+            recordPingSample(false, 0)
         else
             set('NetPingText', string.format('%.0f ms', value))
             if value >= tonumber(SKIN:GetVariable('CritPing', '150')) then color = 'ColorCrit'
             elseif value >= tonumber(SKIN:GetVariable('WarnPing', '80')) then color = 'ColorWarn' end
+            recordPingSample(true, value)
         end
         SKIN:Bang('!SetOption', 'meterPingValue', 'FontColor', SKIN:GetVariable(color))
         SKIN:Bang('!SetOption', 'measurePing', 'UpdateRate', '5')
@@ -317,6 +612,7 @@ function Update()
         set('NetPingText', 'Unavailable')
         SKIN:Bang('!SetOption', 'meterPingValue', 'FontColor', SKIN:GetVariable('ColorCrit'))
         SKIN:Bang('!SetOption', 'measurePing', 'UpdateRate', '5')
+        recordPingSample(false, 0)
         pingStarted = nil
     end
     return 0

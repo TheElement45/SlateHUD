@@ -15,7 +15,7 @@
 namespace {
 
 const wchar_t* kSharedMemoryName = L"Local\\SlateHUDHelper.SharedState";
-const wchar_t* kPluginActiveEventName = L"Local\\SlateHUDHelper.PluginActive";
+const wchar_t* kPluginActiveEventName = L"Local\\SlateHUDHelper.PluginActive.v2";
 const wchar_t* kPipeName = L"\\\\.\\pipe\\SlateHUDHelper.Pipe";
 const wchar_t* kMediaWakeName = L"Local\\SlateHUDHelper.MediaWake";
 
@@ -41,11 +41,11 @@ void ReleasePluginActiveMarker() {
 }
 
 const uint32_t kSharedMagic = 0x53485544u; // "SHUD"
-const uint32_t kSharedVersion = 1u;
-const int32_t kSharedSlotCount = 5;
+const uint32_t kSharedVersion = 2u;
+const int32_t kSharedSlotCount = 7;
 const size_t kSharedHeaderBytes = 64;
-const size_t kSharedSlotStride = 12288;
-const int32_t kSharedMaxPayloadBytes = 12272;
+const size_t kSharedSlotStride = 8192;
+const int32_t kSharedMaxPayloadBytes = 8176;
 const size_t kSharedTotalBytes = 65536;
 
 enum RmGetType {
@@ -95,6 +95,9 @@ struct MeasureData {
     void* rm = nullptr;
     int slotIndex = -1;
     bool hasUpdated = false;
+    bool hasSharedSeq = false;
+    uint32_t lastSeq = 0u;
+    uint32_t lastWriterGen = 0u;
     HANDLE hMap = nullptr;
     const uint8_t* pView = nullptr;
     std::wstring fallbackPath;
@@ -137,6 +140,8 @@ int ParseSlotIndex(const std::wstring& streamName) {
     if (s == L"gpu" || s == L"gpu.txt") return 2;
     if (s == L"monitors" || s == L"monitors.txt") return 3;
     if (s == L"helperhealth" || s == L"helper-health" || s == L"helper-health.txt") return 4;
+    if (s == L"network" || s == L"network.txt") return 5;
+    if (s == L"battery" || s == L"battery.txt") return 6;
     return -1;
 }
 
@@ -158,19 +163,35 @@ std::string WideToUtf8(const std::wstring& wide) {
     return out;
 }
 
-bool TryReadSharedMemory(MeasureData* m, std::string& outUtf8) {
-    if (!m || m->slotIndex < 0 || m->slotIndex >= kSharedSlotCount) return false;
+bool TryReadSharedMemory(MeasureData* m, std::string& outUtf8, bool& unchanged) {
+    unchanged = false;
+    if (!m || m->slotIndex < 0 || m->slotIndex >= kSharedSlotCount) {
+        if (m) {
+            m->hasSharedSeq = false;
+            m->lastSeq = 0u;
+            m->lastWriterGen = 0u;
+        }
+        return false;
+    }
 
     if (!m->pView) {
         if (!m->hMap) {
             m->hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, kSharedMemoryName);
-            if (!m->hMap) return false;
+            if (!m->hMap) {
+                m->hasSharedSeq = false;
+                m->lastSeq = 0u;
+                m->lastWriterGen = 0u;
+                return false;
+            }
         }
         m->pView = reinterpret_cast<const uint8_t*>(
             MapViewOfFile(m->hMap, FILE_MAP_READ, 0, 0, kSharedTotalBytes));
         if (!m->pView) {
             CloseHandle(m->hMap);
             m->hMap = nullptr;
+            m->hasSharedSeq = false;
+            m->lastSeq = 0u;
+            m->lastWriterGen = 0u;
             return false;
         }
     }
@@ -179,9 +200,13 @@ bool TryReadSharedMemory(MeasureData* m, std::string& outUtf8) {
     if (header[0] != kSharedMagic || header[1] != kSharedVersion ||
         static_cast<int32_t>(header[2]) < kSharedSlotCount ||
         static_cast<size_t>(header[3]) != kSharedSlotStride) {
+        m->hasSharedSeq = false;
+        m->lastSeq = 0u;
+        m->lastWriterGen = 0u;
         return false;
     }
 
+    uint32_t writerGen = header[4];
     const size_t slotOffset = kSharedHeaderBytes + static_cast<size_t>(m->slotIndex) * kSharedSlotStride;
     const volatile uint32_t* pSeq = reinterpret_cast<const volatile uint32_t*>(m->pView + slotOffset);
     const volatile int32_t* pLen = reinterpret_cast<const volatile int32_t*>(m->pView + slotOffset + 4);
@@ -190,7 +215,17 @@ bool TryReadSharedMemory(MeasureData* m, std::string& outUtf8) {
     for (int attempt = 0; attempt < 8; attempt++) {
         uint32_t seq1 = *pSeq;
         MemoryBarrier();
-        if (seq1 == 0u) return false;
+        if (seq1 == 0u) {
+            m->hasSharedSeq = false;
+            m->lastSeq = 0u;
+            m->lastWriterGen = 0u;
+            return false;
+        }
+        if (attempt == 0 && m->hasSharedSeq && writerGen != 0u && writerGen == m->lastWriterGen &&
+            (seq1 & 1u) == 0u && seq1 == m->lastSeq && header[4] == writerGen) {
+            unchanged = true;
+            return true;
+        }
         if ((seq1 & 1u) != 0u) {
             Sleep(0);
             continue;
@@ -206,9 +241,15 @@ bool TryReadSharedMemory(MeasureData* m, std::string& outUtf8) {
         uint32_t seq2 = *pSeq;
         if (seq1 == seq2) {
             outUtf8.swap(buf);
+            m->lastSeq = seq1;
+            m->lastWriterGen = writerGen;
+            m->hasSharedSeq = (writerGen != 0u);
             return true;
         }
     }
+    m->hasSharedSeq = false;
+    m->lastSeq = 0u;
+    m->lastWriterGen = 0u;
     return false;
 }
 
@@ -437,6 +478,9 @@ __declspec(dllexport) void Reload(void* data, void* rm, double* /*maxValue*/) {
         }
     }
     measure->slotIndex = ParseSlotIndex(streamName);
+    measure->hasSharedSeq = false;
+    measure->lastSeq = 0u;
+    measure->lastWriterGen = 0u;
 }
 
 __declspec(dllexport) double Update(void* data) {
@@ -445,11 +489,16 @@ __declspec(dllexport) double Update(void* data) {
     measure->hasUpdated = true;
 
     std::string utf8;
-    if (!TryReadSharedMemory(measure, utf8)) {
-        if (!TryReadDiskFallback(measure->fallbackPath, utf8)) {
-            measure->cachedText.clear();
-            return 0.0;
+    bool unchanged = false;
+    if (TryReadSharedMemory(measure, utf8, unchanged)) {
+        if (!unchanged) {
+            measure->cachedText = Utf8ToWide(utf8);
         }
+        return measure->cachedText.empty() ? 0.0 : 1.0;
+    }
+    if (!TryReadDiskFallback(measure->fallbackPath, utf8)) {
+        measure->cachedText.clear();
+        return 0.0;
     }
     measure->cachedText = Utf8ToWide(utf8);
     return measure->cachedText.empty() ? 0.0 : 1.0;

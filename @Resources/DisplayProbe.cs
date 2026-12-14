@@ -98,6 +98,30 @@ static class DisplayProbe
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern uint GetWindowStyle(IntPtr window, int index);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out uint value, int size);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect value, int size);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, uint processId);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder exeName, ref uint size);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] static extern bool CloseHandle(IntPtr handle);
+
+    static string QueryProcessBaseName(uint pid)
+    {
+        if (pid == 0) return "";
+        IntPtr hProc = OpenProcess(0x1000u, false, pid);
+        if (hProc == IntPtr.Zero) return "";
+        try
+        {
+            var sb = new StringBuilder(260);
+            uint size = (uint)sb.Capacity;
+            if (!QueryFullProcessImageName(hProc, 0u, sb, ref size) || size == 0) return "";
+            string full = sb.ToString(0, (int)size);
+            int slash = full.LastIndexOf('\\');
+            string name = slash >= 0 ? full.Substring(slash + 1) : full;
+            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                name = name.Substring(0, name.Length - 4);
+            return name;
+        }
+        catch { return ""; }
+        finally { CloseHandle(hProc); }
+    }
 
     class Display
     {
@@ -170,16 +194,14 @@ static class DisplayProbe
             Math.Abs(frame.Bottom - monitor.Bottom) <= edgeTolerance;
     }
 
-    static bool Fullscreen(IntPtr window, Rect monitor, StringBuilder className)
+    static bool Fullscreen(IntPtr window, Rect monitor, string cls)
     {
         Rect frame;
         if (DwmGetWindowAttribute(window, 9, out frame, 16) != 0 && !GetWindowRect(window, out frame)) return false;
         if (!CoversMonitor(frame, monitor)) return false;
         uint cloaked;
         if (DwmGetWindowAttribute(window, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
-        className.Clear();
-        GetClassName(window, className, className.Capacity);
-        switch (className.ToString())
+        switch (cls)
         {
             case "Progman": case "WorkerW": case "Shell_TrayWnd": case "Shell_SecondaryTrayWnd":
             case "RainmeterMeterWindow":
@@ -214,12 +236,7 @@ static class DisplayProbe
         if (IsCaptureOverlay(cls, "")) return true;
         uint pid;
         GetWindowThreadProcessId(window, out pid);
-        try {
-            using (var process = System.Diagnostics.Process.GetProcessById((int)pid))
-                return IsCaptureOverlay(cls, process.ProcessName);
-        } catch (ArgumentException) { return false; }
-        catch (System.ComponentModel.Win32Exception) { return false; }
-        catch (InvalidOperationException) { return false; }
+        return IsCaptureOverlay(cls, QueryProcessBaseName(pid));
     }
 
     internal static bool InspectWindow(IntPtr window, IntPtr shell, bool visible, string cls, uint rainmeterPid,
@@ -294,7 +311,7 @@ static class DisplayProbe
             {
                 if (window == shell) return true;
                 bool visible = IsWindowVisible(window);
-                if (!visible && rainmeterPid == 0) return true;
+                if (!visible && (rainmeterPid == 0 || getOwnerPid(window) != rainmeterPid)) return true;
                 className.Clear();
                 GetClassName(window, className, className.Capacity);
                 string cls = className.ToString();
@@ -304,7 +321,7 @@ static class DisplayProbe
                 Display display;
                 if (displays.TryGetValue(MonitorFromWindow(window, 0), out display)) {
                     if (CaptureOverlay(window, cls, display.Info.Bounds)) capturing = true;
-                    else if (!display.Occupied) display.Occupied = Fullscreen(window, display.Info.Bounds, className);
+                    else if (!display.Occupied) display.Occupied = Fullscreen(window, display.Info.Bounds, cls);
                 }
                 return true;
             }, IntPtr.Zero);

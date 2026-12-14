@@ -58,7 +58,7 @@ ColorCheckboxEmpty=255,255,255,65
 ; --- Card & layout geometry (logical pixels before UiScale) ---
 StatCardW=222
 StatCardH=168
-BatteryCardH=110
+BatteryCardH=126
 WideCardW=320
 MediaCardH=140
 VisualizerCardH=44
@@ -75,6 +75,8 @@ disk3=E:
 ; --- Network (see README.md: Network Widget) ---
 ; 1 = show ping latency to pingHost, 0 = hidden (toggle via Network right-click menu)
 NetPingEnabled=0
+NetPingHost=1.1.1.1
+NetPingCustomHost=
 ; WAN IPv4 shown on the desktop: measureIPMasked = hidden (hover to reveal), measureIP = always visible
 NetIPDisplay=measureIPMasked
 ; 1 = bars scale to observed peak traffic; 0 = use the fixed limits below.
@@ -157,6 +159,8 @@ SysHistory=0
 ; System sensor provider: auto (NVML GPU + HWiNFO -> MSI Afterburner -> LHM when SysLhmEnabled=1), hwinfo, afterburner, lhm, or nvml.
 SysSensorProvider=auto
 SysLhmEnabled=0
+; Pause NVML GPU polling while on battery so hybrid/Optimus laptop dGPUs can enter RTD3 sleep (0=always poll, 1=pause on battery).
+SysGpuBatterySaver=1
 LhmSource=auto
 LhmEndpoint=http://127.0.0.1:8085/data.json
 ; Frame intervals in milliseconds: 40=25 fps, 33=30 fps, 50=20 fps.

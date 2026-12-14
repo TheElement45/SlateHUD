@@ -13,6 +13,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.MemoryMappedFiles;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -25,15 +26,23 @@ partial class SlateHUDHelper
 {
     const string MutexName = "Local\\SlateHUDHelper.Daemon";
     internal const string SharedMemoryName = "Local\\SlateHUDHelper.SharedState";
-    internal const string PluginActiveEventName = "Local\\SlateHUDHelper.PluginActive";
+    internal const string PluginActiveEventName = "Local\\SlateHUDHelper.PluginActive.v2";
     internal const string PipeName = "SlateHUDHelper.Pipe";
+    internal static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
+    static readonly uint sharedWriterGen = CreateWriterGeneration();
+
+    static uint CreateWriterGeneration()
+    {
+        uint g = (uint)(Environment.TickCount ^ Process.GetCurrentProcess().Id);
+        return g == 0u ? 1u : g;
+    }
 
     const uint SharedMagic = 0x53485544u; // "SHUD"
-    const uint SharedVersion = 1u;
-    const int SharedSlotCount = 5;
+    const uint SharedVersion = 2u;
+    const int SharedSlotCount = 7;
     const int SharedHeaderBytes = 64;
-    const int SharedSlotStride = 12288;
-    const int SharedMaxPayloadBytes = 12272;
+    const int SharedSlotStride = 8192;
+    const int SharedMaxPayloadBytes = 8176;
     const int SharedTotalBytes = 65536;
 
     static string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -45,6 +54,10 @@ partial class SlateHUDHelper
     static volatile bool mediaNeeded = true;
     internal static volatile bool isDaemonProcess = false;
     static bool gpuNeeded = true;
+    static bool netNeeded = true;
+    static bool battNeeded = true;
+    internal static volatile bool batteryDirty = false;
+    internal static volatile bool networkDirty = true;
 
     static int Main(string[] args)
     {
@@ -59,7 +72,7 @@ partial class SlateHUDHelper
             }
             if (cmd == "launchgame")
             {
-                Console.OutputEncoding = new UTF8Encoding(false);
+                Console.OutputEncoding = Utf8NoBom;
                 string message;
                 int code = LaunchCatalogGame(args, BaseDir, out message);
                 if (!string.IsNullOrEmpty(message)) Console.Write(message);
@@ -129,7 +142,7 @@ partial class SlateHUDHelper
         psi.CreateNoWindow = true;
         psi.UseShellExecute = false;
         psi.WindowStyle = ProcessWindowStyle.Hidden;
-        Process.Start(psi);
+        using (Process p = Process.Start(psi)) { }
         return 0;
     }
 
@@ -162,7 +175,13 @@ partial class SlateHUDHelper
             try { SyncRainmeterPlugin(BaseDir); } catch { }
             try { EnsureSharedState(SharedMemoryName); SeedSharedStateFromDisk(CacheDir, SharedMemoryName); } catch { }
             UserPreferenceChangedEventHandler prefHandler = delegate { accentDirty = true; };
+            PowerModeChangedEventHandler powerHandler = delegate { InvalidateBatteryCache(); batteryDirty = true; };
+            NetworkAddressChangedEventHandler netAddrHandler = delegate { networkDirty = true; };
+            NetworkAvailabilityChangedEventHandler netAvailHandler = delegate { networkDirty = true; };
             try { SystemEvents.UserPreferenceChanged += prefHandler; } catch { }
+            try { SystemEvents.PowerModeChanged += powerHandler; } catch { }
+            try { NetworkChange.NetworkAddressChanged += netAddrHandler; } catch { }
+            try { NetworkChange.NetworkAvailabilityChanged += netAvailHandler; } catch { }
             try
             {
                 // Media, pipe commands, and cover calls can stall independently of display and GPU sampling.
@@ -171,6 +190,9 @@ partial class SlateHUDHelper
             finally
             {
                 try { SystemEvents.UserPreferenceChanged -= prefHandler; } catch { }
+                try { SystemEvents.PowerModeChanged -= powerHandler; } catch { }
+                try { NetworkChange.NetworkAddressChanged -= netAddrHandler; } catch { }
+                try { NetworkChange.NetworkAvailabilityChanged -= netAvailHandler; } catch { }
             }
             GC.KeepAlive(mutex);
         }
@@ -239,9 +261,14 @@ partial class SlateHUDHelper
     {
         int tick = 0, rainmeterMisses = 0;
         bool nvmlOk = false;
+        bool nvmlPausedForBattery = false;
         var displayPublisher = new SnapshotPublisher();
+        var networkPublisher = new SnapshotPublisher();
+        var batteryPublisher = new SnapshotPublisher();
         DateTime nextGpuRetry = DateTime.MinValue;
         DateTime nextLhmRetry = DateTime.MinValue;
+        DateTime nextBatteryProbe = DateTime.MinValue;
+        bool batteryPresent = true;
         string suitePath = Path.GetFullPath(Path.Combine(BaseDir, "..")) + Path.DirectorySeparatorChar;
 
         while (true)
@@ -266,6 +293,8 @@ partial class SlateHUDHelper
             catch { /* Leave the previous snapshot for stale-data handling. */ }
 
             mediaNeeded = ConsumerNeeded(state, "Root");
+            netNeeded = ConsumerNeeded(state, "Network");
+            battNeeded = ConsumerNeeded(state, "Battery");
             bool needed = ConsumerNeeded(state, "System");
             if (needed != gpuNeeded)
             {
@@ -287,7 +316,17 @@ partial class SlateHUDHelper
                 }
 
                 string gpu = UnavailableGpu;
-                if (cfg.Provider == "auto" || cfg.Provider == "nvml")
+                bool pauseNvml = ShouldPauseNvmlForBattery(cfg, IsRunningOnBattery());
+                if (pauseNvml != nvmlPausedForBattery)
+                {
+                    nvmlPausedForBattery = pauseNvml;
+                    if (!pauseNvml) nextGpuRetry = DateTime.MinValue;
+                }
+                if (pauseNvml)
+                {
+                    if (nvmlOk) { GpuFailed(); nvmlOk = false; }
+                }
+                else if (cfg.Provider == "auto" || cfg.Provider == "nvml")
                 {
                     if (!nvmlOk && DateTime.UtcNow >= nextGpuRetry)
                     {
@@ -304,6 +343,7 @@ partial class SlateHUDHelper
                 }
 
                 string cpuTempLine = null;
+                string cpuPowerLine = null;
                 string extGpuLine = null;
                 if (cfg.ExternalEnabled && cfg.Provider != "nvml")
                 {
@@ -313,13 +353,45 @@ partial class SlateHUDHelper
                     if (ext.LhmTried && !ext.LhmReachable)
                         nextLhmRetry = DateTime.UtcNow.AddSeconds(30);
                     cpuTempLine = ext.Telemetry.HasCpuTemp ? CpuTempLine(ext.Telemetry) : null;
+                    cpuPowerLine = ext.Telemetry.HasCpuPower ? CpuPowerLine(ext.Telemetry) : null;
                     extGpuLine = ext.Telemetry.HasGpu ? ExtGpuLine(ext.Telemetry) : null;
                 }
+
+                string gpuPausedReason = (pauseNvml && (cfg.Provider == "auto" || cfg.Provider == "nvml")) ? "battery" : null;
 
                 // A timestamp is published even for unchanged values. Consumers can
                 // distinguish a genuine idle GPU from a stopped or stalled helper.
                 WriteFast(Path.Combine(CacheDir, "gpu.txt"),
-                    GpuSnapshot(gpu, DateTimeOffset.UtcNow, ReadPageFile(), cpuTempLine, extGpuLine));
+                    GpuSnapshot(gpu, DateTimeOffset.UtcNow, ReadPageFile(), cpuTempLine, extGpuLine, cpuPowerLine, gpuPausedReason));
+            }
+
+            // --- network VPN/DNS snapshot (event-driven + 10s fallback) ---
+            if (netNeeded && (networkDirty || tick % 10 == 0))
+            {
+                try
+                {
+                    networkDirty = false;
+                    string netBody = ReadNetworkSnapshotBody();
+                    if (!string.IsNullOrEmpty(netBody))
+                        networkPublisher.Publish(Path.Combine(CacheDir, "network.txt"), netBody,
+                            UnixSeconds(DateTimeOffset.UtcNow), 10);
+                }
+                catch { }
+            }
+
+            // --- battery health, wattage & power mode snapshot (every 8th tick, or 30s when no battery) ---
+            if (battNeeded && (batteryDirty || (tick % 8 == 0 && (batteryPresent || DateTime.UtcNow >= nextBatteryProbe))))
+            {
+                try
+                {
+                    batteryDirty = false;
+                    string battBody = ReadBatterySnapshotBody(out batteryPresent);
+                    if (!batteryPresent) nextBatteryProbe = DateTime.UtcNow.AddSeconds(30);
+                    if (!string.IsNullOrEmpty(battBody))
+                        batteryPublisher.Publish(Path.Combine(CacheDir, "battery.txt"), battBody,
+                            UnixSeconds(DateTimeOffset.UtcNow), 10);
+                }
+                catch { }
             }
 
             // Independent of media queries and widget demand; watchdogs never
@@ -328,7 +400,7 @@ partial class SlateHUDHelper
                 WriteFast(Path.Combine(CacheDir, "helper-health.txt"),
                     "UPDATED=" + UnixSeconds(DateTimeOffset.UtcNow).ToString(CultureInfo.InvariantCulture));
 
-            if (accentDirty || tick % 5 == 0)
+            if (accentDirty || tick % 30 == 0)
                 try { SyncWindowsAccent(CacheDir, true); } catch { }
 
             tick++;
@@ -413,7 +485,7 @@ partial class SlateHUDHelper
     static void CleanupDiskSnapshotsOnce()
     {
         if (Interlocked.CompareExchange(ref cleanedDiskSnapshots, 1, 0) != 0) return;
-        string[] files = new[] { "media.txt", "media-health.txt", "gpu.txt", "monitors.txt", "helper-health.txt" };
+        string[] files = new[] { "media.txt", "media-health.txt", "gpu.txt", "monitors.txt", "helper-health.txt", "network.txt", "battery.txt" };
         for (int i = 0; i < files.Length; i++)
         {
             try
@@ -435,9 +507,10 @@ partial class SlateHUDHelper
                 return true;
             }
         }
-        bool ok = WriteBytesFast(path, new UTF8Encoding(false).GetBytes(text));
+        bool ok = WriteBytesFast(path, Utf8NoBom.GetBytes(text));
         if (ok && isDaemonProcess && IsCacheStreamPath(path))
         {
+            Interlocked.Exchange(ref cleanedDiskSnapshots, 0);
             try
             {
                 PublishSharedStream(SharedMemoryTarget, Path.GetFileName(path), text);
@@ -751,7 +824,7 @@ partial class SlateHUDHelper
         SyncWindowsAccent(cacheDir, false);
     }
 
-    static bool SyncWindowsAccent(string cacheDir, bool notifyRainmeter)
+    internal static bool SyncWindowsAccent(string cacheDir, bool notifyRainmeter)
     {
         byte rRaw, gRaw, bRaw;
         ReadWindowsAccentRgb(out rRaw, out gRaw, out bRaw);
@@ -768,6 +841,11 @@ partial class SlateHUDHelper
             lastAccentRaw = rawKey;
 
             string data = BuildWindowsAccentInclude(rRaw, gRaw, bRaw);
+            if (targetExists)
+            {
+                string existing = ReadTextSafe(target);
+                if (string.Equals(existing, data, StringComparison.Ordinal)) return false;
+            }
             if (!WriteFast(target, data)) return false;
 
             if (changed && notifyRainmeter && isDaemonProcess && IsWindowsAccentThemeActive() &&
@@ -806,6 +884,8 @@ partial class SlateHUDHelper
         if (name == "gpu.txt" || name == "gpu") return 2;
         if (name == "monitors.txt" || name == "monitors") return 3;
         if (name == "helper-health.txt" || name == "helper-health" || name == "helperhealth") return 4;
+        if (name == "network.txt" || name == "network") return 5;
+        if (name == "battery.txt" || name == "battery") return 6;
         return -1;
     }
 
@@ -831,6 +911,8 @@ partial class SlateHUDHelper
             }
             Thread.MemoryBarrier();
         }
+        view.Write(16, sharedWriterGen);
+        Thread.MemoryBarrier();
         sharedMaps[mapName] = mmf;
         sharedViews[mapName] = view;
         return view;
@@ -870,7 +952,7 @@ partial class SlateHUDHelper
         int slot = GetSharedSlotIndex(nameOrPath);
         if (slot < 0 || string.IsNullOrWhiteSpace(mapName)) return false;
 
-        byte[] bytes = new UTF8Encoding(false).GetBytes(text ?? "");
+        byte[] bytes = Utf8NoBom.GetBytes(text ?? "");
         int len = bytes.Length;
         if (len > SharedMaxPayloadBytes)
         {
@@ -936,7 +1018,7 @@ partial class SlateHUDHelper
 
     static void SeedSharedStateFromDisk(string cacheDir, string mapName)
     {
-        string[] files = new[] { "media.txt", "media-health.txt", "gpu.txt", "monitors.txt", "helper-health.txt" };
+        string[] files = new[] { "media.txt", "media-health.txt", "gpu.txt", "monitors.txt", "helper-health.txt", "network.txt", "battery.txt" };
         for (int i = 0; i < files.Length; i++)
         {
             string full = Path.Combine(cacheDir, files[i]);

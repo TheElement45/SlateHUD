@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix='.scratch-widgets-', dir=tests) as scrat
     runtime.globals().RunWidgetTests(root.as_posix(), Path(scratch).as_posix())
     network = LuaRuntime(unpack_returned_tuples=True)
     network.execute((tests / 'NetworkRegression.lua').read_text(encoding='utf-8'))
-    network.globals().RunNetworkTests(root.as_posix())
+    network.globals().RunNetworkTests(root.as_posix(), Path(scratch).as_posix())
     apps = LuaRuntime(unpack_returned_tuples=True)
     apps.execute((tests / 'AppsRegression.lua').read_text(encoding='utf-8'))
     apps.globals().RunAppsTests(root.as_posix(), Path(scratch).as_posix())

@@ -292,7 +292,7 @@ function TestGpu(root,scratch)
         'Expired GPU sample was graphed as 0% instead of marking GPU history unavailable')
     check(store.write(gpuPath,('0, 1024, 8192, 40, 15, 0\nUPDATED=%d'):format(now)),'Idle GPU fixture failed')
     Update()
-    check(options.meterValueGPU.Text=='0% (40[\\x00B0]C)' and vars.GpuUsage=='0' and
+    check(options.meterValueGPU.Text=='0% (40[\\x00B0]C [\\x00B7] 15W)' and vars.GpuUsage=='0' and
         options.meterHistory.MeasureName2=='measureGPU' and
         options.meterHistory.LineColor2=='130,170,255,230' and
         options.meterHistoryLabel.Text=='Recent load (CPU / GPU)',
@@ -324,6 +324,11 @@ function TestGpu(root,scratch)
         check(ParseCpuTemp(('UPDATED=%d\nCPUTEMP=20|Distance to TjMax'):format(now), now) == nil, 'Distance to TjMax was treated as CPU temp')
         check(ParseCpuTemp(('UPDATED=%d\nCPUTEMP=999|CPU Package'):format(now), now) == nil, 'Out-of-range CPUTEMP accepted')
 
+        local pVal, pName, pSrc = ParseCpuPower(('UPDATED=%d\nCPUPOWER=42.7|CPU Package Power|HWiNFO'):format(now), now)
+        check(pVal and math.abs(pVal - 42.7) < 0.01 and pName == 'CPU Package Power' and pSrc == 'HWiNFO', 'Valid CPUPOWER line rejected')
+        check(ParseCpuPower(('UPDATED=%d\nCPUPOWER=42.7|CPU Package Power|HWiNFO'):format(now - 20), now) == nil, 'Stale CPUPOWER sample accepted')
+        check(ParseCpuPower(('UPDATED=%d\nCPUPOWER=2500|CPU Package Power|HWiNFO'):format(now), now) == nil, 'Out-of-range CPUPOWER accepted')
+
         local lhmParsed = ParseLhmGpu(('UPDATED=%d\nLHMGPU=42, 2048, 8192, 61, 145, 1450, RPM'):format(now), now)
         check(lhmParsed and lhmParsed.usage == 42 and lhmParsed.usedMiB == 2048 and lhmParsed.totalMiB == 8192 and
             lhmParsed.tempC == 61 and lhmParsed.powerW == 145 and lhmParsed.fan == 1450 and lhmParsed.fanUnit == 'RPM' and lhmParsed.provider == 'LHM',
@@ -346,7 +351,19 @@ function TestGpu(root,scratch)
         check(options.meterValueCPU.Text == '30% (88[\\x00B0]C)' and options.meterBarCPU.BarColor == '#ColorCrit#',
             'LHM CPU temp display or WarnTemp/CritTemp severity failed')
         check(options.meterValueCPU.ToolTipText == 'LHM: CPU Package (88[\\x00B0]C)', 'LHM CPU temp tooltip incorrect')
-        check(options.meterValueGPU.Text == '10% (45[\\x00B0]C)', 'Auto provider dropped healthy NVML GPU')
+        check(options.meterValueGPU.Text == '10% (45[\\x00B0]C [\\x00B7] 25W)', 'Auto provider dropped healthy NVML GPU')
+
+        -- auto + SysLhmEnabled=1 with both CPUTEMP and CPUPOWER renders inline temp + watt and combined tooltip.
+        check(store.write(gpuPath, ('10, 1024, 8192, 45, 25, 0\nUPDATED=%d\nCPUTEMP=70|CPU Package|LHM\nCPUPOWER=35.4|CPU Package|LHM'):format(now)), 'NVML+LHM CPU temp+power fixture failed')
+        Update()
+        check(options.meterValueCPU.Text == '30% (70[\\x00B0]C [\\x00B7] 35W)', 'CPU temp+power inline text incorrect')
+        check(options.meterValueCPU.ToolTipText == 'LHM: CPU Package (70[\\x00B0]C)#CRLF#CPU power: 35 W (CPU Package)', 'CPU temp+power tooltip incorrect')
+
+        -- CPU power-only (without temp) and GPU power-only (without temp) render gracefully.
+        check(store.write(gpuPath, ('10, 1024, 8192, -1, 45, 0\nUPDATED=%d\nCPUPOWER=28|CPU power|Afterburner'):format(now)), 'Power-only fixture failed')
+        Update()
+        check(options.meterValueCPU.Text == '30% (28W)' and options.meterValueCPU.ToolTipText == 'MSI Afterburner: CPU power (28 W)', 'CPU power-only text or tooltip incorrect')
+        check(options.meterValueGPU.Text == '10% (45W)', 'GPU power-only inline text incorrect')
 
         -- auto + SysLhmEnabled=0 ignores LHM lines even if present in gpu.txt.
         vars.SysLhmEnabled = '0'
@@ -358,7 +375,7 @@ function TestGpu(root,scratch)
         check(store.write(gpuPath, ('-1, -1, -1, -1, -1, -1\nUPDATED=%d\nCPUTEMP=65|Core (Tctl/Tdie)\nLHMGPU=42, 2048, 8192, 61, 145, 1450, RPM'):format(now)),
             'Unavailable NVML + LHM GPU fixture failed')
         Update()
-        check(options.meterValueGPU.Text == '42% (61[\\x00B0]C)' and options.meterValueVRAM.Text == '25% (2.0 / 8.0 GB)',
+        check(options.meterValueGPU.Text == '42% (61[\\x00B0]C [\\x00B7] 145W)' and options.meterValueVRAM.Text == '25% (2.0 / 8.0 GB)',
             'Auto fallback to LHM GPU failed')
         check(options.meterValueGPU.ToolTipText:find('Source: LibreHardwareMonitor', 1, true) and
             options.meterValueGPU.ToolTipText:find('145 W', 1, true) and
@@ -384,7 +401,7 @@ function TestGpu(root,scratch)
             'Offline LHM GPU displayed 0% instead of Unavailable')
 
         -- Explicit nvml provider ignores LHM even when LHM lines are present.
-        check(store.write(gpuPath, ('-1, -1, -1, -1, -1, -1\nUPDATED=%d\nCPUTEMP=88|CPU Package\nLHMGPU=42, 2048, 8192, 61, 145, 55, %%'):format(now)),
+        check(store.write(gpuPath, ('-1, -1, -1, -1, -1, -1\nUPDATED=%d\nCPUTEMP=88|CPU Package\nCPUPOWER=35|CPU Package\nLHMGPU=42, 2048, 8192, 61, 145, 55, %%'):format(now)),
             'Explicit nvml ignore fixture failed')
         vars.SysSensorProvider = 'nvml'
         Update()
@@ -393,10 +410,11 @@ function TestGpu(root,scratch)
 
         -- Explicit hwinfo / afterburner tooltips and isolation
         vars.SysSensorProvider = 'hwinfo'
-        check(store.write(gpuPath, ('-1, -1, -1, -1, -1, -1\nUPDATED=%d\nCPUTEMP=68|CPU (Tctl/Tdie)|HWiNFO\nEXTGPU=63, 4096, 16384, 64, 210, 48, %%, HWiNFO'):format(now)),
+        check(store.write(gpuPath, ('-1, -1, -1, -1, -1, -1\nUPDATED=%d\nCPUTEMP=68|CPU (Tctl/Tdie)|HWiNFO\nCPUPOWER=52|CPU Package Power|HWiNFO\nEXTGPU=63, 4096, 16384, 64, 210, 48, %%, HWiNFO'):format(now)),
             'HWiNFO fixture failed')
         Update()
-        check(options.meterValueCPU.ToolTipText == 'HWiNFO: CPU (Tctl/Tdie) (68[\\x00B0]C)', 'HWiNFO CPU tooltip incorrect')
+        check(options.meterValueCPU.Text == '30% (68[\\x00B0]C [\\x00B7] 52W)', 'HWiNFO CPU temp+power text incorrect')
+        check(options.meterValueCPU.ToolTipText == 'HWiNFO: CPU (Tctl/Tdie) (68[\\x00B0]C)#CRLF#CPU power: 52 W (CPU Package Power)', 'HWiNFO CPU tooltip incorrect')
         check(options.meterValueGPU.ToolTipText:find('Source: HWiNFO', 1, true), 'HWiNFO GPU tooltip incorrect')
 
         -- Explicit afterburner provider ignores HWiNFO snapshot data
@@ -453,7 +471,7 @@ function TestGpu(root,scratch)
         CycleSensorProvider()
         check(vars.SysSensorProvider == 'nvml' and
             options.Rainmeter.ContextTitle23 == 'Sensor priority: NVML' and
-            options.meterValueGPU.Text == '10% (45[\\x00B0]C)',
+            options.meterValueGPU.Text == '10% (45[\\x00B0]C [\\x00B7] 25W)',
             'CycleSensorProvider did not advance lhm -> nvml')
         CycleSensorProvider()
         check(vars.SysSensorProvider == 'auto' and
@@ -490,6 +508,29 @@ function TestGpu(root,scratch)
             'System.lua did not consume MeasureGpuBridge snapshot')
         SKIN.GetMeasure = prevMeasure
         io.open = origOpen
+
+        -- Battery-paused NVML displays Paused (battery) and swapMeasureDisabled toggles cleanly.
+        vars.SysSensorProvider = 'auto'; vars.SysLhmEnabled = '0'
+        check(store.write(gpuPath, ('-1, -1, -1, -1, -1, -1\nUPDATED=%d\nPAGEFILE=536870912,2147483648\nGPUPAUSED=battery'):format(now)),
+            'Battery-paused GPU fixture failed')
+        local origOpen2 = io.open
+        io.open = function(p, m) if p == scratch .. '/Cache/gpu.txt' then return origOpen2(gpuPath, m) end return origOpen2(p, m) end
+        Update()
+        check(options.meterValueGPU.Text == 'Paused (battery)' and options.meterValueVRAM.Text == 'Paused' and
+            vars.GpuUsage == '0' and options.meterHistoryLabel.Text == 'Recent load (CPU / GPU paused)',
+            'Battery-paused GPU state did not render Paused (battery)')
+        local disabledSwap, enabledSwap = false, false
+        for _, c in ipairs(calls) do
+            if c[1] == '!DisableMeasure' and c[2] == 'measureSWAP' then disabledSwap = true end
+        end
+        check(disabledSwap, 'System.lua did not disable redundant measureSWAP when helper PAGEFILE was valid')
+        check(store.write(gpuPath, ('-1, -1, -1, -1, -1, -1\nUPDATED=%d'):format(now - 20)), 'Expired swap fixture failed')
+        Update()
+        for _, c in ipairs(calls) do
+            if c[1] == '!EnableMeasure' and c[2] == 'measureSWAP' then enabledSwap = true end
+        end
+        check(enabledSwap, 'System.lua did not re-enable measureSWAP when helper PAGEFILE expired')
+        io.open = origOpen2
     end
     print('PASS: GPU idle versus failure, malformed samples, optional sensors, memoized CPU/RAM/GPU colors and stale/future timestamps')
 end
@@ -1032,6 +1073,22 @@ function TestVisualizer(root,scratch)
     check(blurType=='None','Hidden idle visualizer did not suppress MeasureBlur')
     vars.BlurFile=''; vars.VisualizerHideIdle='0'; SKIN.Bang=origBang
     do
+        -- Standalone laptop (no external display) must still suspend on fullscreen and restore on exit.
+        local function sampleLaptop(occupied)
+            check(store.write(vars.MonitorSnapshotFile,('UPDATED=%d\nBB\tlaptop\t1\t100\t0\t0\t1920\t1080\t%d\nSKINS=1\nSKIN\tVisualizer\t1\n')
+                :format(clock,occupied and 1 or 0)),'Laptop display fixture failed')
+            Update()
+        end
+        vars.VisualMode='0'; ac=1
+        dofile(root..'/@Resources/Visualizer.lua')
+        for time=110,112 do clock=time; sampleLaptop(true) end
+        check(calls[#calls][3]=='Suspended.ini','Standalone laptop fullscreen did not suspend visualizer')
+        vars.VisualMode='3'
+        dofile(root..'/@Resources/Visualizer.lua'); Setup()
+        for time=113,115 do clock=time; sampleLaptop(false) end
+        check(calls[#calls][3]=='Visualizer.ini','Standalone laptop fullscreen exit did not restore visualizer')
+    end
+    do
         vars.VisualMode='0'; vars.MediaCoverAccent='1'
         local barGrad, baseGrad
         local origBangAcc = SKIN.Bang
@@ -1089,8 +1146,10 @@ function TestDisks(root, scratch)
         'Free-only disk value formatting failed')
 
     local store = dofile(root .. '/@Resources/FileStore.lua')
+    local diskUsageFile = scratch .. '/disk-usage-test.txt'
     local vars = {
         ['@'] = scratch .. '/',
+        DiskUsageFile = diskUsageFile,
         WarnDisk = '85', CritDisk = '95', WarnDiskFreeGB = '20', CritDiskFreeGB = '5',
         DiskDisplayMode = 'both', DiskBinaryUnits = '1', DiskLogScale = '1',
         disk1 = 'C:', disk2 = 'D:', disk3 = 'E:',
@@ -1182,5 +1241,43 @@ function TestDisks(root, scratch)
         'Disks toggles did not persist to UserSettings.inc')
     check((store.read(scratch .. '/UserSettings.inc') or ''):find('[Variables]', 1, true),
         'Disks toggles did not seed UserSettings.inc')
+
+    -- Session / daily disk written accumulation and reset (DiskBinaryUnits is '0' after ToggleUnits)
+    check(FormatDiskIO(10485760, true) == '10.0 MB', 'Binary DiskIO MB formatting failed')
+    check(FormatDiskIO(10000000, false) == '10.0 MB', 'Decimal DiskIO MB formatting failed')
+    measures.measureDiskRead = {value = 5000000}
+    measures.measureDiskWrite = {value = 10000000}
+    Update()
+    check(vars.DiskWrittenText == '10.0 MB / 10.0 MB', 'DiskWrittenText did not accumulate write bytes: ' .. tostring(vars.DiskWrittenText))
+    check(vars.DiskWrittenTooltip:find('10.0 MB write', 1, true) and vars.DiskWrittenTooltip:find('5.0 MB read', 1, true),
+        'DiskWrittenTooltip missing read/write breakdown: ' .. tostring(vars.DiskWrittenTooltip))
+    check(options.Rainmeter.ContextTitle23 == 'Reset session disk I/O', 'Disks ContextTitle23 missing')
+    ResetSessionIO()
+    check(vars.DiskWrittenText:find('^0%.0 MB / 10%.0 MB$'), 'ResetSessionIO did not zero session counter: ' .. tostring(vars.DiskWrittenText))
+
+    -- Dirty-gating: 0-byte idle ticks must not write disk-usage.txt; FlushUsage persists deltas immediately.
+    os.remove(diskUsageFile)
+    local realDiskTime = os.time
+    local diskClock = 20000
+    os.time = function() return diskClock end
+    measures.measureDiskRead = {value = 0}
+    measures.measureDiskWrite = {value = 0}
+    Initialize()
+    for t = 1, 360, 60 do
+        diskClock = 20000 + t
+        Update()
+    end
+    check(store.read(diskUsageFile) == nil, 'Idle 0-byte Disks ticks unexpectedly wrote disk-usage.txt')
+    measures.measureDiskRead = {value = 1024}
+    measures.measureDiskWrite = {value = 1024}
+    diskClock = 20361
+    Update()
+    check(store.read(diskUsageFile) ~= nil, 'Dirty Disks delta >= 1 KiB did not save after 300s')
+    measures.measureDiskWrite = {value = 500}
+    diskClock = 20362
+    Update()
+    FlushUsage()
+    check((store.read(diskUsageFile) or ''):find('WRITE=1524', 1, true) ~= nil, 'FlushUsage did not persist pending Disks delta')
+    os.time = realDiskTime
     print('PASS: Decimal disk thresholds, highest severity, size/label formatting, menu sync and toggles')
 end

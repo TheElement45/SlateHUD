@@ -15,7 +15,7 @@ end
 local function layoutMetrics()
     local statCardW = num('StatCardW', 222)
     local statCardH = num('StatCardH', 168)
-    local batteryCardH = num('BatteryCardH', 110)
+    local batteryCardH = num('BatteryCardH', 126)
     local wideCardW = num('WideCardW', 320)
     local mediaCardH = mediaHeightOverride or num('MediaCardH', 140)
     local visualizerCardH = num('VisualizerCardH', 44)

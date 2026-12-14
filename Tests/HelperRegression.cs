@@ -109,7 +109,7 @@ class HelperRegression
             Check(SlateHUDHelper.ExtractCoverAccent(monoPng) == "", "ExtractCoverAccent returned accent for monochrome cover");
             Check(!SlateHUDHelper.IsHighResSquareImage(monoPng), "IsHighResSquareImage accepted 128x128 PNG");
             Check(SlateHUDHelper.ExtractCoverAccent(new byte[] { 1, 2, 3 }) == "", "ExtractCoverAccent failed on invalid bytes");
-            foreach (string allowed in new[] { "playpause", "next", "prev", "seek", "shuffle", "repeat", "nextplayer", "lockplayer", "resetplayer", "refetchcover", "selectplayer", "focusplayer" })
+            foreach (string allowed in new[] { "playpause", "next", "prev", "seek", "shuffle", "repeat", "nextplayer", "lockplayer", "resetplayer", "refetchcover", "selectplayer", "focusplayer", "powermode" })
                 Check(SlateHUDHelper.IsAllowedPipeCommand(allowed), "Allowed pipe command rejected: " + allowed);
             Check(!SlateHUDHelper.IsAllowedPipeCommand("unknowncmd") && !SlateHUDHelper.IsAllowedPipeCommand("ping") && !SlateHUDHelper.IsAllowedPipeCommand(""),
                 "Invalid command accepted by pipe allowlist");
@@ -323,16 +323,26 @@ class HelperRegression
             var unsafeCfg = SlateHUDHelper.ParseTelemetryConfig(
                 "SysSensorProvider=bogus\nSysLhmEnabled=1\n",
                 "LhmEndpoint=http://10.0.0.5:8085/data.json\n");
-            Check(unsafeCfg.Provider == "auto" && unsafeCfg.LhmEnabled &&
+            Check(unsafeCfg.Provider == "auto" && unsafeCfg.LhmEnabled && unsafeCfg.GpuBatterySaver &&
                 unsafeCfg.LhmEndpoint == "http://127.0.0.1:8085/data.json",
                 "Invalid telemetry config did not fall back safely");
+            var noBattSaverCfg = SlateHUDHelper.ParseTelemetryConfig("SysGpuBatterySaver=1\n", "SysGpuBatterySaver=0\n");
+            Check(!noBattSaverCfg.GpuBatterySaver &&
+                SlateHUDHelper.ShouldPauseNvmlForBattery(unsafeCfg, true) &&
+                !SlateHUDHelper.ShouldPauseNvmlForBattery(unsafeCfg, false) &&
+                !SlateHUDHelper.ShouldPauseNvmlForBattery(noBattSaverCfg, true),
+                "SysGpuBatterySaver config or battery-pause gating failed");
 
             string intelAmdJson = "{\"Text\":\"Sensor\",\"Children\":[{\"Text\":\"PC\",\"Children\":[" +
                 "{\"Text\":\"Intel Core i7\",\"HardwareId\":\"/intelcpu/0\",\"ImageURL\":\"images_icon/cpu.png\",\"Children\":[" +
                 "{\"Text\":\"Temperatures\",\"Children\":[" +
                 "{\"Text\":\"Distance to TjMax\",\"Value\":\"20.0 °C\"}," +
                 "{\"Text\":\"Core Average\",\"Value\":\"58.0 °C\"}," +
-                "{\"Text\":\"CPU Package\",\"Value\":\"64.5 °C\"}]}]}," +
+                "{\"Text\":\"CPU Package\",\"Value\":\"64.5 °C\"}]}," +
+                "{\"Text\":\"Powers\",\"Children\":[" +
+                "{\"Text\":\"CPU Cores\",\"Value\":\"22.0 W\"}," +
+                "{\"Text\":\"CPU Package\",\"Value\":\"35.4 W\"}," +
+                "{\"Text\":\"CPU DRAM\",\"Value\":\"4.2 W\"}]}]}," +
                 "{\"Text\":\"AMD Radeon RX 7800 XT\",\"HardwareId\":\"/gpu-amd/0\",\"ImageURL\":\"images_icon/ati.png\",\"Children\":[" +
                 "{\"Text\":\"Loads\",\"Children\":[{\"Text\":\"GPU Core\",\"Value\":\"42.0 %\"}]}," +
                 "{\"Text\":\"Temperatures\",\"Children\":[{\"Text\":\"GPU Hot Spot\",\"Value\":\"72.0 °C\"},{\"Text\":\"GPU Core\",\"Value\":\"61.0 °C\"}]}," +
@@ -345,16 +355,21 @@ class HelperRegression
             var intelAmdRes = SlateHUDHelper.SelectLhmTelemetry(intelAmdSamples);
             Check(intelAmdRes.Reachable && intelAmdRes.HasCpuTemp && Math.Abs(intelAmdRes.CpuTempC - 64.5) < 0.01 &&
                 intelAmdRes.CpuTempName == "CPU Package", "Intel CPU Package selection failed");
+            Check(intelAmdRes.HasCpuPower && Math.Abs(intelAmdRes.CpuPowerW - 35.4) < 0.01 &&
+                intelAmdRes.CpuPowerName == "CPU Package" && intelAmdRes.CpuPowerSource == "LHM",
+                "Intel CPU Package power selection failed");
             Check(intelAmdRes.HasGpu && intelAmdRes.GpuUsage == 42 && intelAmdRes.GpuVramUsedMiB == 2048 &&
                 intelAmdRes.GpuVramTotalMiB == 8192 && intelAmdRes.GpuTempC == 61 &&
                 intelAmdRes.GpuPowerW == 145 && intelAmdRes.GpuFan == 55 && intelAmdRes.GpuFanUnit == "%",
                 "AMD GPU JSON parsing or selection failed");
             string fullGpuSnap = SlateHUDHelper.GpuSnapshot("-1, -1, -1, -1, -1, -1",
                 new DateTimeOffset(1970, 1, 1, 0, 1, 40, TimeSpan.Zero), "1024,2048",
-                SlateHUDHelper.CpuTempLine(intelAmdRes), SlateHUDHelper.LhmGpuLine(intelAmdRes));
+                SlateHUDHelper.CpuTempLine(intelAmdRes), SlateHUDHelper.LhmGpuLine(intelAmdRes),
+                SlateHUDHelper.CpuPowerLine(intelAmdRes));
             Check(fullGpuSnap.Contains("\nPAGEFILE=1024,2048") &&
                 fullGpuSnap.Contains("\nCPUTEMP=64.5|CPU Package|LHM") &&
-                fullGpuSnap.Contains("\nEXTGPU=42, 2048, 8192, 61, 145, 55, %, LHM"),
+                fullGpuSnap.Contains("\nEXTGPU=42, 2048, 8192, 61, 145, 55, %, LHM") &&
+                fullGpuSnap.Contains("\nCPUPOWER=35.4|CPU Package|LHM"),
                 "Extended LHM GpuSnapshot format incorrect: " + fullGpuSnap);
 
             string amdIntelJson = "{\"Text\":\"Sensor\",\"Children\":[{\"Text\":\"PC\",\"Children\":[" +
@@ -377,6 +392,7 @@ class HelperRegression
             TestHWiNFOTelemetry();
             TestAfterburnerTelemetry();
             TestAutoExternalPriority();
+            TestNetworkAndBatteryHelpers();
             Console.WriteLine("PASS: HWiNFO, MSI Afterburner, and auto-priority external telemetry");
 
             var monitor = new DisplayProbe.Rect { Left = -1920, Top = 0, Right = 0, Bottom = 1080 };
@@ -845,12 +861,33 @@ class HelperRegression
             Check(!File.Exists(healthDisk), "Pre-existing helper-health.txt was not cleaned up in memory-only mode");
             Check(!File.Exists(mediaDisk), "Pre-existing media.txt was not cleaned up in memory-only mode");
 
+            Check(SlateHUDHelper.PluginActiveEventName.EndsWith(".v2", StringComparison.Ordinal),
+                "PluginActiveEventName must be versioned (.v2) for v2 shared memory");
+
             SlateHUDHelper.NativePluginActiveProbe = delegate { return false; };
             Check(SlateHUDHelper.WriteFast(gpuDisk, "10, 512, 8192, 50, 40, 20\nUPDATED=1000"),
                 "Disk fallback WriteFast failed for gpu");
             Check(File.Exists(gpuDisk), "gpu.txt was not written to disk when native plugin was inactive");
             Check(SlateHUDHelper.ReadSharedStream(mapName, "gpu.txt") == "10, 512, 8192, 50, 40, 20\nUPDATED=1000",
                 "gpu.txt was not published to shared memory in fallback mode");
+
+            // Switching back to native plugin active must clean up transient disk snapshots again.
+            SlateHUDHelper.NativePluginActiveProbe = delegate { return true; };
+            Check(SlateHUDHelper.WriteFast(healthDisk, "UPDATED=1001"),
+                "Memory-only WriteFast failed after disk fallback");
+            Check(!File.Exists(gpuDisk), "Transient gpu.txt was not cleaned up when native plugin became active again");
+
+            // SyncWindowsAccent must not rewrite WindowsAccent.inc when content is unchanged.
+            string accentPath = Path.Combine(testCache, "WindowsAccent.inc");
+            typeof(SlateHUDHelper).GetField("accentDirty", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, true);
+            SlateHUDHelper.SyncWindowsAccent(testCache, false);
+            Check(File.Exists(accentPath), "SyncWindowsAccent did not create WindowsAccent.inc");
+            DateTime oldAccentStamp = DateTime.UtcNow.AddMinutes(-2);
+            File.SetLastWriteTimeUtc(accentPath, oldAccentStamp);
+            oldAccentStamp = File.GetLastWriteTimeUtc(accentPath);
+            typeof(SlateHUDHelper).GetField("accentDirty", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, true);
+            Check(!SlateHUDHelper.SyncWindowsAccent(testCache, false), "SyncWindowsAccent rewrote unchanged WindowsAccent.inc");
+            Check(File.GetLastWriteTimeUtc(accentPath) == oldAccentStamp, "SyncWindowsAccent touched unchanged WindowsAccent.inc on disk");
 
             string coverDir = SlateHUDHelper.ResolveCoverCacheDir();
             Check(!string.IsNullOrEmpty(coverDir), "ResolveCoverCacheDir returned empty");
@@ -1047,6 +1084,9 @@ class HelperRegression
             new HwReadingSpec { Type = 1, SensorIdx = 0, Label = "CPU", Unit = "\u00b0C", Value = 39.0 },
             new HwReadingSpec { Type = 1, SensorIdx = 1, Label = "Distance to TjMax", Unit = "\u00b0C", Value = 25.0 },
             new HwReadingSpec { Type = 1, SensorIdx = 1, Label = "CPU Package", Unit = "\u00b0C", Value = 67.5 },
+            new HwReadingSpec { Type = 5, SensorIdx = 1, Label = "CPU Package Power (Maximum)", Unit = "W", Value = 150.0 },
+            new HwReadingSpec { Type = 5, SensorIdx = 1, Label = "CPU Package Power", Unit = "W", Value = 48.6 },
+            new HwReadingSpec { Type = 5, SensorIdx = 1, Label = "CPU DRAM Power", Unit = "W", Value = 3.1 },
             new HwReadingSpec { Type = 7, SensorIdx = 2, Label = "GPU Core Load", Unit = "%", Value = 12.0 },
             new HwReadingSpec { Type = 1, SensorIdx = 2, Label = "GPU Temperature", Unit = "\u00b0C", Value = 42.0 },
             new HwReadingSpec { Type = 7, SensorIdx = 3, Label = "GPU Core Load", Unit = "%", Value = 63.0 },
@@ -1060,10 +1100,16 @@ class HelperRegression
 
         // Test extended struct strides (>264 / >316) as in HWiNFO v7.6+/v8.x
         byte[] hwBuf = BuildHWiNFOBuffer(0x53695748u, now - 1, sensors, readings, 272, 336);
-        var res = SlateHUDHelper.ParseHWiNFOBuffer(hwBuf, now);
+        byte[] hwOversized = new byte[hwBuf.Length + 512];
+        Buffer.BlockCopy(hwBuf, 0, hwOversized, 0, hwBuf.Length);
+        for (int g = hwBuf.Length; g < hwOversized.Length; g++) hwOversized[g] = 0xAA;
+        var res = SlateHUDHelper.ParseHWiNFOBuffer(hwOversized, hwBuf.Length, now);
         Check(res.Reachable && res.HasCpuTemp && Math.Abs(res.CpuTempC - 67.5) < 0.01 &&
             res.CpuTempName == "CPU Package" && res.CpuSource == "HWiNFO",
             "HWiNFO CPU Package parsing failed");
+        Check(res.HasCpuPower && Math.Abs(res.CpuPowerW - 48.6) < 0.01 &&
+            res.CpuPowerName == "CPU Package Power" && res.CpuPowerSource == "HWiNFO",
+            "HWiNFO CPU Package Power parsing failed");
         Check(res.HasGpu && res.GpuSource == "HWiNFO" && res.GpuUsage == 63 && res.GpuTempC == 64 &&
             res.GpuVramUsedMiB == 4096 && res.GpuVramTotalMiB == 16384 && res.GpuPowerW == 210 &&
             res.GpuFan == 48 && res.GpuFanUnit == "%",
@@ -1109,6 +1155,7 @@ class HelperRegression
         {
             new AbEntrySpec { Name = "CPU1 temperature", Units = "\u00b0C", Value = 54.0f, GpuIdx = 0xFFFFFFFFu },
             new AbEntrySpec { Name = "CPU temperature", Units = "\u00b0C", Value = 62.0f, GpuIdx = 0xFFFFFFFFu },
+            new AbEntrySpec { Name = "CPU power", Units = "W", Value = 41.5f, GpuIdx = 0xFFFFFFFFu },
             new AbEntrySpec { Name = "GPU usage", Units = "%", Value = 10.0f, GpuIdx = 0u },
             new AbEntrySpec { Name = "GPU usage", Units = "%", Value = 74.0f, GpuIdx = 1u },
             new AbEntrySpec { Name = "GPU temperature", Units = "\u00b0C", Value = 66.0f, GpuIdx = 1u },
@@ -1121,10 +1168,16 @@ class HelperRegression
         };
 
         byte[] abBuf = BuildAfterburnerBuffer(0x4D41484Du, 0x00020000u, now - 1u, entries, gpus);
-        var res = SlateHUDHelper.ParseAfterburnerBuffer(abBuf, (long)now);
+        byte[] abOversized = new byte[abBuf.Length + 512];
+        Buffer.BlockCopy(abBuf, 0, abOversized, 0, abBuf.Length);
+        for (int g = abBuf.Length; g < abOversized.Length; g++) abOversized[g] = 0x55;
+        var res = SlateHUDHelper.ParseAfterburnerBuffer(abOversized, abBuf.Length, (long)now);
         Check(res.Reachable && res.HasCpuTemp && Math.Abs(res.CpuTempC - 62.0) < 0.01 &&
             res.CpuTempName == "CPU temperature" && res.CpuSource == "Afterburner",
             "Afterburner CPU temperature parsing failed");
+        Check(res.HasCpuPower && Math.Abs(res.CpuPowerW - 41.5) < 0.01 &&
+            res.CpuPowerName == "CPU power" && res.CpuPowerSource == "Afterburner",
+            "Afterburner CPU power parsing failed");
         Check(res.HasGpu && res.GpuSource == "Afterburner" && res.GpuUsage == 74 && res.GpuTempC == 66 &&
             res.GpuVramUsedMiB == 6144 && res.GpuVramTotalMiB == 16384 &&
             res.GpuPowerW == 245 && res.GpuFan == 52 && res.GpuFanUnit == "%",
@@ -1154,6 +1207,7 @@ class HelperRegression
         var lhm = new SlateHUDHelper.LhmTelemetryResult
         {
             Reachable = true, HasCpuTemp = true, CpuTempC = 70.0, CpuTempName = "Core (Tctl/Tdie)", CpuSource = "LHM",
+            HasCpuPower = true, CpuPowerW = 55.0, CpuPowerName = "CPU Package", CpuPowerSource = "LHM",
             HasGpu = true, GpuUsage = 80, GpuVramUsedMiB = 4000, GpuVramTotalMiB = 8000, GpuTempC = 68, GpuPowerW = 180, GpuFan = 60, GpuFanUnit = "%", GpuSource = "LHM"
         };
 
@@ -1171,7 +1225,61 @@ class HelperRegression
             HasGpu = true, GpuUsage = 70, GpuVramUsedMiB = 3000, GpuVramTotalMiB = 8000, GpuTempC = 62, GpuPowerW = 150, GpuFan = 50, GpuFanUnit = "%", GpuSource = "Afterburner"
         };
         var split = SlateHUDHelper.SelectAutoExternalTelemetry(new SlateHUDHelper.LhmTelemetryResult(), abGpuOnly, lhm, true);
-        Check(split.CpuSource == "LHM" && split.GpuSource == "Afterburner",
+        Check(split.CpuSource == "LHM" && split.GpuSource == "Afterburner" &&
+            split.HasCpuPower && split.CpuPowerSource == "LHM" && Math.Abs(split.CpuPowerW - 55.0) < 0.01,
             "Auto priority per-metric fallback (LHM CPU + Afterburner GPU) failed");
+    }
+
+    static void TestNetworkAndBatteryHelpers()
+    {
+        Check(SlateHUDHelper.ClassifyDnsServer("1.1.1.1") == "Cloudflare", "Cloudflare DNS classification failed");
+        Check(SlateHUDHelper.ClassifyDnsServer("8.8.8.8") == "Google", "Google DNS classification failed");
+        Check(SlateHUDHelper.ClassifyDnsServer("9.9.9.9") == "Quad9", "Quad9 DNS classification failed");
+        Check(SlateHUDHelper.ClassifyDnsServer("94.140.14.14") == "AdGuard", "AdGuard DNS classification failed");
+        Check(SlateHUDHelper.ClassifyDnsServer("127.0.0.1") == "Local DNS", "Local DNS classification failed");
+        Check(SlateHUDHelper.ClassifyDnsServer("192.168.1.1") == "192.168.1.1", "Raw DNS IP fallback failed");
+
+        Check(SlateHUDHelper.DetectVpnLabel("wg0", "WireGuard Tunnel", System.Net.NetworkInformation.NetworkInterfaceType.Unknown) == "WireGuard", "WireGuard detection failed");
+        Check(SlateHUDHelper.DetectVpnLabel("Tailscale", "Tailscale Tunnel", System.Net.NetworkInformation.NetworkInterfaceType.Tunnel) == "Tailscale", "Tailscale detection failed");
+        Check(SlateHUDHelper.DetectVpnLabel("CloudflareWARP", "Cloudflare WARP", System.Net.NetworkInformation.NetworkInterfaceType.Unknown) == "WARP", "WARP detection failed");
+        Check(SlateHUDHelper.DetectVpnLabel("OpenVPN Data Channel", "TAP-Windows Adapter V9", System.Net.NetworkInformation.NetworkInterfaceType.Ethernet) == "OpenVPN", "OpenVPN detection failed");
+        Check(SlateHUDHelper.DetectVpnLabel("Ethernet", "Intel(R) Ethernet Controller", System.Net.NetworkInformation.NetworkInterfaceType.Ethernet) == "", "Normal Ethernet misclassified as VPN");
+
+        int h, w;
+        SlateHUDHelper.ComputeBatteryHealth(50000, 45000, 0, out h, out w);
+        Check(h == 90 && w == 10, "Battery health/wear calculation failed");
+        SlateHUDHelper.ComputeBatteryHealth(50000, 52000, 0, out h, out w);
+        Check(h == 100 && w == 0, "Battery health >100% was not clamped");
+        SlateHUDHelper.ComputeBatteryHealth(100, 90, 0x40000000u, out h, out w);
+        Check(h == -1 && w == -1, "Relative capacity battery was not rejected");
+        SlateHUDHelper.ComputeBatteryHealth(0, 45000, 0, out h, out w);
+        Check(h == -1 && w == -1, "Zero design capacity was not rejected");
+
+        Check(SlateHUDHelper.FormatPowerModeName(new Guid("961cc777-2547-4f9d-8174-7d86181b8a7a"), true) == "Efficiency", "Overlay Efficiency format failed");
+        Check(SlateHUDHelper.FormatPowerModeName(Guid.Empty, true) == "Balanced", "Overlay Balanced format failed");
+        Check(SlateHUDHelper.FormatPowerModeName(new Guid("ded574b5-45a0-4f42-8737-46345c09c238"), true) == "Performance", "Overlay Performance format failed");
+        Check(SlateHUDHelper.NextPowerMode("Efficiency") == "Balanced" &&
+            SlateHUDHelper.NextPowerMode("Balanced") == "Performance" &&
+            SlateHUDHelper.NextPowerMode("Performance") == "Efficiency",
+            "NextPowerMode cycle failed");
+
+        string memName = "Local\\SlateHUDHelper.Test7Slots." + Guid.NewGuid().ToString("N");
+        try
+        {
+            SlateHUDHelper.EnsureSharedState(memName);
+            Check(SlateHUDHelper.GetSharedSlotIndex("network.txt") == 5 && SlateHUDHelper.GetSharedSlotIndex("battery.txt") == 6,
+                "New shared memory slot indices incorrect");
+            SlateHUDHelper.PublishSharedStream(memName, "network.txt", "VPN=1\nVPNNAME=WireGuard\nDNS=Cloudflare");
+            SlateHUDHelper.PublishSharedStream(memName, "battery.txt", "PRESENT=1\nHEALTHPCT=92\nWEARPCT=8\nRATEMW=-14200\nPOWERMODE=Balanced");
+            string netRead = SlateHUDHelper.ReadSharedStream(memName, "network");
+            string battRead = SlateHUDHelper.ReadSharedStream(memName, "battery");
+            Check(netRead != null && netRead.Contains("VPNNAME=WireGuard"), "Network shared slot round-trip failed");
+            Check(battRead != null && battRead.Contains("RATEMW=-14200"), "Battery shared slot round-trip failed");
+        }
+        finally
+        {
+            SlateHUDHelper.CloseSharedState(memName);
+        }
+        Console.WriteLine("PASS: DNS/VPN classification, battery health/power mode helpers, and 7-slot shared memory");
     }
 }

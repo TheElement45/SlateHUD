@@ -26,7 +26,7 @@ function ParsePageFile(text, now)
     return {used = used / 1073741824, total = total / 1073741824, pct = pct}
 end
 
-local options, variables, ctxMenu, externalPendingUntil = {}, {}, nil, nil
+local options, variables, ctxMenu, externalPendingUntil, swapMeasureDisabled = {}, {}, nil, nil, false
 local function trim(text) return tostring(text or ''):match('^%s*(.-)%s*$') end
 local function isFinite(n) return type(n) == 'number' and n == n and math.abs(n) ~= math.huge end
 
@@ -83,6 +83,31 @@ function ParseCpuTemp(text, now)
     if not isFinite(val) or val < -40 or val > 150 or name == '' then return nil end
     if name:lower():find('distance to tjmax', 1, true) then return nil end
     return val, name, normalizeSource(srcRaw)
+end
+
+function ParseCpuPower(text, now)
+    if not hasFreshStamp(text, now) then return nil end
+    local raw = text:match('CPUPOWER=([^\r\n]+)')
+    if not raw then return nil end
+    local valStr, rest = raw:match('^([^|]+)|(.*)$')
+    if not valStr then return nil end
+    local name, srcRaw = rest:match('^(.-)|([^|]+)$')
+    if not name then
+        name = rest
+        srcRaw = 'LHM'
+    end
+    local val = tonumber(trim(valStr))
+    name = trim(name)
+    if not isFinite(val) or val < 0 or val > 2000 or name == '' then return nil end
+    return val, name, normalizeSource(srcRaw)
+end
+
+local function formatLoadDetails(tempC, powerW)
+    local parts = {}
+    if tempC then parts[#parts + 1] = string.format('%.0f[\\x00B0]C', tempC) end
+    if powerW and powerW >= 0 then parts[#parts + 1] = string.format('%.0fW', powerW) end
+    if #parts == 0 then return '' end
+    return ' (' .. table.concat(parts, ' [\\x00B7] ') .. ')'
 end
 
 function ParseExternalGpu(text, now)
@@ -193,8 +218,8 @@ function ToggleLhm()
 end
 
 local function applyGpu(data)
-    local temp = data.tempC >= 0 and string.format(' (%.0f[\\x00B0]C)', data.tempC) or ''
-    option('meterValueGPU', 'Text', string.format('%.0f%%', data.usage) .. temp)
+    local details = formatLoadDetails(data.tempC >= 0 and data.tempC or nil, data.powerW >= 0 and data.powerW or nil)
+    option('meterValueGPU', 'Text', string.format('%.0f%%', data.usage) .. details)
     local color = severity(data.usage, 'WarnUsage', 'CritUsage')
     if data.tempC >= 0 then color = maxSeverity(color, severity(data.tempC, 'WarnTemp', 'CritTemp')) end
     applySeverity('GPU', color)
@@ -268,6 +293,23 @@ local function updateGpu(text, provider, externalActive, now)
         applyGpu(gpuData)
         return
     end
+    if (provider == 'auto' or provider == 'nvml') and hasFreshStamp(text, now) and text:match('GPUPAUSED=battery') then
+        externalPendingUntil = nil
+        option('meterValueGPU', 'Text', 'Paused (battery)')
+        option('meterValueVRAM', 'Text', 'Paused')
+        local pausedHint = 'NVML GPU polling paused on battery to let laptop dGPUs sleep.#CRLF#Set SysGpuBatterySaver=0 in UserSettings.inc to always poll.'
+        for _, name in ipairs({'meterValueGPU', 'meterValueVRAM'}) do
+            option(name, 'FontColor', '#ColorMuted#')
+            option(name, 'ToolTipText', pausedHint)
+        end
+        for _, name in ipairs({'meterBarGPU', 'meterBarVRAM'}) do option(name, 'BarColor', '#ColorMuted#') end
+        option('meterHistory', 'MeasureName2', '')
+        option('meterHistory', 'LineColor2', '0,0,0,0')
+        option('meterHistoryLabel', 'Text', 'Recent load (CPU / GPU paused)')
+        variable('GpuUsage', 0)
+        variable('GpuMemoryPct', 0)
+        return
+    end
     if (provider == 'hwinfo' or provider == 'afterburner' or provider == 'lhm') and
         externalPendingUntil and now <= externalPendingUntil and hasFreshStamp(text, now) then
         local waitName = provider == 'hwinfo' and 'HWiNFO' or (provider == 'afterburner' and 'MSI Afterburner' or 'LibreHardwareMonitor')
@@ -334,19 +376,35 @@ function Update()
         local cpuMeasure = SKIN:GetMeasure('measureCPU')
         local cpuUsage = cpuMeasure and cpuMeasure.GetValue and cpuMeasure:GetValue()
         local cpuTemp, cpuTempName, cpuSource
+        local cpuPower, cpuPowerName, cpuPowerSource
         if externalActive then
             cpuTemp, cpuTempName, cpuSource = ParseCpuTemp(text, now)
             if cpuTemp and not providerMatchesSource(provider, cpuSource) then
                 cpuTemp, cpuTempName, cpuSource = nil, nil, nil
             end
+            cpuPower, cpuPowerName, cpuPowerSource = ParseCpuPower(text, now)
+            if cpuPower and not providerMatchesSource(provider, cpuPowerSource) then
+                cpuPower, cpuPowerName, cpuPowerSource = nil, nil, nil
+            end
         end
         if isFinite(cpuUsage) then
             local cpuColor = severity(cpuUsage, 'WarnUsage', 'CritUsage')
-            if cpuTemp then
-                cpuColor = maxSeverity(cpuColor, severity(cpuTemp, 'WarnTemp', 'CritTemp'))
+            if cpuTemp then cpuColor = maxSeverity(cpuColor, severity(cpuTemp, 'WarnTemp', 'CritTemp')) end
+            if cpuTemp or cpuPower then
+                option('meterValueCPU', 'Text', string.format('%.0f%%', cpuUsage) .. formatLoadDetails(cpuTemp, cpuPower))
                 local prefix = cpuSource == 'HWiNFO' and 'HWiNFO' or (cpuSource == 'Afterburner' and 'MSI Afterburner' or 'LHM')
-                option('meterValueCPU', 'Text', string.format('%.0f%% (%.0f[\\x00B0]C)', cpuUsage, cpuTemp))
-                option('meterValueCPU', 'ToolTipText', string.format('%s: %s (%.0f[\\x00B0]C)', prefix, cpuTempName, cpuTemp))
+                local powerPrefix = cpuPowerSource == 'HWiNFO' and 'HWiNFO' or (cpuPowerSource == 'Afterburner' and 'MSI Afterburner' or 'LHM')
+                if cpuTemp and cpuPower then
+                    local powerLine = string.format('CPU power: %.0f W (%s)', cpuPower, cpuPowerName)
+                    if cpuPowerSource ~= cpuSource then
+                        powerLine = powerLine .. ' [' .. powerPrefix .. ']'
+                    end
+                    option('meterValueCPU', 'ToolTipText', string.format('%s: %s (%.0f[\\x00B0]C)#CRLF#%s', prefix, cpuTempName, cpuTemp, powerLine))
+                elseif cpuTemp then
+                    option('meterValueCPU', 'ToolTipText', string.format('%s: %s (%.0f[\\x00B0]C)', prefix, cpuTempName, cpuTemp))
+                else
+                    option('meterValueCPU', 'ToolTipText', string.format('%s: %s (%.0f W)', powerPrefix, cpuPowerName, cpuPower))
+                end
             else
                 option('meterValueCPU', 'Text', '%1%')
                 option('meterValueCPU', 'ToolTipText', '')
@@ -360,11 +418,19 @@ function Update()
     end
     local pagefile = ParsePageFile(text, now)
     if pagefile then
+        if not swapMeasureDisabled and SKIN and SKIN.Bang then
+            swapMeasureDisabled = true
+            SKIN:Bang('!DisableMeasure', 'measureSWAP')
+        end
         variable('PagefilePct', string.format('%.1f', pagefile.pct))
         option('meterValueSWAP', 'Text', pagefile.total > 0 and
             string.format('%.0f%% (%.1f / %.1f GB)', pagefile.pct, pagefile.used, pagefile.total) or '0% (0.0 / 0.0 GB)')
         applySeverity('SWAP', severity(pagefile.pct, 'WarnMem', 'CritMem'))
     else
+        if swapMeasureDisabled and SKIN and SKIN.Bang then
+            swapMeasureDisabled = false
+            SKIN:Bang('!EnableMeasure', 'measureSWAP')
+        end
         variable('PagefilePct', '-1')
         option('meterValueSWAP', 'Text', '[measureSWAPPct:0]%')
         if SKIN.GetMeasure then

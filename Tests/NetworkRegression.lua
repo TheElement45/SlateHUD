@@ -1,7 +1,8 @@
 -- No real requests or Rainmeter settings are changed; exercise callback sequences.
-function RunNetworkTests(root)
+function RunNetworkTests(root, scratch)
     local function check(value, message) if not value then error(message, 2) end end
     local vars = {NetAutoScale = '1', ['@']=root..'/@Resources/', CURRENTPATH=root..'/Network/',
+        NetUsageFile = scratch and (scratch .. '/net-usage-test.txt') or nil,
         colorText = 'normal', ColorAccent = 'accent', ColorWarn = 'warn', ColorCrit = 'critical',
         WarnPing = '80', CritPing = '150',
         NetIPv4PrimaryURL = 'https://ipv4.icanhazip.com', NetIPv4FallbackURL = 'https://4.ident.me',
@@ -260,5 +261,61 @@ function RunNetworkTests(root)
     check(options.meterLANValue.FontColor == 'normal' and options.meterIPv6Value.FontColor == 'normal',
         'CopyValue(lan/ipv6) highlights did not restore after 2s')
     print('PASS: Decaying auto traffic peaks, zero-disturbance scale toggle and IP clipboard copy')
+
+    -- Jitter, loss, target switcher, session/daily usage, and VPN/DNS bridge
+    Initialize()
+    vars.NetPingEnabled = '1'
+    vars.NetPingCustomHost = '10.20.30.40'
+    pingEnabled = true
+    values.measurePing = 20; PingFinished(); Update()
+    values.measurePing = 24; PingFinished(); Update()
+    check(vars.NetPingJitterSuffix == ' \194\183 \194\1774', 'Ping jitter suffix incorrect: ' .. tostring(vars.NetPingJitterSuffix))
+    check(vars.NetPingTooltip:find('Jitter: \194\1774 ms', 1, true) and vars.NetPingTooltip:find('Loss: 0%', 1, true),
+        'Ping tooltip missing jitter or loss: ' .. tostring(vars.NetPingTooltip))
+
+    CyclePingHost()
+    check(vars.NetPingHost == '8.8.8.8' and options.measurePing.DestAddress == '8.8.8.8', 'CyclePingHost did not switch to 8.8.8.8')
+    CyclePingHost()
+    check(vars.NetPingHost == '10.20.30.40' and options.measurePing.DestAddress == '10.20.30.40', 'CyclePingHost did not include custom host')
+    CyclePingHost()
+    check(vars.NetPingHost == '1.1.1.1', 'CyclePingHost did not wrap back to 1.1.1.1')
+
+    ResetSessionData()
+    values.measureNetIn, values.measureNetOut = 10485760, 5242880
+    Update()
+    check(vars.NetDataText:find('15.0 MB / ', 1, true), 'Session data usage did not accumulate: ' .. tostring(vars.NetDataText))
+    ResetSessionData()
+    check(vars.NetDataText:find('^0%.0 MB / '), 'ResetSessionData did not zero session counter: ' .. tostring(vars.NetDataText))
+
+    values.MeasureNetworkBridge = 'VPN=1\nVPNNAME=WireGuard\nDNS=Cloudflare\nDNSRAW=1.1.1.1'
+    Update()
+    check(vars.NetVpnDnsLabel == 'VPN / DNS' and vars.NetVpnDnsText == 'WireGuard \194\183 Cloudflare',
+        'VPN / DNS bridge parsing failed: ' .. tostring(vars.NetVpnDnsText))
+    values.MeasureNetworkBridge = 'VPN=0\nVPNNAME=\nDNS=Google\nDNSRAW=8.8.8.8'
+    Update()
+    check(vars.NetVpnDnsLabel == 'DNS' and vars.NetVpnDnsText == 'Google',
+        'Non-VPN DNS bridge parsing failed: ' .. tostring(vars.NetVpnDnsText))
+
+    if vars.NetUsageFile then
+        local store = dofile(root .. '/@Resources/FileStore.lua')
+        os.remove(vars.NetUsageFile)
+        values.measureNetIn, values.measureNetOut = 0, 0
+        Initialize()
+        for t = 1, 360, 60 do
+            clock = clock + 60
+            Update()
+        end
+        check(store.read(vars.NetUsageFile) == nil, 'Idle 0-byte Network ticks unexpectedly wrote net-usage.txt')
+        values.measureNetIn, values.measureNetOut = 1024, 1024
+        clock = clock + 1
+        Update()
+        check(store.read(vars.NetUsageFile) ~= nil, 'Dirty Network delta >= 1 KiB did not save after 300s')
+        values.measureNetIn, values.measureNetOut = 500, 0
+        clock = clock + 1
+        Update()
+        FlushUsage()
+        check((store.read(vars.NetUsageFile) or ''):find('RX=1524', 1, true) ~= nil, 'FlushUsage did not persist pending Network delta')
+    end
+    print('PASS: Ping jitter/target switcher, session/daily data tracking, and VPN/DNS bridge')
     os.time = realTime
 end

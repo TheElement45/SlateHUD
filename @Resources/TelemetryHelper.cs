@@ -4,6 +4,8 @@ using System.Globalization;
 using System.IO;
 using System.Management;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -35,8 +37,43 @@ partial class SlateHUDHelper
         public string Provider;      // "auto", "nvml", "hwinfo", "afterburner", "lhm"
         public bool LhmEnabled;      // true when SysLhmEnabled=1 or Provider is hwinfo/afterburner/lhm
         public bool ExternalEnabled; // alias of LhmEnabled
+        public bool GpuBatterySaver; // true when SysGpuBatterySaver!=0 (pause NVML polling on battery)
         public string LhmSource;     // "auto", "wmi", "http"
         public string LhmEndpoint;   // validated loopback HTTP URL
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SystemPowerStatus
+    {
+        public byte ACLineStatus;
+        public byte BatteryFlag;
+        public byte BatteryLifePercent;
+        public byte SystemStatusFlag;
+        public int BatteryLifeTime;
+        public int BatteryFullLifeTime;
+    }
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetSystemPowerStatus(out SystemPowerStatus status);
+
+    internal static bool IsRunningOnBattery()
+    {
+        try
+        {
+            SystemPowerStatus s;
+            if (!GetSystemPowerStatus(out s)) return false;
+            return s.ACLineStatus == 0 && (s.BatteryFlag & 128) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool ShouldPauseNvmlForBattery(TelemetryConfig cfg, bool onBattery)
+    {
+        return cfg.GpuBatterySaver && onBattery;
     }
 
     internal struct LhmSensorSample
@@ -55,6 +92,10 @@ partial class SlateHUDHelper
         public double CpuTempC;
         public string CpuTempName;
         public string CpuSource;    // "HWiNFO", "Afterburner", "LHM"
+        public bool HasCpuPower;
+        public double CpuPowerW;
+        public string CpuPowerName;
+        public string CpuPowerSource;
         public bool HasGpu;
         public int GpuUsage;
         public int GpuVramUsedMiB;
@@ -85,10 +126,22 @@ partial class SlateHUDHelper
 
     internal static string GpuSnapshot(string values, DateTimeOffset now, string pageFile, string cpuTempLine, string extGpuLine)
     {
+        return GpuSnapshot(values, now, pageFile, cpuTempLine, extGpuLine, null);
+    }
+
+    internal static string GpuSnapshot(string values, DateTimeOffset now, string pageFile, string cpuTempLine, string extGpuLine, string cpuPowerLine)
+    {
+        return GpuSnapshot(values, now, pageFile, cpuTempLine, extGpuLine, cpuPowerLine, null);
+    }
+
+    internal static string GpuSnapshot(string values, DateTimeOffset now, string pageFile, string cpuTempLine, string extGpuLine, string cpuPowerLine, string gpuPausedReason)
+    {
         var sb = new StringBuilder(GpuSnapshot(values, now));
         if (!string.IsNullOrEmpty(pageFile)) sb.Append("\nPAGEFILE=").Append(pageFile);
         if (!string.IsNullOrEmpty(cpuTempLine)) sb.Append("\nCPUTEMP=").Append(cpuTempLine);
         if (!string.IsNullOrEmpty(extGpuLine)) sb.Append("\nEXTGPU=").Append(extGpuLine);
+        if (!string.IsNullOrEmpty(cpuPowerLine)) sb.Append("\nCPUPOWER=").Append(cpuPowerLine);
+        if (!string.IsNullOrEmpty(gpuPausedReason)) sb.Append("\nGPUPAUSED=").Append(gpuPausedReason);
         return sb.ToString();
     }
 
@@ -157,6 +210,9 @@ partial class SlateHUDHelper
         bool enabled = map.TryGetValue("SysLhmEnabled", out rawEnabled) && rawEnabled.Trim() == "1";
         if (provider == "hwinfo" || provider == "afterburner" || provider == "lhm") enabled = true;
 
+        string rawBatterySaver;
+        bool gpuBatterySaver = !map.TryGetValue("SysGpuBatterySaver", out rawBatterySaver) || rawBatterySaver.Trim() != "0";
+
         string source = "auto";
         string rawSource;
         if (map.TryGetValue("LhmSource", out rawSource))
@@ -175,6 +231,7 @@ partial class SlateHUDHelper
             Provider = provider,
             LhmEnabled = enabled,
             ExternalEnabled = enabled,
+            GpuBatterySaver = gpuBatterySaver,
             LhmSource = source,
             LhmEndpoint = endpoint
         };
@@ -291,6 +348,23 @@ partial class SlateHUDHelper
         return 0;
     }
 
+    static int ScoreLhmCpuPower(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return -1;
+        string lower = name.Trim().ToLowerInvariant();
+        if (lower.Contains("limit") || lower.Contains("dram") || lower.Contains("memory") ||
+            lower.Contains("graphics") || lower.Contains("igpu") || lower.Contains("soc") ||
+            lower.Contains("platform") || lower.Contains("psys") || lower.Contains("uncore") ||
+            lower.Contains("system agent") || Regex.IsMatch(lower, @"\bcore\s*#?\d+"))
+            return -1;
+        if (lower == "cpu package" || lower == "cpu package power") return 5;
+        if (lower == "package" || lower == "package power" || lower == "cpu ppt" || lower == "cpu power") return 4;
+        if (lower.Contains("package") || lower.Contains("ppt")) return 3;
+        if (lower == "cpu cores" || lower == "cores (smu)" || lower == "cpu core") return 2;
+        if (lower.Contains("cpu")) return 1;
+        return -1;
+    }
+
     static int ScoreGpuLoadName(string name)
     {
         string lower = (name ?? "").Trim().ToLowerInvariant();
@@ -392,6 +466,7 @@ partial class SlateHUDHelper
         result.Reachable = true;
 
         int bestCpuScore = -1;
+        int bestCpuPowerScore = -1;
         var gpuBuckets = new Dictionary<string, GpuCandidate>(StringComparer.OrdinalIgnoreCase);
         var gpuOrder = new List<string>();
 
@@ -414,6 +489,24 @@ partial class SlateHUDHelper
                             result.HasCpuTemp = true;
                             result.CpuTempC = tempC;
                             result.CpuTempName = SanitizeLhmName(s.Name);
+                        }
+                    }
+                }
+                else if (string.Equals(s.SensorType, "Power", StringComparison.OrdinalIgnoreCase))
+                {
+                    double watts = s.Value;
+                    if (!string.IsNullOrEmpty(s.Unit) && string.Equals(s.Unit.Trim(), "mW", StringComparison.OrdinalIgnoreCase))
+                        watts = watts / 1000.0;
+                    if (watts >= 0.0 && watts <= 2000.0)
+                    {
+                        int score = ScoreLhmCpuPower(s.Name);
+                        if (score > bestCpuPowerScore)
+                        {
+                            bestCpuPowerScore = score;
+                            result.HasCpuPower = true;
+                            result.CpuPowerW = watts;
+                            result.CpuPowerName = SanitizeLhmName(s.Name);
+                            result.CpuPowerSource = "LHM";
                         }
                     }
                 }
@@ -566,6 +659,13 @@ partial class SlateHUDHelper
         if (!r.HasCpuTemp || string.IsNullOrEmpty(r.CpuTempName)) return null;
         string src = string.IsNullOrEmpty(r.CpuSource) ? "LHM" : r.CpuSource;
         return string.Format(CultureInfo.InvariantCulture, "{0:0.#}|{1}|{2}", r.CpuTempC, SanitizeLhmName(r.CpuTempName), src);
+    }
+
+    internal static string CpuPowerLine(LhmTelemetryResult r)
+    {
+        if (!r.HasCpuPower || string.IsNullOrEmpty(r.CpuPowerName)) return null;
+        string src = string.IsNullOrEmpty(r.CpuPowerSource) ? "LHM" : r.CpuPowerSource;
+        return string.Format(CultureInfo.InvariantCulture, "{0:0.#}|{1}|{2}", r.CpuPowerW, SanitizeLhmName(r.CpuPowerName), src);
     }
 
     internal static string ExtGpuLine(LhmTelemetryResult r)
@@ -856,7 +956,10 @@ partial class SlateHUDHelper
     {
         List<LhmSensorSample> samples = null;
         if (cfg.LhmSource == "auto" || cfg.LhmSource == "wmi")
-            samples = await Task.Run(() => ReadLhmWmi());
+        {
+            try { samples = await Bounded(Task.Run(() => ReadLhmWmi()), 2000, () => { }); }
+            catch (TimeoutException) { samples = null; }
+        }
         if ((samples == null || samples.Count == 0) && (cfg.LhmSource == "auto" || cfg.LhmSource == "http"))
             samples = await ReadLhmHttpAsync(cfg.LhmEndpoint);
         return SelectLhmTelemetry(samples);
@@ -897,9 +1000,13 @@ partial class SlateHUDHelper
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern UIntPtr VirtualQuery(IntPtr lpAddress, out MemoryBasicInformation lpBuffer, UIntPtr dwLength);
 
-    static byte[] ReadSharedMemoryBytes(string[] mapNames, int maxBytes)
+    static readonly object extSharedBufLock = new object();
+    static byte[] extSharedBuf = null;
+
+    static int ReadSharedMemoryIntoBuffer(string[] mapNames, int maxBytes, out byte[] buffer)
     {
-        if (mapNames == null || maxBytes <= 0) return null;
+        buffer = null;
+        if (mapNames == null || maxBytes <= 0) return 0;
         for (int i = 0; i < mapNames.Length; i++)
         {
             string name = mapNames[i];
@@ -919,9 +1026,15 @@ partial class SlateHUDHelper
                 if (regionSize == 0) continue;
                 int len = (int)Math.Min((ulong)maxBytes, regionSize);
                 if (len <= 0) continue;
-                byte[] buf = new byte[len];
-                Marshal.Copy(pView, buf, 0, len);
-                return buf;
+                if (extSharedBuf == null || extSharedBuf.Length < len)
+                {
+                    int alloc = Math.Min(maxBytes, ((len + 65535) / 65536) * 65536);
+                    if (alloc < len) alloc = len;
+                    extSharedBuf = new byte[alloc];
+                }
+                Marshal.Copy(pView, extSharedBuf, 0, len);
+                buffer = extSharedBuf;
+                return len;
             }
             catch
             {
@@ -932,7 +1045,7 @@ partial class SlateHUDHelper
                 if (hMap != IntPtr.Zero) { try { CloseHandle(hMap); } catch { } }
             }
         }
-        return null;
+        return 0;
     }
 
     static Encoding AnsiEncoding()
@@ -943,8 +1056,13 @@ partial class SlateHUDHelper
 
     static string ReadAnsiZ(byte[] data, int offset, int maxLen)
     {
-        if (data == null || offset < 0 || offset >= data.Length || maxLen <= 0) return "";
-        int limit = Math.Min(maxLen, data.Length - offset);
+        return ReadAnsiZ(data, data != null ? data.Length : 0, offset, maxLen);
+    }
+
+    static string ReadAnsiZ(byte[] data, int dataLength, int offset, int maxLen)
+    {
+        if (data == null || offset < 0 || offset >= dataLength || maxLen <= 0) return "";
+        int limit = Math.Min(maxLen, dataLength - offset);
         int end = 0;
         while (end < limit && data[offset + end] != 0) end++;
         if (end <= 0) return "";
@@ -1053,10 +1171,35 @@ partial class SlateHUDHelper
         return 1;
     }
 
+    static int ScoreHwinfoCpuPower(string label)
+    {
+        if (string.IsNullOrWhiteSpace(label)) return -1;
+        string lower = label.Trim().ToLowerInvariant();
+        if (lower.Contains("limit") || lower.Contains("pl1") || lower.Contains("pl2") ||
+            lower.Contains("maximum") || lower.Contains("max") || lower.Contains("minimum") || lower.Contains("min") ||
+            lower.Contains("average") || lower.Contains("avg") || lower.Contains("dram") || lower.Contains("memory") ||
+            lower.Contains("soc") || lower.Contains("gt ") || lower.Contains("igpu") || lower.Contains("uncore") ||
+            lower.Contains("sa ") || lower.Contains("system agent") || lower.Contains("vdd") || lower.Contains("rail") ||
+            lower.Contains("vrm") || lower.Contains("platform") || lower.Contains("psys") || lower.Contains("rest") ||
+            lower.Contains("leakage") || lower.Contains("throttle") || Regex.IsMatch(lower, @"\bcore\s*#?\d+"))
+            return -1;
+        if (lower == "cpu package power" || lower == "cpu package power (smu)" || lower == "cpu package") return 5;
+        if (lower == "cpu ppt" || lower == "package power" || lower == "cpu power" || lower == "cpu total power") return 4;
+        if (lower.Contains("cpu package") || lower.Contains("package power") || lower.Contains("cpu ppt")) return 3;
+        if (lower == "ia cores power" || lower == "cpu core power" || lower.Contains("cpu core power")) return 2;
+        if (lower.Contains("cpu") && lower.Contains("power")) return 1;
+        return -1;
+    }
+
     internal static LhmTelemetryResult ParseHWiNFOBuffer(byte[] data, long nowUnixSeconds)
     {
+        return ParseHWiNFOBuffer(data, data != null ? data.Length : 0, nowUnixSeconds);
+    }
+
+    internal static LhmTelemetryResult ParseHWiNFOBuffer(byte[] data, int dataLength, long nowUnixSeconds)
+    {
         LhmTelemetryResult result = EmptyTelemetryResult();
-        if (data == null || data.Length < 44) return result;
+        if (data == null || dataLength > data.Length || dataLength < 44) return result;
 
         uint signature = BitConverter.ToUInt32(data, 0);
         uint version = BitConverter.ToUInt32(data, 4);
@@ -1074,10 +1217,10 @@ partial class SlateHUDHelper
         uint readingCount = BitConverter.ToUInt32(data, 40);
 
         if (sensorOffset < 44 || sensorSize < 264 || sensorCount > 4096 ||
-            (long)sensorOffset + (long)sensorCount * (long)sensorSize > data.Length)
+            (long)sensorOffset + (long)sensorCount * (long)sensorSize > dataLength)
             return result;
         if (readingOffset < 44 || readingSize < 316 || readingCount > 32768 ||
-            (long)readingOffset + (long)readingCount * (long)readingSize > data.Length)
+            (long)readingOffset + (long)readingCount * (long)readingSize > dataLength)
             return result;
 
         result.Reachable = true;
@@ -1088,8 +1231,8 @@ partial class SlateHUDHelper
         for (uint s = 0; s < sensorCount; s++)
         {
             int sOff = (int)((long)sensorOffset + (long)s * (long)sensorSize);
-            string origName = ReadAnsiZ(data, sOff + 8, 128);
-            string userName = ReadAnsiZ(data, sOff + 136, 128);
+            string origName = ReadAnsiZ(data, dataLength, sOff + 8, 128);
+            string userName = ReadAnsiZ(data, dataLength, sOff + 136, 128);
             string name = !string.IsNullOrWhiteSpace(origName) ? origName : userName;
             bool isGpu;
             bool isIntegrated;
@@ -1099,6 +1242,7 @@ partial class SlateHUDHelper
         }
 
         int bestCpuScore = -1;
+        int bestCpuPowerScore = -1;
         var gpuBuckets = new Dictionary<uint, ExtGpuCandidate>();
         var gpuOrder = new List<uint>();
 
@@ -1112,12 +1256,12 @@ partial class SlateHUDHelper
             string hwType = sensorTypes[sensorIndex];
             if (string.IsNullOrEmpty(hwType)) continue;
 
-            string labelOrig = ReadAnsiZ(data, rOff + 12, 128);
-            string labelUser = ReadAnsiZ(data, rOff + 140, 128);
+            string labelOrig = ReadAnsiZ(data, dataLength, rOff + 12, 128);
+            string labelUser = ReadAnsiZ(data, dataLength, rOff + 140, 128);
             string label = !string.IsNullOrWhiteSpace(labelOrig) ? labelOrig : labelUser;
             if (string.IsNullOrWhiteSpace(label)) continue;
 
-            string unit = ReadAnsiZ(data, rOff + 268, 16);
+            string unit = ReadAnsiZ(data, dataLength, rOff + 268, 16);
             double val = BitConverter.ToDouble(data, rOff + 284);
             if (!IsFiniteDouble(val)) continue;
 
@@ -1136,6 +1280,23 @@ partial class SlateHUDHelper
                             result.CpuTempC = tempC;
                             result.CpuTempName = SanitizeLhmName(label);
                             result.CpuSource = "HWiNFO";
+                        }
+                    }
+                }
+                else if (tReading == 5 && IsPowerUnit(unit))
+                {
+                    double watts = val;
+                    if (string.Equals((unit ?? "").Trim(), "mw", StringComparison.OrdinalIgnoreCase)) watts /= 1000.0;
+                    if (watts >= 0.0 && watts <= 2000.0)
+                    {
+                        int score = ScoreHwinfoCpuPower(label);
+                        if (score > bestCpuPowerScore)
+                        {
+                            bestCpuPowerScore = score;
+                            result.HasCpuPower = true;
+                            result.CpuPowerW = watts;
+                            result.CpuPowerName = SanitizeLhmName(label);
+                            result.CpuPowerSource = "HWiNFO";
                         }
                     }
                 }
@@ -1310,8 +1471,12 @@ partial class SlateHUDHelper
 
     static LhmTelemetryResult ReadHWiNFOTelemetry(long nowUnixSeconds)
     {
-        byte[] buf = ReadSharedMemoryBytes(new[] { @"Global\HWiNFO_SENS_SM2", @"Local\HWiNFO_SENS_SM2", "HWiNFO_SENS_SM2" }, 4 * 1024 * 1024);
-        return ParseHWiNFOBuffer(buf, nowUnixSeconds);
+        lock (extSharedBufLock)
+        {
+            byte[] buf;
+            int len = ReadSharedMemoryIntoBuffer(new[] { @"Global\HWiNFO_SENS_SM2", @"Local\HWiNFO_SENS_SM2", "HWiNFO_SENS_SM2" }, 4 * 1024 * 1024, out buf);
+            return ParseHWiNFOBuffer(buf, len, nowUnixSeconds);
+        }
     }
 
     static string ClassifyAfterburnerVendor(string deviceAndFamily, string gpuId)
@@ -1330,8 +1495,13 @@ partial class SlateHUDHelper
 
     internal static LhmTelemetryResult ParseAfterburnerBuffer(byte[] data, long nowUnixSeconds)
     {
+        return ParseAfterburnerBuffer(data, data != null ? data.Length : 0, nowUnixSeconds);
+    }
+
+    internal static LhmTelemetryResult ParseAfterburnerBuffer(byte[] data, int dataLength, long nowUnixSeconds)
+    {
         LhmTelemetryResult result = EmptyTelemetryResult();
-        if (data == null || data.Length < 24) return result;
+        if (data == null || dataLength > data.Length || dataLength < 24) return result;
 
         uint signature = BitConverter.ToUInt32(data, 0);
         if (signature != MahmSignature) return result;
@@ -1347,7 +1517,7 @@ partial class SlateHUDHelper
             return result;
 
         long entriesEnd = (long)headerSize + (long)numEntries * (long)entrySize;
-        if (entriesEnd > data.Length) return result;
+        if (entriesEnd > dataLength) return result;
 
         result.Reachable = true;
 
@@ -1359,14 +1529,14 @@ partial class SlateHUDHelper
             uint numGpuEntries = BitConverter.ToUInt32(data, 24);
             uint gpuEntrySize = BitConverter.ToUInt32(data, 28);
             if (numGpuEntries > 0 && numGpuEntries <= 64 && gpuEntrySize >= 1304 &&
-                entriesEnd + (long)numGpuEntries * (long)gpuEntrySize <= data.Length)
+                entriesEnd + (long)numGpuEntries * (long)gpuEntrySize <= dataLength)
             {
                 for (uint g = 0; g < numGpuEntries; g++)
                 {
                     int gOff = (int)(entriesEnd + (long)g * (long)gpuEntrySize);
-                    string gpuId = ReadAnsiZ(data, gOff, 260);
-                    string family = ReadAnsiZ(data, gOff + 260, 260);
-                    string device = ReadAnsiZ(data, gOff + 520, 260);
+                    string gpuId = ReadAnsiZ(data, dataLength, gOff, 260);
+                    string family = ReadAnsiZ(data, dataLength, gOff + 260, 260);
+                    string device = ReadAnsiZ(data, dataLength, gOff + 520, 260);
                     uint memKb = BitConverter.ToUInt32(data, gOff + 1300);
 
                     string hwType = ClassifyAfterburnerVendor(device + " " + family, gpuId);
@@ -1384,12 +1554,13 @@ partial class SlateHUDHelper
         }
 
         int bestCpuScore = -1;
+        int bestCpuPowerScore = -1;
         for (uint i = 0; i < numEntries; i++)
         {
             int eOff = (int)((long)headerSize + (long)i * (long)entrySize);
-            string srcName = ReadAnsiZ(data, eOff, 260);
+            string srcName = ReadAnsiZ(data, dataLength, eOff, 260);
             if (string.IsNullOrWhiteSpace(srcName)) continue;
-            string srcUnits = ReadAnsiZ(data, eOff + 260, 260);
+            string srcUnits = ReadAnsiZ(data, dataLength, eOff + 260, 260);
             float fData = BitConverter.ToSingle(data, eOff + 1300);
             if (float.IsNaN(fData) || float.IsInfinity(fData) || Math.Abs(fData) >= MahmInvalidThreshold)
                 continue;
@@ -1439,6 +1610,28 @@ partial class SlateHUDHelper
                             result.CpuTempC = tempC;
                             result.CpuTempName = SanitizeLhmName(srcName);
                             result.CpuSource = "Afterburner";
+                        }
+                    }
+                }
+                else if (IsPowerUnit(srcUnits))
+                {
+                    double watts = fData;
+                    if (string.Equals(unitTrim, "mw", StringComparison.OrdinalIgnoreCase)) watts /= 1000.0;
+                    if (watts >= 0.0 && watts <= 2000.0 &&
+                        !lower.Contains("limit") && !lower.Contains("gpu") && !lower.Contains("ram") &&
+                        !lower.Contains("dram") && !lower.Contains("soc") && !lower.Contains("max") && !lower.Contains("avg"))
+                    {
+                        int score = -1;
+                        if (lower == "cpu power" || lower == "cpu package power" || lower == "cpu package") score = 4;
+                        else if (lower == "cpu ppt" || lower.Contains("cpu package")) score = 3;
+                        else if (lower.Contains("cpu") && lower.Contains("power")) score = 2;
+                        if (score > bestCpuPowerScore)
+                        {
+                            bestCpuPowerScore = score;
+                            result.HasCpuPower = true;
+                            result.CpuPowerW = watts;
+                            result.CpuPowerName = SanitizeLhmName(srcName);
+                            result.CpuPowerSource = "Afterburner";
                         }
                     }
                 }
@@ -1578,8 +1771,12 @@ partial class SlateHUDHelper
 
     static LhmTelemetryResult ReadAfterburnerTelemetry(long nowUnixSeconds)
     {
-        byte[] buf = ReadSharedMemoryBytes(new[] { "MAHMSharedMemory", @"Global\MAHMSharedMemory" }, 4 * 1024 * 1024);
-        return ParseAfterburnerBuffer(buf, nowUnixSeconds);
+        lock (extSharedBufLock)
+        {
+            byte[] buf;
+            int len = ReadSharedMemoryIntoBuffer(new[] { "MAHMSharedMemory", @"Global\MAHMSharedMemory" }, 4 * 1024 * 1024, out buf);
+            return ParseAfterburnerBuffer(buf, len, nowUnixSeconds);
+        }
     }
 
     static void MergeExternalTelemetry(ref LhmTelemetryResult combined, LhmTelemetryResult src, bool needGpu)
@@ -1591,6 +1788,13 @@ partial class SlateHUDHelper
             combined.CpuTempC = src.CpuTempC;
             combined.CpuTempName = src.CpuTempName;
             combined.CpuSource = src.CpuSource;
+        }
+        if (!combined.HasCpuPower && src.HasCpuPower)
+        {
+            combined.HasCpuPower = true;
+            combined.CpuPowerW = src.CpuPowerW;
+            combined.CpuPowerName = src.CpuPowerName;
+            combined.CpuPowerSource = src.CpuPowerSource;
         }
         if (needGpu && !combined.HasGpu && src.HasGpu)
         {
@@ -1642,14 +1846,14 @@ partial class SlateHUDHelper
         // Auto order: HWiNFO -> MSI Afterburner -> LibreHardwareMonitor
         LhmTelemetryResult combined = EmptyTelemetryResult();
         MergeExternalTelemetry(ref combined, ReadHWiNFOTelemetry(nowUnixSeconds), needExternalGpu);
-        if (combined.HasCpuTemp && (!needExternalGpu || combined.HasGpu))
+        if (combined.HasCpuTemp && combined.HasCpuPower && (!needExternalGpu || combined.HasGpu))
         {
             outcome.Telemetry = combined;
             return outcome;
         }
 
         MergeExternalTelemetry(ref combined, ReadAfterburnerTelemetry(nowUnixSeconds), needExternalGpu);
-        if (combined.HasCpuTemp && (!needExternalGpu || combined.HasGpu))
+        if (combined.HasCpuTemp && combined.HasCpuPower && (!needExternalGpu || combined.HasGpu))
         {
             outcome.Telemetry = combined;
             return outcome;
@@ -1753,5 +1957,593 @@ partial class SlateHUDHelper
         nvmlInitialized = false;
         gpuDev = IntPtr.Zero;
         return UnavailableGpu;
+    }
+
+    // ------------------------------------------------------------------ Network VPN / DNS
+    internal static string ClassifyDnsServer(string ip)
+    {
+        if (string.IsNullOrWhiteSpace(ip)) return "";
+        string s = ip.Trim();
+        int pct = s.IndexOf('%');
+        if (pct > 0) s = s.Substring(0, pct);
+
+        if (s == "1.1.1.1" || s == "1.0.0.1" || s == "1.1.1.2" || s == "1.0.0.2" ||
+            s == "1.1.1.3" || s == "1.0.0.3" ||
+            string.Equals(s, "2606:4700:4700::1111", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(s, "2606:4700:4700::1001", StringComparison.OrdinalIgnoreCase))
+            return "Cloudflare";
+        if (s == "8.8.8.8" || s == "8.8.4.4" ||
+            string.Equals(s, "2001:4860:4860::8888", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(s, "2001:4860:4860::8844", StringComparison.OrdinalIgnoreCase))
+            return "Google";
+        if (s == "9.9.9.9" || s == "149.112.112.112" || s == "9.9.9.11" ||
+            string.Equals(s, "2620:fe::fe", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(s, "2620:fe::9", StringComparison.OrdinalIgnoreCase))
+            return "Quad9";
+        if (s == "94.140.14.14" || s == "94.140.15.15" || s == "94.140.14.15" || s == "94.140.15.16")
+            return "AdGuard";
+        if (s == "208.67.222.222" || s == "208.67.220.220" || s == "208.67.222.123" || s == "208.67.220.123")
+            return "OpenDNS";
+        if (s == "76.76.2.0" || s == "76.76.10.0" || s == "76.76.2.1" || s == "76.76.2.2")
+            return "Control D";
+        if (s.StartsWith("45.90.28.", StringComparison.Ordinal) || s.StartsWith("45.90.30.", StringComparison.Ordinal))
+            return "NextDNS";
+        if (s == "127.0.0.1" || s == "::1")
+            return "Local DNS";
+        return s;
+    }
+
+    internal static string DetectVpnLabel(string name, string description, NetworkInterfaceType type)
+    {
+        string combined = ((name ?? "") + " " + (description ?? "")).ToLowerInvariant();
+        if (combined.Contains("tailscale")) return "Tailscale";
+        if (combined.Contains("wireguard")) return "WireGuard";
+        if (combined.Contains("cloudflare") && combined.Contains("warp")) return "WARP";
+        if (combined.Contains("warp")) return "WARP";
+        if (combined.Contains("mullvad")) return "Mullvad";
+        if (combined.Contains("nordlynx") || combined.Contains("nordvpn")) return "NordVPN";
+        if (combined.Contains("proton")) return "ProtonVPN";
+        if (combined.Contains("openvpn")) return "OpenVPN";
+        if (combined.Contains("zerotier")) return "ZeroTier";
+        if (combined.Contains("expressvpn")) return "ExpressVPN";
+        if (combined.Contains("surfshark")) return "Surfshark";
+        if (combined.Contains("windscribe")) return "Windscribe";
+        if (combined.Contains("anyconnect")) return "AnyConnect";
+        if (combined.Contains("globalprotect")) return "GlobalProtect";
+        if (combined.Contains("fortinet") || combined.Contains("forticlient")) return "FortiVPN";
+        if (combined.Contains("wintun") || combined.Contains("tap-windows") || combined.Contains("vpn"))
+            return "VPN";
+        if (type == NetworkInterfaceType.Tunnel || type == NetworkInterfaceType.Ppp)
+            return "VPN";
+        return "";
+    }
+
+    internal static string ReadNetworkSnapshotBody()
+    {
+        string vpnName = "";
+        string primaryDns = "";
+        var allDns = new List<string>();
+        var seenDns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            NetworkInterface[] nics = NetworkInterface.GetAllNetworkInterfaces();
+            int bestScore = -1;
+            for (int i = 0; i < nics.Length; i++)
+            {
+                NetworkInterface nic = nics[i];
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+
+                string label = DetectVpnLabel(nic.Name, nic.Description, nic.NetworkInterfaceType);
+                if (!string.IsNullOrEmpty(label) && string.IsNullOrEmpty(vpnName))
+                    vpnName = label;
+
+                IPInterfaceProperties props;
+                try { props = nic.GetIPProperties(); }
+                catch { continue; }
+                if (props == null) continue;
+
+                bool hasGateway = props.GatewayAddresses != null && props.GatewayAddresses.Count > 0;
+                int score = (hasGateway ? 10 : 0) + (!string.IsNullOrEmpty(label) ? 5 : 0);
+                if (props.DnsAddresses == null || props.DnsAddresses.Count == 0) continue;
+
+                string candidateV4 = null;
+                string candidateV6 = null;
+                var nicDns = new List<string>();
+                for (int j = 0; j < props.DnsAddresses.Count; j++)
+                {
+                    IPAddress addr = props.DnsAddresses[j];
+                    if (addr == null) continue;
+                    string text = addr.ToString();
+                    if (text.StartsWith("fec0:", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (addr.AddressFamily == AddressFamily.InterNetwork && candidateV4 == null)
+                        candidateV4 = text;
+                    else if (addr.AddressFamily == AddressFamily.InterNetworkV6 && candidateV6 == null)
+                        candidateV6 = text;
+                    if (seenDns.Add(text)) nicDns.Add(text);
+                }
+
+                string chosen = candidateV4 ?? candidateV6;
+                if (!string.IsNullOrEmpty(chosen) && score > bestScore)
+                {
+                    bestScore = score;
+                    primaryDns = chosen;
+                }
+                for (int j = 0; j < nicDns.Count; j++)
+                    allDns.Add(nicDns[j]);
+            }
+        }
+        catch { }
+
+        string friendlyDns = ClassifyDnsServer(primaryDns);
+        return "VPN=" + (!string.IsNullOrEmpty(vpnName) ? "1" : "0") +
+               "\nVPNNAME=" + vpnName +
+               "\nDNS=" + friendlyDns +
+               "\nDNSRAW=" + string.Join(",", allDns.ToArray());
+    }
+
+    // ------------------------------------------------------------------ Battery Health, Wattage & Power Mode
+    const uint DigcfPresent = 0x00000002;
+    const uint DigcfDeviceInterface = 0x00000010;
+    const uint GenericReadWrite = 0xC0000000;
+    const uint FileShareReadWrite = 0x00000003;
+    const uint OpenExisting = 3;
+    const uint FileAttributeNormal = 0x00000080;
+    const uint IoctlBatteryQueryTag = 0x294040;
+    const uint IoctlBatteryQueryInformation = 0x294044;
+    const uint IoctlBatteryQueryStatus = 0x29404C;
+    const uint BatteryCapacityRelative = 0x40000000;
+    const int BatteryUnknownRate = unchecked((int)0x80000000);
+    static readonly Guid GuidDevClassBattery = new Guid("72631e54-78a4-11d0-bcf7-00aa00b7b32a");
+
+    static readonly Guid OverlayEfficiency = new Guid("961cc777-2547-4f9d-8174-7d86181b8a7a");
+    static readonly Guid OverlayBalanced = new Guid("00000000-0000-0000-0000-000000000000");
+    static readonly Guid OverlayPerformance = new Guid("ded574b5-45a0-4f42-8737-46345c09c238");
+
+    static readonly Guid SchemePowerSaver = new Guid("a1841308-3541-4fab-bc81-f71556f20b4a");
+    static readonly Guid SchemeBalanced = new Guid("381b4222-f694-41f0-9685-ff5bb260df2e");
+    static readonly Guid SchemeHighPerformance = new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SpDeviceInterfaceData
+    {
+        public int cbSize;
+        public Guid InterfaceClassGuid;
+        public int Flags;
+        public IntPtr Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BatteryQueryInformation
+    {
+        public uint BatteryTag;
+        public int InformationLevel;
+        public int AtRate;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BatteryInformation
+    {
+        public uint Capabilities;
+        public byte Technology;
+        public byte Reserved0;
+        public byte Reserved1;
+        public byte Reserved2;
+        public uint Chemistry;
+        public uint DesignedCapacity;
+        public uint FullChargedCapacity;
+        public uint DefaultAlert1;
+        public uint DefaultAlert2;
+        public uint CriticalBias;
+        public uint CycleCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BatteryWaitStatus
+    {
+        public uint BatteryTag;
+        public uint Timeout;
+        public uint PowerState;
+        public uint LowCapacity;
+        public uint HighCapacity;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BatteryStatus
+    {
+        public uint PowerState;
+        public uint Capacity;
+        public uint Voltage;
+        public int Rate;
+    }
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, IntPtr enumerator, IntPtr hwndParent, uint flags);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetupDiEnumDeviceInterfaces(IntPtr deviceInfoSet, IntPtr deviceInfoData, ref Guid interfaceClassGuid, uint memberIndex, ref SpDeviceInterfaceData deviceInterfaceData);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr deviceInfoSet, ref SpDeviceInterfaceData deviceInterfaceData, IntPtr detailData, int detailDataSize, out int requiredSize, IntPtr deviceInfoData);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateFile(string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(IntPtr device, uint ioControlCode, ref uint inBuffer, int inSize, out uint outBuffer, int outSize, out int bytesReturned, IntPtr overlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(IntPtr device, uint ioControlCode, ref BatteryQueryInformation inBuffer, int inSize, out BatteryInformation outBuffer, int outSize, out int bytesReturned, IntPtr overlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(IntPtr device, uint ioControlCode, ref BatteryWaitStatus inBuffer, int inSize, out BatteryStatus outBuffer, int outSize, out int bytesReturned, IntPtr overlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr LocalFree(IntPtr hMem);
+
+    [DllImport("powrprof.dll")]
+    static extern uint PowerGetEffectiveOverlayScheme(out Guid effectiveOverlayPolicyGuid);
+
+    [DllImport("powrprof.dll")]
+    static extern uint PowerSetActiveOverlayScheme(ref Guid overlayPolicyGuid);
+
+    [DllImport("powrprof.dll")]
+    static extern uint PowerGetActiveScheme(IntPtr userRootPowerKey, out IntPtr activePolicyGuid);
+
+    [DllImport("powrprof.dll")]
+    static extern uint PowerSetActiveScheme(IntPtr userRootPowerKey, ref Guid schemeGuid);
+
+    internal static void ComputeBatteryHealth(uint designMwh, uint fullMwh, uint capabilities, out int healthPct, out int wearPct)
+    {
+        if ((capabilities & BatteryCapacityRelative) != 0 || designMwh == 0 || fullMwh == 0)
+        {
+            healthPct = -1;
+            wearPct = -1;
+            return;
+        }
+        int health = (int)Math.Round(((double)fullMwh / (double)designMwh) * 100.0);
+        if (health < 0) health = 0;
+        if (health > 100) health = 100;
+        healthPct = health;
+        wearPct = 100 - health;
+    }
+
+    internal static string FormatPowerModeName(Guid guid, bool isOverlay)
+    {
+        if (isOverlay)
+        {
+            if (guid == OverlayEfficiency) return "Efficiency";
+            if (guid == OverlayPerformance) return "Performance";
+            if (guid == OverlayBalanced || guid == SchemeBalanced) return "Balanced";
+            return "Balanced";
+        }
+        if (guid == SchemePowerSaver) return "Efficiency";
+        if (guid == SchemeHighPerformance) return "Performance";
+        if (guid == SchemeBalanced) return "Balanced";
+        return "Balanced";
+    }
+
+    internal static string NextPowerMode(string current)
+    {
+        if (string.Equals(current, "Efficiency", StringComparison.OrdinalIgnoreCase)) return "Balanced";
+        if (string.Equals(current, "Balanced", StringComparison.OrdinalIgnoreCase)) return "Performance";
+        return "Efficiency";
+    }
+
+    static bool TryGetActivePowerMode(out string modeName, out string kind)
+    {
+        modeName = "";
+        kind = "none";
+        try
+        {
+            Guid overlay;
+            if (PowerGetEffectiveOverlayScheme(out overlay) == 0)
+            {
+                modeName = FormatPowerModeName(overlay, true);
+                kind = "overlay";
+                return true;
+            }
+        }
+        catch { }
+
+        try
+        {
+            IntPtr ptr;
+            if (PowerGetActiveScheme(IntPtr.Zero, out ptr) == 0 && ptr != IntPtr.Zero)
+            {
+                try
+                {
+                    Guid active = (Guid)Marshal.PtrToStructure(ptr, typeof(Guid));
+                    modeName = FormatPowerModeName(active, false);
+                    kind = "scheme";
+                    return true;
+                }
+                finally
+                {
+                    LocalFree(ptr);
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    internal static bool TrySetPowerMode(string targetMode, out string appliedMode)
+    {
+        appliedMode = "";
+        string currentMode, kind;
+        TryGetActivePowerMode(out currentMode, out kind);
+
+        string desired = (targetMode ?? "").Trim().ToLowerInvariant();
+        if (desired == "" || desired == "cycle")
+            desired = NextPowerMode(currentMode).ToLowerInvariant();
+
+        Guid overlayGuid;
+        Guid schemeGuid;
+        string label;
+        if (desired == "efficiency" || desired == "powersaver" || desired == "silent")
+        {
+            overlayGuid = OverlayEfficiency;
+            schemeGuid = SchemePowerSaver;
+            label = "Efficiency";
+        }
+        else if (desired == "performance" || desired == "high")
+        {
+            overlayGuid = OverlayPerformance;
+            schemeGuid = SchemeHighPerformance;
+            label = "Performance";
+        }
+        else if (desired == "balanced")
+        {
+            overlayGuid = OverlayBalanced;
+            schemeGuid = SchemeBalanced;
+            label = "Balanced";
+        }
+        else
+        {
+            return false;
+        }
+
+        if (kind == "overlay")
+        {
+            try
+            {
+                if (PowerSetActiveOverlayScheme(ref overlayGuid) == 0)
+                {
+                    appliedMode = label;
+                    return true;
+                }
+            }
+            catch { }
+        }
+
+        try
+        {
+            if (PowerSetActiveScheme(IntPtr.Zero, ref schemeGuid) == 0)
+            {
+                appliedMode = label;
+                return true;
+            }
+        }
+        catch { }
+
+        if (kind != "overlay")
+        {
+            try
+            {
+                if (PowerSetActiveOverlayScheme(ref overlayGuid) == 0)
+                {
+                    appliedMode = label;
+                    return true;
+                }
+            }
+            catch { }
+        }
+        return false;
+    }
+
+    struct CachedBatteryStatic
+    {
+        public uint Tag;
+        public uint Capabilities;
+        public uint DesignedCapacity;
+        public uint FullChargedCapacity;
+        public DateTime ExpiresUtc;
+    }
+
+    static readonly object batteryCacheLock = new object();
+    static List<string> cachedBatteryPaths = null;
+    static DateTime batteryPathsExpireUtc = DateTime.MinValue;
+    static readonly Dictionary<string, CachedBatteryStatic> cachedBatteryStatic = new Dictionary<string, CachedBatteryStatic>(StringComparer.OrdinalIgnoreCase);
+
+    internal static void InvalidateBatteryCache()
+    {
+        lock (batteryCacheLock)
+        {
+            cachedBatteryPaths = null;
+            batteryPathsExpireUtc = DateTime.MinValue;
+            cachedBatteryStatic.Clear();
+        }
+    }
+
+    static List<string> EnumerateBatteryDevicePaths()
+    {
+        var paths = new List<string>();
+        Guid classGuid = GuidDevClassBattery;
+        IntPtr hDevInfo = SetupDiGetClassDevs(ref classGuid, IntPtr.Zero, IntPtr.Zero, DigcfPresent | DigcfDeviceInterface);
+        if (hDevInfo == IntPtr.Zero || hDevInfo == new IntPtr(-1)) return paths;
+
+        try
+        {
+            for (uint index = 0; index < 8; index++)
+            {
+                var ifData = new SpDeviceInterfaceData();
+                ifData.cbSize = Marshal.SizeOf(typeof(SpDeviceInterfaceData));
+                if (!SetupDiEnumDeviceInterfaces(hDevInfo, IntPtr.Zero, ref classGuid, index, ref ifData))
+                    break;
+
+                int reqSize = 0;
+                SetupDiGetDeviceInterfaceDetail(hDevInfo, ref ifData, IntPtr.Zero, 0, out reqSize, IntPtr.Zero);
+                if (reqSize <= 4) continue;
+
+                IntPtr detailBuf = Marshal.AllocHGlobal(reqSize);
+                try
+                {
+                    Marshal.WriteInt32(detailBuf, IntPtr.Size == 8 ? 8 : 6);
+                    int ignored;
+                    if (!SetupDiGetDeviceInterfaceDetail(hDevInfo, ref ifData, detailBuf, reqSize, out ignored, IntPtr.Zero))
+                        continue;
+
+                    string devicePath = Marshal.PtrToStringUni(new IntPtr(detailBuf.ToInt64() + 4));
+                    if (!string.IsNullOrEmpty(devicePath)) paths.Add(devicePath);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(detailBuf);
+                }
+            }
+        }
+        finally
+        {
+            SetupDiDestroyDeviceInfoList(hDevInfo);
+        }
+
+        return paths;
+    }
+
+    static bool QueryBatteries(out uint totalDesignMwh, out uint totalFullMwh, out uint combinedCaps, out bool hasRate, out int totalRateMw)
+    {
+        totalDesignMwh = 0;
+        totalFullMwh = 0;
+        combinedCaps = 0;
+        hasRate = false;
+        totalRateMw = 0;
+        bool foundAny = false;
+        DateTime nowUtc = DateTime.UtcNow;
+
+        List<string> paths;
+        lock (batteryCacheLock)
+        {
+            if (cachedBatteryPaths == null || nowUtc >= batteryPathsExpireUtc)
+            {
+                cachedBatteryPaths = EnumerateBatteryDevicePaths();
+                batteryPathsExpireUtc = nowUtc.AddSeconds(cachedBatteryPaths.Count == 0 ? 30 : 60);
+            }
+            paths = new List<string>(cachedBatteryPaths);
+        }
+
+        for (int i = 0; i < paths.Count; i++)
+        {
+            string devicePath = paths[i];
+            IntPtr hBatt = CreateFile(devicePath, GenericReadWrite, FileShareReadWrite, IntPtr.Zero, OpenExisting, FileAttributeNormal, IntPtr.Zero);
+            if (hBatt == IntPtr.Zero || hBatt == new IntPtr(-1))
+            {
+                lock (batteryCacheLock) { batteryPathsExpireUtc = DateTime.MinValue; }
+                continue;
+            }
+
+            try
+            {
+                uint timeout = 0;
+                uint tag = 0;
+                int returned = 0;
+                if (!DeviceIoControl(hBatt, IoctlBatteryQueryTag, ref timeout, 4, out tag, 4, out returned, IntPtr.Zero) || tag == 0)
+                    continue;
+
+                foundAny = true;
+
+                CachedBatteryStatic cachedStatic;
+                bool haveStatic;
+                lock (batteryCacheLock)
+                {
+                    haveStatic = cachedBatteryStatic.TryGetValue(devicePath, out cachedStatic) &&
+                                 cachedStatic.Tag == tag &&
+                                 nowUtc < cachedStatic.ExpiresUtc;
+                }
+
+                if (!haveStatic)
+                {
+                    var qInfo = new BatteryQueryInformation();
+                    qInfo.BatteryTag = tag;
+                    qInfo.InformationLevel = 0;
+                    qInfo.AtRate = 0;
+                    BatteryInformation bInfo;
+                    if (DeviceIoControl(hBatt, IoctlBatteryQueryInformation, ref qInfo, Marshal.SizeOf(typeof(BatteryQueryInformation)),
+                        out bInfo, Marshal.SizeOf(typeof(BatteryInformation)), out returned, IntPtr.Zero))
+                    {
+                        cachedStatic = new CachedBatteryStatic
+                        {
+                            Tag = tag,
+                            Capabilities = bInfo.Capabilities,
+                            DesignedCapacity = bInfo.DesignedCapacity,
+                            FullChargedCapacity = bInfo.FullChargedCapacity,
+                            ExpiresUtc = nowUtc.AddSeconds(300)
+                        };
+                        lock (batteryCacheLock) { cachedBatteryStatic[devicePath] = cachedStatic; }
+                        haveStatic = true;
+                    }
+                }
+
+                if (haveStatic)
+                {
+                    if ((cachedStatic.Capabilities & BatteryCapacityRelative) != 0)
+                    {
+                        combinedCaps |= BatteryCapacityRelative;
+                    }
+                    else if (cachedStatic.DesignedCapacity > 0 && cachedStatic.FullChargedCapacity > 0)
+                    {
+                        totalDesignMwh += cachedStatic.DesignedCapacity;
+                        totalFullMwh += cachedStatic.FullChargedCapacity;
+                    }
+                }
+
+                var wait = new BatteryWaitStatus();
+                wait.BatteryTag = tag;
+                BatteryStatus bStatus;
+                if (DeviceIoControl(hBatt, IoctlBatteryQueryStatus, ref wait, Marshal.SizeOf(typeof(BatteryWaitStatus)),
+                    out bStatus, Marshal.SizeOf(typeof(BatteryStatus)), out returned, IntPtr.Zero))
+                {
+                    if (bStatus.Rate != BatteryUnknownRate)
+                    {
+                        hasRate = true;
+                        totalRateMw += bStatus.Rate;
+                    }
+                }
+            }
+            finally
+            {
+                CloseHandle(hBatt);
+            }
+        }
+
+        return foundAny;
+    }
+
+    internal static string ReadBatterySnapshotBody(out bool present)
+    {
+        uint designMwh, fullMwh, caps;
+        bool hasRate;
+        int rateMw;
+        present = QueryBatteries(out designMwh, out fullMwh, out caps, out hasRate, out rateMw);
+
+        int healthPct = -1;
+        int wearPct = -1;
+        if (present) ComputeBatteryHealth(designMwh, fullMwh, caps, out healthPct, out wearPct);
+
+        string powerMode, powerKind;
+        TryGetActivePowerMode(out powerMode, out powerKind);
+
+        return "PRESENT=" + (present ? "1" : "0") +
+               "\nDESIGNMWH=" + (present && designMwh > 0 ? ((int)designMwh).ToString(CultureInfo.InvariantCulture) : "-1") +
+               "\nFULLMWH=" + (present && fullMwh > 0 ? ((int)fullMwh).ToString(CultureInfo.InvariantCulture) : "-1") +
+               "\nHEALTHPCT=" + healthPct.ToString(CultureInfo.InvariantCulture) +
+               "\nWEARPCT=" + wearPct.ToString(CultureInfo.InvariantCulture) +
+               "\nRATEMW=" + (present && hasRate ? rateMw.ToString(CultureInfo.InvariantCulture) : "") +
+               "\nPOWERMODE=" + powerMode +
+               "\nPOWERKIND=" + powerKind;
     }
 }
