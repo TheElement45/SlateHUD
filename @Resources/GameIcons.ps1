@@ -6,19 +6,22 @@ function Resolve-GameIconCacheDir([string]$SuiteRoot, [string]$OverrideDir = '')
     return (Join-Path $SuiteRoot '@Resources\Cache\GameIcons')
 }
 
-function Write-GameIcons([string]$SuiteRoot, [string]$IconCacheDir = '') {
+function Ensure-GameIconExport([string]$SuiteRoot) {
+    if ('IconExport' -as [type]) { return }
     Add-Type -AssemblyName System.Drawing
-    if (-not ('IconExport' -as [type])) {
-        $iconCs = Join-Path $PSScriptRoot 'IconExport.cs'
-        if (-not [IO.File]::Exists($iconCs)) { $iconCs = Join-Path $SuiteRoot '@Resources\IconExport.cs' }
-        Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition ([IO.File]::ReadAllText($iconCs))
-    }
+    $iconCs = Join-Path $PSScriptRoot 'IconExport.cs'
+    if (-not [IO.File]::Exists($iconCs)) { $iconCs = Join-Path $SuiteRoot '@Resources\IconExport.cs' }
+    Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition ([IO.File]::ReadAllText($iconCs))
+}
+
+function Write-GameIcons([string]$SuiteRoot, [string]$IconCacheDir = '', $Records = $null, $DiscoveredIconExes = $null) {
     $cache = Join-Path $SuiteRoot '@Resources\Cache'
     $icons = Resolve-GameIconCacheDir $SuiteRoot $IconCacheDir
     [void][IO.Directory]::CreateDirectory($cache)
     [void][IO.Directory]::CreateDirectory($icons)
     $fallback = Join-Path $icons 'fallback.png'
     if (-not [IO.File]::Exists($fallback)) {
+        Ensure-GameIconExport $SuiteRoot
         $fallbackTmp = $fallback + '.tmp'
         try {
             [IconExport]::Fallback($fallbackTmp)
@@ -28,46 +31,48 @@ function Write-GameIcons([string]$SuiteRoot, [string]$IconCacheDir = '') {
             if ([IO.File]::Exists($fallbackTmp)) { [IO.File]::Delete($fallbackTmp) }
         }
     }
-    $records = [Collections.Generic.List[object]]::new()
-    $gameVars = @{}
-    $platformVars = @{}
-    $utilityVars = @{}
-    $record = $null
-    foreach ($line in [IO.File]::ReadAllLines((Join-Path $SuiteRoot 'Games\GameList.inc'))) {
-        if ($line -match '^\[(.+)\]$') {
-            if ($record) { $records.Add($record) }
-            $record = if ($Matches[1] -match '^Meter(?:RPG|Action|Strategy|Other|Platforms|Utilities)\d+$') { @{} } else { $null }
-        } elseif ($null -ne $record -and $line -match '^; GameAlias=(.*)$') {
-            $record['_Aliases'] = @($record['_Aliases']) + @($Matches[1])
-        } elseif ($null -ne $record -and $line -match '^([^=]+)=(.*)$') {
-            $record[$Matches[1]] = $Matches[2]
-        } elseif ($null -eq $record) {
-            if ($line -match '^Game(\d+)(Title|GameId|GamePath|GameFolder|GameAvailable)=(.*)$') {
-                $idx = [int]$Matches[1]
-                if (-not $gameVars.ContainsKey($idx)) { $gameVars[$idx] = @{ _Aliases=@() } }
-                $field = if ($Matches[2] -eq 'Title') { 'Text' } else { $Matches[2] }
-                $gameVars[$idx][$field] = $Matches[3]
-            } elseif ($line -match '^; Game(\d+)GameAlias=(.*)$') {
-                $idx = [int]$Matches[1]
-                if (-not $gameVars.ContainsKey($idx)) { $gameVars[$idx] = @{ _Aliases=@() } }
-                $gameVars[$idx]['_Aliases'] = @($gameVars[$idx]['_Aliases']) + @($Matches[2])
-            } elseif ($line -match '^Platform(\d+)(Title|Action)=(.*)$') {
-                $idx = [int]$Matches[1]
-                if (-not $platformVars.ContainsKey($idx)) { $platformVars[$idx] = @{} }
-                $field = if ($Matches[2] -eq 'Title') { 'Text' } else { 'LeftMouseUpAction' }
-                $platformVars[$idx][$field] = $Matches[3]
-            } elseif ($line -match '^Utility(\d+)(Title|Action)=(.*)$') {
-                $idx = [int]$Matches[1]
-                if (-not $utilityVars.ContainsKey($idx)) { $utilityVars[$idx] = @{} }
-                $field = if ($Matches[2] -eq 'Title') { 'Text' } else { 'LeftMouseUpAction' }
-                $utilityVars[$idx][$field] = $Matches[3]
+    $records = if ($null -ne $Records) { $Records } else { [Collections.Generic.List[object]]::new() }
+    if ($null -eq $Records) {
+        $gameVars = @{}
+        $platformVars = @{}
+        $utilityVars = @{}
+        $record = $null
+        foreach ($line in [IO.File]::ReadAllLines((Join-Path $SuiteRoot 'Games\GameList.inc'))) {
+            if ($line -match '^\[(.+)\]$') {
+                if ($record) { $records.Add($record) }
+                $record = if ($Matches[1] -match '^Meter(?:RPG|Action|Strategy|Other|Platforms|Utilities)\d+$') { @{ _Aliases=[Collections.Generic.List[string]]::new() } } else { $null }
+            } elseif ($null -ne $record -and $line -match '^; GameAlias=(.*)$') {
+                $record['_Aliases'].Add($Matches[1])
+            } elseif ($null -ne $record -and $line -match '^([^=]+)=(.*)$') {
+                $record[$Matches[1]] = $Matches[2]
+            } elseif ($null -eq $record) {
+                if ($line -match '^Game(\d+)(Title|GameId|GamePath|GameFolder|GameAvailable)=(.*)$') {
+                    $idx = [int]$Matches[1]
+                    if (-not $gameVars.ContainsKey($idx)) { $gameVars[$idx] = @{ _Aliases=[Collections.Generic.List[string]]::new() } }
+                    $field = if ($Matches[2] -eq 'Title') { 'Text' } else { $Matches[2] }
+                    $gameVars[$idx][$field] = $Matches[3]
+                } elseif ($line -match '^; Game(\d+)GameAlias=(.*)$') {
+                    $idx = [int]$Matches[1]
+                    if (-not $gameVars.ContainsKey($idx)) { $gameVars[$idx] = @{ _Aliases=[Collections.Generic.List[string]]::new() } }
+                    $gameVars[$idx]['_Aliases'].Add($Matches[2])
+                } elseif ($line -match '^Platform(\d+)(Title|Action)=(.*)$') {
+                    $idx = [int]$Matches[1]
+                    if (-not $platformVars.ContainsKey($idx)) { $platformVars[$idx] = @{} }
+                    $field = if ($Matches[2] -eq 'Title') { 'Text' } else { 'LeftMouseUpAction' }
+                    $platformVars[$idx][$field] = $Matches[3]
+                } elseif ($line -match '^Utility(\d+)(Title|Action)=(.*)$') {
+                    $idx = [int]$Matches[1]
+                    if (-not $utilityVars.ContainsKey($idx)) { $utilityVars[$idx] = @{} }
+                    $field = if ($Matches[2] -eq 'Title') { 'Text' } else { 'LeftMouseUpAction' }
+                    $utilityVars[$idx][$field] = $Matches[3]
+                }
             }
         }
+        if ($record) { $records.Add($record) }
+        foreach ($idx in @($gameVars.Keys | Sort-Object)) { $records.Add($gameVars[$idx]) }
+        foreach ($idx in @($platformVars.Keys | Sort-Object)) { $records.Add($platformVars[$idx]) }
+        foreach ($idx in @($utilityVars.Keys | Sort-Object)) { $records.Add($utilityVars[$idx]) }
     }
-    if ($record) { $records.Add($record) }
-    foreach ($idx in @($gameVars.Keys | Sort-Object)) { $records.Add($gameVars[$idx]) }
-    foreach ($idx in @($platformVars.Keys | Sort-Object)) { $records.Add($platformVars[$idx]) }
-    foreach ($idx in @($utilityVars.Keys | Sort-Object)) { $records.Add($utilityVars[$idx]) }
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add('; Generated local icons, keyed by stable game identity. No network artwork.')
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -173,12 +178,17 @@ function Write-GameIcons([string]$SuiteRoot, [string]$IconCacheDir = '') {
                 if ([IO.File]::Exists($localIcon)) { $source=$localIcon; $index=0 }
             }
             if ((-not $source -or -not [IO.File]::Exists($source)) -and $item.GameFolder -and [IO.Directory]::Exists($item.GameFolder)) {
-                # Steam may have no uninstall icon after a library move. Reading an
-                # installed executable's icon does not change the Steam launch URI.
-                $executable = Get-ChildItem -LiteralPath $item.GameFolder -Filter '*.exe' -File -Recurse -Depth 4 -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Name -notmatch '(?i)setup|unins|crash|redist|updat|report|helper|CEF|UnityCrash|launcher' } |
-                    Sort-Object Length -Descending | Select-Object -First 1
-                if ($executable) { $source = $executable.FullName; $index = 0 }
+                if ($null -ne $DiscoveredIconExes -and $DiscoveredIconExes.ContainsKey($item.GameFolder)) {
+                    $source = [string]$DiscoveredIconExes[$item.GameFolder]
+                    $index = 0
+                } else {
+                    # Steam may have no uninstall icon after a library move. Reading an
+                    # installed executable's icon does not change the Steam launch URI.
+                    $executable = Get-ChildItem -LiteralPath $item.GameFolder -Filter '*.exe' -File -Recurse -Depth 4 -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Name -notmatch '(?i)setup|unins|crash|redist|updat|report|helper|CEF|UnityCrash|launcher' } |
+                        Sort-Object Length -Descending | Select-Object -First 1
+                    if ($executable) { $source = $executable.FullName; $index = 0 }
+                }
             }
             $output = $fallback
             $canExtract = ($source -and [IO.File]::Exists($source)) -or
@@ -194,6 +204,7 @@ function Write-GameIcons([string]$SuiteRoot, [string]$IconCacheDir = '') {
                 try {
                     if ([IO.File]::Exists($candidate)) { $output = $candidate }
                     else {
+                        Ensure-GameIconExport $SuiteRoot
                         $temporary = $candidate+'.tmp'
                         if ([IconExport]::Save($shortcutPath,$source,$index,$temporary)) {
                             [IO.File]::Move($temporary,$candidate); $output = $candidate
@@ -204,7 +215,11 @@ function Write-GameIcons([string]$SuiteRoot, [string]$IconCacheDir = '') {
             }
             $lines.Add($key+'='+$output)
         }
-    } finally { $sha.Dispose() }
+    } finally {
+        $sha.Dispose()
+        if ($null -ne $shellApp) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shellApp) } catch { } }
+        if ($null -ne $shell) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) } catch { } }
+    }
     $manifest = Join-Path $cache 'GameIcons.inc'
     $manifestText = $lines -join "`r`n"
     $existingManifest = if ([IO.File]::Exists($manifest)) { [IO.File]::ReadAllText($manifest) } else { $null }
@@ -216,6 +231,23 @@ function Write-GameIcons([string]$SuiteRoot, [string]$IconCacheDir = '') {
             else { [IO.File]::Move($temporaryManifest,$manifest) }
         } finally { if ([IO.File]::Exists($temporaryManifest)) { [IO.File]::Delete($temporaryManifest) } }
     }
+    try {
+        $keepIcons = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        [void]$keepIcons.Add('fallback.png')
+        foreach ($srcText in @($manifestText, $existingManifest)) {
+            if ($srcText) {
+                foreach ($m in [regex]::Matches($srcText, '([a-f0-9]{64}\.png)')) {
+                    [void]$keepIcons.Add($m.Groups[1].Value)
+                }
+            }
+        }
+        $cutoff = [DateTime]::UtcNow.AddMinutes(-5)
+        foreach ($file in Get-ChildItem -LiteralPath $icons -Filter '*.png' -File -ErrorAction SilentlyContinue) {
+            if (-not $keepIcons.Contains($file.Name) -and $file.LastWriteTimeUtc -lt $cutoff) {
+                Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } catch { }
     try {
         $legacyIcons = Join-Path $cache 'GameIcons'
         $resolvedIcons = [IO.Path]::GetFullPath($icons).TrimEnd('\')

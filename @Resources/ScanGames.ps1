@@ -43,34 +43,43 @@ function Get-SteamCategory([string]$appId) {
         return $lastKnown
     }
     if ($scanNoNetwork -or (Get-Date) -gt $lookupDeadline) { return $lastKnown }
+    if ($script:failedLookups -and $script:failedLookups.Contains($appId)) { return $lastKnown }
 
     $cat = ""
     $categorySource = ''
     $spySucceeded = $false
     $storeSucceeded = $false
     # 1. Try SteamSpy API first (fast community tags)
-    try {
-        $spy = Invoke-RestMethod -Uri "https://steamspy.com/api.php?request=appdetails&appid=$appId" -TimeoutSec 2 -ErrorAction Stop
-        if ($spy -and $spy.tags -and $spy.tags.PSObject.Properties) {
-            $spySucceeded = $true
-            $signals = @($spy.tags.PSObject.Properties | ForEach-Object { [PSCustomObject]@{ Name=$_.Name; Weight=$_.Value } })
-            $cat = Resolve-GameMetadataCategory $signals
-            if ($cat) { $categorySource = 'SteamSpy' }
+    if (-not $script:spyFailStreak -or $script:spyFailStreak -lt 2) {
+        try {
+            $spy = Invoke-RestMethod -Uri "https://steamspy.com/api.php?request=appdetails&appid=$appId" -TimeoutSec 2 -ErrorAction Stop
+            if ($spy -and $spy.tags -and $spy.tags.PSObject.Properties) {
+                $spySucceeded = $true
+                if ($null -ne $script:spyFailStreak) { $script:spyFailStreak = 0 }
+                $signals = @($spy.tags.PSObject.Properties | ForEach-Object { [PSCustomObject]@{ Name=$_.Name; Weight=$_.Value } })
+                $cat = Resolve-GameMetadataCategory $signals
+                if ($cat) { $categorySource = 'SteamSpy' }
+            }
+        } catch {
+            if ($null -ne $script:spyFailStreak) { $script:spyFailStreak++ }
         }
-    } catch {}
+    }
 
     # 2. Fallback to official Steam Store API genres
-    if (-not $cat -and (Get-Date) -lt $lookupDeadline) {
+    if (-not $cat -and (Get-Date) -lt $lookupDeadline -and (-not $script:storeFailStreak -or $script:storeFailStreak -lt 2)) {
         try {
             $store = Invoke-RestMethod -Uri "https://store.steampowered.com/api/appdetails?appids=$appId&filters=genres" -TimeoutSec 2 -ErrorAction Stop
             $data = $store.$appId.data
             if ($store.$appId.success -eq $true -and $data -and $null -ne $data.genres) {
                 $storeSucceeded = $true
+                if ($null -ne $script:storeFailStreak) { $script:storeFailStreak = 0 }
                 $signals = @($data.genres | ForEach-Object { [PSCustomObject]@{ Name=$_.description; Weight=1 } })
                 $cat = Resolve-GameMetadataCategory $signals
                 if ($cat) { $categorySource = 'SteamStore' }
             }
-        } catch {}
+        } catch {
+            if ($null -ne $script:storeFailStreak) { $script:storeFailStreak++ }
+        }
     }
 
     if ($cat -or ($spySucceeded -and $storeSucceeded)) {
@@ -83,6 +92,7 @@ function Get-SteamCategory([string]$appId) {
         $script:genreCacheDirty = $true
         return $cat
     }
+    if ($script:failedLookups) { [void]$script:failedLookups.Add($appId) }
     return $lastKnown
 }
 
@@ -254,8 +264,8 @@ function Get-ScanEnvironment([string]$resources) {
 function Read-LegacyLibrary([string]$path, [string]$gamesRoot) {
     if (-not (Test-Path -LiteralPath $path)) { return }
     # New includes also carry enough data to recover after the runtime cache is cleared.
-    Read-GeneratedGames $path
-    $text = Get-Content -LiteralPath $path -Raw -Encoding UTF8 -ErrorAction Stop
+    $text = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
+    Read-GeneratedGames $path $text
     foreach ($match in [regex]::Matches($text, '(?ms)^\[Meter(RPG|Action|Strategy|Other)\d+\]\r?\n(.*?)(?=^\[|\z)')) {
         $body = $match.Groups[2].Value
         $title = if ($body -match '(?m)^Text=\[\\x25B8\] (.+)\r?$') { $matches[1].TrimEnd("`r") } else { '' }
@@ -316,6 +326,11 @@ function Invoke-GameScan([string]$RootDirectory, $Environment=$null, [switch]$No
         $genreCacheFile = Join-Path $cacheDir 'steam_genres.json'
         $genreCache = @{}
         $script:genreCacheDirty = $false
+        $script:failedLookups = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $script:spyFailStreak = 0
+        $script:storeFailStreak = 0
+        $script:discoveredIconExes = @{}
+        $script:gameIdSha = [Security.Cryptography.SHA256]::Create()
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         if (Test-Path -LiteralPath $genreCacheFile) {
             try {
@@ -351,12 +366,16 @@ function Invoke-GameScan([string]$RootDirectory, $Environment=$null, [switch]$No
         $results = [Collections.Generic.List[object]]::new()
         $warnings = [Collections.Generic.List[string]]::new()
         foreach ($warning in $Environment.Warnings) { $warnings.Add($warning) }
+        $hadSourceSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($g in $previous) { if ($g.Source) { [void]$hadSourceSet.Add([string]$g.Source) } }
+        foreach ($s in @($old.Sources)) { if ($s -and $s.Source) { [void]$hadSourceSet.Add([string]$s.Source) } }
+        $normalizedExcluded = @($Environment.ExcludedRoots | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') })
         foreach ($source in @($specs.Keys | Sort-Object)) {
             Assert-ScanTime
             $spec = $specs[$source]
             # Apply exclusions here as well so cached sources cannot resurrect a cloud drive.
-            if (Test-ExcludedGameSource $spec.Path $Environment.ExcludedRoots) { continue }
-            $hadSource = @($previous | Where-Object Source -eq $source).Count -gt 0 -or @($old.Sources | Where-Object Source -eq $source).Count -gt 0
+            if (Test-ExcludedGameSource $spec.Path $normalizedExcluded) { continue }
+            $hadSource = $hadSourceSet.Contains($source)
             $items = @(); $state = 'Success'; $detail = ''
             try {
                 if (-not (Test-Path -LiteralPath $spec.Path -PathType Container -ErrorAction Stop)) {
@@ -365,7 +384,7 @@ function Invoke-GameScan([string]$RootDirectory, $Environment=$null, [switch]$No
                 } else {
                     $items = @(switch ($spec.Kind) {
                         'steam' { Find-SteamGames $spec.Path $source }
-                        'epic' { Find-EpicGames $spec.Path $source $Environment.ExcludedRoots }
+                        'epic' { Find-EpicGames $spec.Path $source $normalizedExcluded }
                         'desktop' { @(Find-ShortcutGames $spec.Path $source $Environment.Platforms) + @(Find-FolderGames $spec.Path $source 'standalone') }
                         default { Find-FolderGames $spec.Path $source $spec.Kind }
                     })
@@ -387,7 +406,7 @@ function Invoke-GameScan([string]$RootDirectory, $Environment=$null, [switch]$No
             }
         }
         $games = @(Merge-GameSources $previous $results $Environment.Platforms | Where-Object {
-            -not $_.Folder -or -not (Test-ExcludedGameSource $_.Folder $Environment.ExcludedRoots)
+            -not $_.Folder -or -not (Test-ExcludedGameSource $_.Folder $normalizedExcluded)
         } | Sort-Object Title,Id)
         foreach ($game in $games) { $game.Category = Resolve-GameCategory $game }
         $now = Get-Date -Format 'yyyy-MM-dd HH:mm'
@@ -408,10 +427,19 @@ function Invoke-GameScan([string]$RootDirectory, $Environment=$null, [switch]$No
             throw
         }
         # Icons are an optional local presentation cache; library publication is independent.
-        try { Write-GameIcons $RootDirectory $IconCacheDir } catch { }
-        if ($script:genreCacheDirty) {
-            try { Write-AtomicText $genreCacheFile ($genreCache | ConvertTo-Json -Depth 5) } catch { $warnings.Add('Genre cache could not be saved.') }
+        $iconRecords = [Collections.Generic.List[object]]::new()
+        foreach ($g in $games) {
+            $iconRecords.Add(@{
+                Text = $g.Title; GameId = $g.Id; GamePath = $g.Path; GameFolder = $g.Folder;
+                GameAvailable = if ($g.Available) { '1' } else { '0' }; _Aliases = @($g.Aliases)
+            })
         }
+        foreach ($p in $Environment.Platforms) {
+            $act = if ($p.Path) { '["' + $p.Path + '"]' } else { '' }
+            $iconRecords.Add(@{ Text = $p.Title; LeftMouseUpAction = $act })
+        }
+        $iconRecords.Add(@{ Text = 'Open Games Folder'; LeftMouseUpAction = '["' + $Environment.GamesRoot + '"]' })
+        try { Write-GameIcons $RootDirectory $IconCacheDir $iconRecords $script:discoveredIconExes } catch { }
         $available = @($games | Where-Object Available).Count
         $offline = $games.Count - $available
         $uncertain = @($games | Where-Object { $_.Available -and $_.Confidence -eq 'uncertain' }).Count
@@ -427,7 +455,18 @@ function Invoke-GameScan([string]$RootDirectory, $Environment=$null, [switch]$No
         $message = $_.Exception.Message
         try { Write-ScanStatus $statusFile 'Failed' 'Scan failed - library retained' $message $lastSuccess } catch { }
         return [PSCustomObject]@{ State='Failed'; Summary=$message; Published=$false }
-    } finally { $lock.Dispose() }
+    } finally {
+        if ($script:genreCacheDirty -and $genreCacheFile -and $genreCache) {
+            try { Write-AtomicText $genreCacheFile ($genreCache | ConvertTo-Json -Depth 5) } catch { }
+        }
+        if ($script:gameIdSha) { try { $script:gameIdSha.Dispose() } catch { } }
+        $script:gameIdSha = $null
+        $script:failedLookups = $null
+        $script:spyFailStreak = $null
+        $script:storeFailStreak = $null
+        $script:discoveredIconExes = $null
+        $lock.Dispose()
+    }
 }
 
 if (-not $LibraryOnly) {

@@ -17,8 +17,10 @@ public static class IconExport
         public string typeName;
     }
 
+    static readonly uint ShFileInfoSize = (uint)Marshal.SizeOf(typeof(SHFILEINFO));
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    static extern int SHDefExtractIcon(string file, int index, uint flags, out IntPtr large, out IntPtr small, uint size);
+    static extern int SHDefExtractIcon(string file, int index, uint flags, out IntPtr large, IntPtr small, uint size);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr SHGetFileInfo(string path, uint attrs, out SHFILEINFO info, uint size, uint flags);
@@ -44,7 +46,7 @@ public static class IconExport
 
     public static bool Save(string shortcut, string source, int index, string output)
     {
-        IntPtr large = IntPtr.Zero, small = IntPtr.Zero;
+        IntPtr large = IntPtr.Zero;
         try
         {
             if (!String.IsNullOrEmpty(source) && source.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase))
@@ -56,7 +58,7 @@ public static class IconExport
                     try
                     {
                         SHFILEINFO info;
-                        SHGetFileInfoPidl(pidl, 0, out info, (uint)Marshal.SizeOf(typeof(SHFILEINFO)), 0x108);
+                        SHGetFileInfoPidl(pidl, 0, out info, ShFileInfoSize, 0x108);
                         large = info.hIcon;
                     }
                     finally { Marshal.FreeCoTaskMem(pidl); }
@@ -64,12 +66,12 @@ public static class IconExport
             }
             else if (!String.IsNullOrEmpty(source))
             {
-                SHDefExtractIcon(source, index, 0, out large, out small, 64);
+                SHDefExtractIcon(source, index, 0, out large, IntPtr.Zero, 64);
             }
             if (large == IntPtr.Zero && !String.IsNullOrEmpty(shortcut))
             {
                 SHFILEINFO info;
-                SHGetFileInfo(shortcut, 0, out info, (uint)Marshal.SizeOf(typeof(SHFILEINFO)), 0x100);
+                SHGetFileInfo(shortcut, 0, out info, ShFileInfoSize, 0x100);
                 large = info.hIcon;
             }
             if (large == IntPtr.Zero) return false;
@@ -81,7 +83,6 @@ public static class IconExport
         finally
         {
             if (large != IntPtr.Zero) DestroyIcon(large);
-            if (small != IntPtr.Zero) DestroyIcon(small);
         }
     }
 

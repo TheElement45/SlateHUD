@@ -1,4 +1,15 @@
 local Display = {}
+local lastText, lastUpdated, lastMonitors, lastSkins
+
+local function copyMonitors(src)
+    if not src then return nil end
+    local copy = {}
+    for i = 1, #src do
+        local m = src[i]
+        copy[i] = {id=m.id, role=m.role, primary=m.primary, dpi=m.dpi, x=m.x, y=m.y, w=m.w, h=m.h, occupancy=m.occupancy}
+    end
+    return copy
+end
 
 local function localSnapshotPath(source, fileName)
     if type(source) == 'string' and source:find('.scratch-', 1, true) then return nil end
@@ -26,8 +37,14 @@ function Display.read(path, now)
         text = file:read('*a')
         file:close()
     end
-    local updated = tonumber(text:match('^UPDATED=(%d+)\r?\n'))
     now = now or os.time()
+    if text == lastText and lastUpdated and lastMonitors then
+        if lastUpdated > now + 1 then return end
+        local copy = copyMonitors(lastMonitors)
+        if now - lastUpdated > 4 then return nil, nil, lastSkins, copy end
+        return copy, lastUpdated, lastSkins
+    end
+    local updated = tonumber(text:match('^UPDATED=(%d+)\r?\n'))
     if not updated or updated > now + 1 then return end
 
     local monitors, skins = {}, nil
@@ -50,8 +67,10 @@ function Display.read(path, now)
         if a.primary ~= b.primary then return a.primary end
         return a.id < b.id
     end)
-    if now - updated > 4 then return nil, nil, skins, monitors end
-    return monitors, updated, skins
+    lastText, lastUpdated, lastMonitors, lastSkins = text, updated, monitors, skins
+    local copy = copyMonitors(monitors)
+    if now - updated > 4 then return nil, nil, skins, copy end
+    return copy, updated, skins
 end
 
 function Display.roles(monitors, externalId, laptopId)

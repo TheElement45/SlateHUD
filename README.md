@@ -1,4 +1,4 @@
-# SlateHUD Rainmeter Suite (v2.4)
+# SlateHUD Rainmeter Suite (v2.5)
 
 [![CI](https://github.com/TheElement45/SlateHUD/actions/workflows/ci.yml/badge.svg)](https://github.com/TheElement45/SlateHUD/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/TheElement45/SlateHUD)](https://github.com/TheElement45/SlateHUD/releases)
@@ -21,10 +21,10 @@ A lightweight, translucent desktop HUD dashboard suite for **Rainmeter** (Window
 ## 📥 Installation
 
 ### Option A — Release ZIP (Recommended)
-1. Download `SlateHUD-v2.4.0-win64.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/TheElement45/SlateHUD/releases).
+1. Download `SlateHUD-v2.5.0-win64.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/TheElement45/SlateHUD/releases).
 2. Optionally verify the checksum in PowerShell before extracting:
    ```powershell
-   Get-FileHash .\SlateHUD-v2.4.0-win64.zip -Algorithm SHA256
+   Get-FileHash .\SlateHUD-v2.5.0-win64.zip -Algorithm SHA256
    ```
    Compare the hash against `SHA256SUMS.txt`.
 3. Extract the `SlateHUD\` folder into your Rainmeter skins folder:
@@ -69,8 +69,8 @@ If Visual Studio C++ Build Tools are not installed, pass `-SkipPlugin` to compil
 | [`Games/Games.ini`](Games/Games.ini) | Steam, Epic, HoYoPlay, standalone & Desktop Games launcher with overrides and recent history | [Game Hub](docs/widgets.md#-game-hub--custom-overrides) |
 | [`Notes/Notes.ini`](Notes/Notes.ini) | 3-page checklist with inline editing, 4 AM daily reset, row reorder, and per-page undo | [Notes Shortcuts](docs/widgets.md#-interactive-shortcuts) |
 | [`System/System.ini`](System/System.ini) | CPU (+ optional HWiNFO / Afterburner / LHM temp), NVIDIA NVML / optional external GPU, VRAM, RAM, pagefile, history & display layout host | [Display Layout](docs/widgets.md#-adaptive-display-layout) |
-| [`Network/Network.ini`](Network/Network.ini) | Public IPv4/IPv6, LAN adapter IP, optional ping, Auto/Fixed traffic bars & history | [Network Widget](docs/widgets.md#-network-widget) |
-| [`Disks/Disks.ini`](Disks/Disks.ini) | Volume labels, `% used` + free space (`GiB`/`GB`), threshold warnings, and log/linear R/W throughput | [Disks & Variables](docs/widgets.md#-theme-blur--threshold-customization) |
+| [`Network/Network.ini`](Network/Network.ini) | Public IPv4/IPv6, LAN adapter IP, optional ping, Auto/Fixed traffic bars, custom DNS switcher, CSV usage log & history | [Network Widget](docs/widgets.md#-network-widget) |
+| [`Disks/Disks.ini`](Disks/Disks.ini) | Volume labels, `% used` + free space (`GiB`/`GB`), threshold warnings, log/linear R/W throughput & CSV usage log | [Disks & Variables](docs/widgets.md#-theme-blur--threshold-customization) |
 | [`Battery/Battery.ini`](Battery/Battery.ini) | Charge %, AC/not-charging state & remaining time (auto-hides on desktops) | [Battery Controls](docs/widgets.md#-interactive-shortcuts) |
 
 ---
@@ -117,9 +117,10 @@ SlateHUD/
 │   └── System.ini                # CPU (+ optional HWiNFO/Afterburner/LHM temp), GPU, VRAM, RAM, Pagefile
 ├── Apps/
 │   ├── Apps.ini                  # Searchable launcher, eight favorites, and six categories
+│   ├── Tiles.inc                 # Fixed 16-slot reusable 4-column tile meter pool
 │   ├── README.md                 # Apps setup, controls, categories, CSV, and recovery
 │   ├── Shortcuts.csv             # Default shortcut order, labels, categories, and favorites
-│   ├── Catalog.inc               # Generated local app metadata and meters (git-ignored)
+│   ├── Catalog.inc               # Generated data-only [Variables] app catalog (git-ignored)
 │   ├── Preferences.txt           # Personal pin/category overrides (git-ignored)
 │   └── View.inc                  # Saved expanded group and category pages (git-ignored)
 ├── Notes/
@@ -156,7 +157,7 @@ SlateHUD/
     ├── ScanApps.ps1 / AppDiscovery.ps1 / Apps.lua
     ├── ScanGames.ps1 / GameDiscovery.ps1 / GameIcons.ps1 / LaunchGame.ps1 / SetGameTarget.ps1
     ├── GameHub.lua / GameHubData.lua / GameHubLayout.lua / IconExport.cs
-    ├── Layout.lua / DisplayState.lua / HelperWatchdog.lua / FileStore.lua
+    ├── Layout.lua / DisplayState.lua / HelperWatchdog.lua / FileStore.lua / UsageHistory.lua
     ├── MediaUnicode.lua / Media.lua / System.lua / Network.lua / Disks.lua / Battery.lua
     ├── Notes.lua / NotesData.lua / Visualizer.lua
     └── Cache/                    # `@Include` files (`Display.inc`, `WindowsAccent.inc`, `GameIcons.inc`), manual scan caches & locks; live fallback snapshots, album art, AppIcons, GameIcons, and daily network/disk usage store in `%LOCALAPPDATA%\SlateHUD\Cache\` (git-ignored)

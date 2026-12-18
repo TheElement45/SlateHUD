@@ -40,6 +40,7 @@ local currentAlbum = ''
 local currentTitle = 'Nothing playing'
 local currentArtist = 'Play music in any app'
 
+local lastAudioDevice, lastPillIcon, lastSafeDevice, lastAudioErr, lastSafeErr
 local ctxMenu
 local scriptDir = type(debug) == 'table' and debug.getinfo and (debug.getinfo(1, 'S').source:match('^@?(.*[/\\])') or '') or ''
 
@@ -251,9 +252,6 @@ local function updateProgressShape()
     local knobColor = (seekHover and capabilities.seek and not seekPulsing) and '#ColorPrimary#' or '0,0,0,0'
     local knobX = math.max(4, math.min(188, progPx))
 
-    setVar('MediaProgPx', tostring(progPx))
-    setVar('MediaBarColor', barColor)
-    setVar('MediaKnobColor', knobColor)
     option('MeterProgressBar', 'Shape', string.format(
         'Rectangle 0,(%d*#UiScale#),(192*#UiScale#),(%d*#UiScale#),(%d*#UiScale#)| Fill Color #BarBack# | StrokeWidth 0',
         trackY, barH, radius))
@@ -372,7 +370,12 @@ function SyncAudio()
                 local icon = pct == 0 and '[\\xE74F]' or (pct <= 33 and '[\\xE993]' or (pct <= 66 and '[\\xE994]' or '[\\xE995]'))
                 option('MeterVolIcon', 'Text', icon)
             end
-            pillIcon = isHeadphoneDevice(device) and '[\\xE7F6]' or '[\\xE7F5]'
+            if device ~= lastAudioDevice or not lastPillIcon then
+                lastAudioDevice = device
+                lastPillIcon = isHeadphoneDevice(device) and '[\\xE7F6]' or '[\\xE7F5]'
+                lastSafeDevice = SanitizeMediaText(device)
+            end
+            pillIcon = lastPillIcon
         end
     else
         volUnavailable = false
@@ -382,9 +385,12 @@ function SyncAudio()
 
     local accent = accentRgba()
     if errorMessage then
-        local safeErr = SanitizeMediaText(errorMessage)
+        if errorMessage ~= lastAudioErr then
+            lastAudioErr = errorMessage
+            lastSafeErr = SanitizeMediaText(errorMessage)
+        end
         option('MeterAudioPillIcon', 'Text', pillIcon)
-        option('MeterAudioPillText', 'Text', safeErr)
+        option('MeterAudioPillText', 'Text', lastSafeErr)
         option('MeterAudioPillText', 'FontColor', '#ColorCrit#')
         option('MeterAudioPillIcon', 'FontColor', '#ColorCrit#')
         option('MeterAudioPillSwitchIcon', 'FontColor', '#ColorCrit#')
@@ -409,8 +415,11 @@ function SyncAudio()
             option('MeterAudioPillBg', 'Shape',
                 'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color 255,255,255,14')
         else
-            local safeDevice = SanitizeMediaText(device)
-            local pillText = hasAudioMeasure and (volUnavailable and 'No audio device' or safeDevice) or '%1'
+            if device ~= lastAudioDevice then
+                lastAudioDevice = device
+                lastSafeDevice = SanitizeMediaText(device)
+            end
+            local pillText = hasAudioMeasure and (volUnavailable and 'No audio device' or lastSafeDevice) or '%1'
             local txtColor = volUnavailable and '#ColorMuted#' or '#ColorSecondary#'
             local iconColor = volUnavailable and '#ColorMuted#' or '#ColorSecondary#'
             option('MeterAudioPillIcon', 'Text', pillIcon)
@@ -501,10 +510,6 @@ local function mediaExtraMenuItems()
 end
 
 local function syncContextMenu()
-    local cm = loadContextMenu()
-    if cm and cm.syncSuite then
-        cm.syncSuite(SKIN, option)
-    end
     local extras = mediaExtraMenuItems()
     for i = 1, #extras do
         local slot = 19 + i
@@ -852,7 +857,14 @@ function ResetHover()
     end
     applyControlButtons()
     SyncAudio()
-    SKIN:Bang('!UpdateMeter', '*')
+    for _, meter in ipairs({
+        'MeterProgressBar', 'MeterAlbumArtBorder', 'MeterVolume', 'MeterVolIcon',
+        'MeterShuffleButton', 'MeterPrevButton', 'MeterPlayBg', 'MeterPlayPauseButton',
+        'MeterNextButton', 'MeterRepeatButton',
+        'MeterAudioPillBg', 'MeterAudioPillIcon', 'MeterAudioPillText', 'MeterAudioPillSwitchIcon'
+    }) do
+        SKIN:Bang('!UpdateMeter', meter)
+    end
     SKIN:Bang('!Redraw')
 end
 

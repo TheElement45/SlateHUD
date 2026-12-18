@@ -81,6 +81,22 @@ partial class SlateHUDHelper
                 if (!string.IsNullOrEmpty(message)) Console.Write(message);
                 return code;
             }
+            if (cmd == "applydns")
+            {
+                bool isAuto, isIpv6;
+                string primaryIp, secondaryIp, err;
+                if (!ParseDnsCommandArgs(args, out isAuto, out primaryIp, out secondaryIp, out isIpv6))
+                {
+                    Console.Write("MEDIA:ERROR Invalid DNS arguments");
+                    return 1;
+                }
+                if (!ApplyDnsDirect(isAuto, primaryIp, secondaryIp, isIpv6, out err))
+                {
+                    Console.Write("MEDIA:ERROR " + err);
+                    return 1;
+                }
+                return 0;
+            }
             if (cmd == "ensure") return Ensure();
             if (cmd == "daemon") return Daemon();
             if (cmd == "status") { Console.Write(Status().GetAwaiter().GetResult()); return 0; }   // debug: print once
@@ -134,11 +150,11 @@ partial class SlateHUDHelper
     // ------------------------------------------------------------------ ensure
     static int Ensure()
     {
+        Mutex existing;
+        if (Mutex.TryOpenExisting(MutexName, out existing)) { existing.Dispose(); return 0; }
         try { EnsureUserSettings(BaseDir); } catch { }
         try { SyncWindowsAccent(CacheDir); } catch { }
         try { SyncRainmeterPlugin(BaseDir); } catch { }
-        Mutex existing;
-        if (Mutex.TryOpenExisting(MutexName, out existing)) { existing.Dispose(); return 0; }
 
         // Start the daemon detached so it survives skin refreshes / unloads.
         var psi = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, "daemon");
@@ -176,7 +192,21 @@ partial class SlateHUDHelper
             catch { }
             try { EnsureUserSettings(BaseDir); } catch { }
             try { SyncWindowsAccent(CacheDir, false); } catch { }
-            try { SyncRainmeterPlugin(BaseDir); } catch { }
+            DateTime startupPluginStamp = DateTime.MinValue;
+            long startupPluginLen = -1;
+            bool startupPluginSynced = false;
+            try
+            {
+                string srcDll = Path.Combine(BaseDir, "Plugins", "SlateHUD.dll");
+                if (File.Exists(srcDll))
+                {
+                    var fi = new FileInfo(srcDll);
+                    startupPluginStamp = fi.LastWriteTimeUtc;
+                    startupPluginLen = fi.Length;
+                }
+                startupPluginSynced = SyncRainmeterPluginWithResult(BaseDir);
+            }
+            catch { }
             try { EnsureSharedState(SharedMemoryName); SeedSharedStateFromDisk(SnapshotCacheDir, CacheDir, SharedMemoryName); } catch { }
             if (!PathsEqual(SnapshotCacheDir, CacheDir)) CleanupSnapshotFilesInDir(CacheDir);
             UserPreferenceChangedEventHandler prefHandler = delegate { accentDirty = true; };
@@ -194,7 +224,18 @@ partial class SlateHUDHelper
             }
             finally
             {
-                try { SyncRainmeterPlugin(BaseDir); } catch { }
+                try
+                {
+                    string srcDll = Path.Combine(BaseDir, "Plugins", "SlateHUD.dll");
+                    bool sourceUnchanged = startupPluginSynced && File.Exists(srcDll);
+                    if (sourceUnchanged)
+                    {
+                        var fi = new FileInfo(srcDll);
+                        sourceUnchanged = fi.LastWriteTimeUtc == startupPluginStamp && fi.Length == startupPluginLen;
+                    }
+                    if (!sourceUnchanged) SyncRainmeterPlugin(BaseDir);
+                }
+                catch { }
                 try { SystemEvents.UserPreferenceChanged -= prefHandler; } catch { }
                 try { SystemEvents.PowerModeChanged -= powerHandler; } catch { }
                 try { NetworkChange.NetworkAddressChanged -= netAddrHandler; } catch { }
@@ -206,6 +247,7 @@ partial class SlateHUDHelper
     }
 
     static Process rainmeterProc = null;
+    static uint rainmeterPid = 0u;
 
     static bool IsRainmeterRunning()
     {
@@ -216,16 +258,20 @@ partial class SlateHUDHelper
                 if (!rainmeterProc.HasExited) return true;
                 rainmeterProc.Dispose();
                 rainmeterProc = null;
+                rainmeterPid = 0u;
             }
             catch
             {
+                try { rainmeterProc.Dispose(); } catch { }
                 rainmeterProc = null;
+                rainmeterPid = 0u;
             }
         }
         var procs = Process.GetProcessesByName("Rainmeter");
         if (procs.Length > 0)
         {
             rainmeterProc = procs[0];
+            try { rainmeterPid = (uint)rainmeterProc.Id; } catch { rainmeterPid = 0u; }
             for (int i = 1; i < procs.Length; i++) procs[i].Dispose();
             return true;
         }
@@ -238,11 +284,19 @@ partial class SlateHUDHelper
         {
             try
             {
-                if (!rainmeterProc.HasExited) return (uint)rainmeterProc.Id;
+                if (!rainmeterProc.HasExited) return rainmeterPid;
+                rainmeterProc.Dispose();
+                rainmeterProc = null;
+                rainmeterPid = 0u;
             }
-            catch { }
+            catch
+            {
+                try { rainmeterProc.Dispose(); } catch { }
+                rainmeterProc = null;
+                rainmeterPid = 0u;
+            }
         }
-        return IsRainmeterRunning() && rainmeterProc != null ? (uint)rainmeterProc.Id : 0u;
+        return IsRainmeterRunning() ? rainmeterPid : 0u;
     }
 
     // Keep freshness timestamps without replacing unchanged files on every poll.
@@ -274,12 +328,20 @@ partial class SlateHUDHelper
         DateTime nextGpuRetry = DateTime.MinValue;
         DateTime nextLhmRetry = DateTime.MinValue;
         DateTime nextBatteryProbe = DateTime.MinValue;
+        Task<ExternalPollOutcome> extPollTask = null;
+        ExternalPollOutcome cachedExtOutcome = default(ExternalPollOutcome);
+        cachedExtOutcome.Telemetry = EmptyTelemetryResult();
         bool batteryPresent = true;
         string suitePath = Path.GetFullPath(Path.Combine(BaseDir, "..")) + Path.DirectorySeparatorChar;
+        string monitorsPath = Path.Combine(SnapshotCacheDir, "monitors.txt");
+        string gpuPath = Path.Combine(SnapshotCacheDir, "gpu.txt");
+        string networkPath = Path.Combine(SnapshotCacheDir, "network.txt");
+        string batteryPath = Path.Combine(SnapshotCacheDir, "battery.txt");
+        string healthPath = Path.Combine(SnapshotCacheDir, "helper-health.txt");
 
         while (true)
         {
-            var elapsed = Stopwatch.StartNew();
+            long startTicks = Stopwatch.GetTimestamp();
             // Quit when Rainmeter is gone (checked every 5 ticks, must be missing twice in a row).
             if (tick % 5 == 0)
             {
@@ -290,15 +352,20 @@ partial class SlateHUDHelper
             string state = null;
             try
             {
-                uint pid = GetActiveRainmeterPid();
+                uint pid = rainmeterMisses > 0 ? 0u : GetActiveRainmeterPid();
                 state = DisplayProbe.Snapshot(UnixSeconds(DateTimeOffset.UtcNow), pid, suitePath);
                 if (state != null)
-                    displayPublisher.Publish(Path.Combine(SnapshotCacheDir, "monitors.txt"),
-                        state.Substring(state.IndexOf('\n') + 1), UnixSeconds(DateTimeOffset.UtcNow), 2);
+                {
+                    int nl = state.IndexOf('\n');
+                    displayPublisher.Publish(monitorsPath,
+                        nl >= 0 ? state.Substring(nl + 1) : state, UnixSeconds(DateTimeOffset.UtcNow), 2);
+                }
             }
             catch { /* Leave the previous snapshot for stale-data handling. */ }
 
+            bool prevMediaNeeded = mediaNeeded;
             mediaNeeded = ConsumerNeeded(state, "Root");
+            if (mediaNeeded && !prevMediaNeeded) SignalMediaWake(MediaWakeName);
             netNeeded = ConsumerNeeded(state, "Network");
             battNeeded = ConsumerNeeded(state, "Battery");
             bool needed = ConsumerNeeded(state, "System");
@@ -307,6 +374,7 @@ partial class SlateHUDHelper
                 gpuNeeded = needed;
                 nextGpuRetry = DateTime.MinValue;
                 nextLhmRetry = DateTime.MinValue;
+                ResetExternalTelemetryBackoff();
                 if (!needed) { GpuFailed(); nvmlOk = false; }
             }
 
@@ -319,6 +387,8 @@ partial class SlateHUDHelper
                 {
                     nextGpuRetry = DateTime.MinValue;
                     nextLhmRetry = DateTime.MinValue;
+                    nvmlMissing = false;
+                    ResetExternalTelemetryBackoff();
                 }
 
                 string gpu = UnavailableGpu;
@@ -353,21 +423,39 @@ partial class SlateHUDHelper
                 string extGpuLine = null;
                 if (cfg.ExternalEnabled && cfg.Provider != "nvml")
                 {
-                    bool needExternalGpu = (cfg.Provider != "auto") || (gpu == UnavailableGpu);
-                    ExternalPollOutcome ext = await ReadExternalTelemetryAsync(
-                        cfg, needExternalGpu, DateTime.UtcNow >= nextLhmRetry, UnixSeconds(DateTimeOffset.UtcNow));
-                    if (ext.LhmTried && !ext.LhmReachable)
-                        nextLhmRetry = DateTime.UtcNow.AddSeconds(30);
-                    cpuTempLine = ext.Telemetry.HasCpuTemp ? CpuTempLine(ext.Telemetry) : null;
-                    cpuPowerLine = ext.Telemetry.HasCpuPower ? CpuPowerLine(ext.Telemetry) : null;
-                    extGpuLine = ext.Telemetry.HasGpu ? ExtGpuLine(ext.Telemetry) : null;
+                    if (extPollTask != null && extPollTask.IsCompleted)
+                    {
+                        try
+                        {
+                            cachedExtOutcome = extPollTask.GetAwaiter().GetResult();
+                            if (cachedExtOutcome.LhmTried && !cachedExtOutcome.LhmReachable)
+                                nextLhmRetry = DateTime.UtcNow.AddSeconds(30);
+                        }
+                        catch { }
+                        extPollTask = null;
+                    }
+                    if (extPollTask == null)
+                    {
+                        bool needExternalGpu = (cfg.Provider != "auto") || (!pauseNvml && gpu == UnavailableGpu);
+                        bool allowLhmNow = DateTime.UtcNow >= nextLhmRetry;
+                        long pollNow = UnixSeconds(DateTimeOffset.UtcNow);
+                        extPollTask = Task.Run(() => ReadExternalTelemetryAsync(cfg, needExternalGpu, allowLhmNow, pollNow));
+                    }
+                    cpuTempLine = cachedExtOutcome.Telemetry.HasCpuTemp ? CpuTempLine(cachedExtOutcome.Telemetry) : null;
+                    cpuPowerLine = cachedExtOutcome.Telemetry.HasCpuPower ? CpuPowerLine(cachedExtOutcome.Telemetry) : null;
+                    extGpuLine = cachedExtOutcome.Telemetry.HasGpu ? ExtGpuLine(cachedExtOutcome.Telemetry) : null;
+                }
+                else
+                {
+                    if (extPollTask != null && extPollTask.IsCompleted) extPollTask = null;
+                    cachedExtOutcome.Telemetry = EmptyTelemetryResult();
                 }
 
                 string gpuPausedReason = (pauseNvml && (cfg.Provider == "auto" || cfg.Provider == "nvml")) ? "battery" : null;
 
                 // A timestamp is published even for unchanged values. Consumers can
                 // distinguish a genuine idle GPU from a stopped or stalled helper.
-                WriteFast(Path.Combine(SnapshotCacheDir, "gpu.txt"),
+                WriteFast(gpuPath,
                     GpuSnapshot(gpu, DateTimeOffset.UtcNow, ReadPageFile(), cpuTempLine, extGpuLine, cpuPowerLine, gpuPausedReason));
             }
 
@@ -379,8 +467,8 @@ partial class SlateHUDHelper
                     networkDirty = false;
                     string netBody = ReadNetworkSnapshotBody();
                     if (!string.IsNullOrEmpty(netBody))
-                        networkPublisher.Publish(Path.Combine(SnapshotCacheDir, "network.txt"), netBody,
-                            UnixSeconds(DateTimeOffset.UtcNow), 10);
+                        networkPublisher.Publish(networkPath, netBody,
+                            UnixSeconds(DateTimeOffset.UtcNow), 9);
                 }
                 catch { }
             }
@@ -394,8 +482,8 @@ partial class SlateHUDHelper
                     string battBody = ReadBatterySnapshotBody(out batteryPresent);
                     if (!batteryPresent) nextBatteryProbe = DateTime.UtcNow.AddSeconds(30);
                     if (!string.IsNullOrEmpty(battBody))
-                        batteryPublisher.Publish(Path.Combine(SnapshotCacheDir, "battery.txt"), battBody,
-                            UnixSeconds(DateTimeOffset.UtcNow), 10);
+                        batteryPublisher.Publish(batteryPath, battBody,
+                            UnixSeconds(DateTimeOffset.UtcNow), 7);
                 }
                 catch { }
             }
@@ -403,14 +491,15 @@ partial class SlateHUDHelper
             // Independent of media queries and widget demand; watchdogs never
             // spawn an extra CLR process while this heartbeat is healthy.
             if (tick % 5 == 0)
-                WriteFast(Path.Combine(SnapshotCacheDir, "helper-health.txt"),
+                WriteFast(healthPath,
                     "UPDATED=" + UnixSeconds(DateTimeOffset.UtcNow).ToString(CultureInfo.InvariantCulture));
 
             if (accentDirty || tick % 30 == 0)
                 try { SyncWindowsAccent(CacheDir, true); } catch { }
 
             tick++;
-            await Task.Delay(Math.Max(1, 1000 - (int)elapsed.ElapsedMilliseconds));
+            int elapsedMs = (int)((Stopwatch.GetTimestamp() - startTicks) * 1000L / Stopwatch.Frequency);
+            await Task.Delay(Math.Max(1, 1000 - elapsedMs));
         }
     }
 
@@ -512,18 +601,42 @@ partial class SlateHUDHelper
         Interlocked.Exchange(ref cleanedDiskSnapshots, 0);
     }
 
-    static bool IsCacheStreamPath(string path)
+    static string cachedSnapRaw, cachedSnapNorm, cachedCacheRaw, cachedCacheNorm;
+
+    static string NormalizeDirCached(string raw, ref string cachedRaw, ref string cachedNorm)
     {
-        if (string.IsNullOrWhiteSpace(path) || GetSharedSlotIndex(path) < 0) return false;
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        if (string.Equals(raw, cachedRaw, StringComparison.Ordinal)) return cachedNorm;
         try
         {
-            string dir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
-            return PathsEqual(dir, SnapshotCacheDir) || PathsEqual(dir, CacheDir);
+            string norm = Path.GetFullPath(raw).TrimEnd('\\', '/');
+            cachedRaw = raw;
+            cachedNorm = norm;
+            return norm;
+        }
+        catch { return ""; }
+    }
+
+    static bool IsCacheStreamPath(string path, int slot)
+    {
+        if (string.IsNullOrWhiteSpace(path) || slot < 0) return false;
+        try
+        {
+            string dir = (Path.GetDirectoryName(Path.GetFullPath(path)) ?? "").TrimEnd('\\', '/');
+            string snapNorm = NormalizeDirCached(SnapshotCacheDir, ref cachedSnapRaw, ref cachedSnapNorm);
+            string cacheNorm = NormalizeDirCached(CacheDir, ref cachedCacheRaw, ref cachedCacheNorm);
+            return (snapNorm.Length > 0 && string.Equals(dir, snapNorm, StringComparison.OrdinalIgnoreCase)) ||
+                   (cacheNorm.Length > 0 && string.Equals(dir, cacheNorm, StringComparison.OrdinalIgnoreCase));
         }
         catch
         {
             return false;
         }
+    }
+
+    static bool IsCacheStreamPath(string path)
+    {
+        return IsCacheStreamPath(path, GetSharedSlotIndex(path));
     }
 
     internal static bool ShouldSkipDiskForStream(string path)
@@ -541,21 +654,24 @@ partial class SlateHUDHelper
 
     internal static bool WriteFast(string path, string text)
     {
-        if (ShouldSkipDiskForStream(path))
+        int slot = GetSharedSlotIndex(path);
+        bool isStream = isDaemonProcess && IsCacheStreamPath(path, slot);
+        if (isStream && NativePluginActiveProbe != null && NativePluginActiveProbe())
         {
-            if (PublishSharedStream(SharedMemoryTarget, Path.GetFileName(path), text))
+            if (PublishSharedStreamSlot(SharedMemoryTarget, slot, text))
             {
                 CleanupDiskSnapshotsOnce();
                 return true;
             }
         }
-        bool ok = WriteBytesFast(path, Utf8NoBom.GetBytes(text));
-        if (ok && isDaemonProcess && IsCacheStreamPath(path))
+        byte[] bytes = Utf8NoBom.GetBytes(text ?? "");
+        bool ok = WriteBytesFast(path, bytes);
+        if (ok && isStream)
         {
             Interlocked.Exchange(ref cleanedDiskSnapshots, 0);
             try
             {
-                PublishSharedStream(SharedMemoryTarget, Path.GetFileName(path), text);
+                PublishSharedStreamBytes(SharedMemoryTarget, slot, bytes);
             }
             catch { }
         }
@@ -565,6 +681,7 @@ partial class SlateHUDHelper
     static bool WriteBytesFast(string path, byte[] bytes)
     {
         string tempPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        bool moved = false;
         try
         {
             try
@@ -581,13 +698,14 @@ partial class SlateHUDHelper
             // Keep the previous complete snapshot readable until its replacement is ready.
             // Same-directory rename: REPLACE_EXISTING | WRITE_THROUGH. A sharing
             // violation leaves the old snapshot intact and is retried next tick.
-            return MoveFileEx(tempPath, path, 0x1 | 0x8);
+            moved = MoveFileEx(tempPath, path, 0x1 | 0x8);
+            return moved;
         }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
         finally
         {
-            try { File.Delete(tempPath); } catch { }
+            if (!moved) { try { File.Delete(tempPath); } catch { } }
         }
     }
 
@@ -855,18 +973,31 @@ partial class SlateHUDHelper
             rH2, gH2, bH2);
     }
 
+    static DateTime cachedAccentVarWrite, cachedAccentUserWrite;
+    static bool cachedAccentThemeActive;
+
     static bool IsWindowsAccentThemeActive()
     {
         try
         {
-            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             string varPath = Path.Combine(BaseDir, "Variables.inc");
             string userPath = Path.Combine(BaseDir, "UserSettings.inc");
-            if (File.Exists(varPath)) ApplyIniVariables(ReadTextSafe(varPath), map);
-            if (File.Exists(userPath)) ApplyIniVariables(ReadTextSafe(userPath), map);
+            DateTime vWrite = File.GetLastWriteTimeUtc(varPath);
+            DateTime uWrite = File.GetLastWriteTimeUtc(userPath);
+            if (vWrite == cachedAccentVarWrite && uWrite == cachedAccentUserWrite)
+                return cachedAccentThemeActive;
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string varText = ReadTextSafe(varPath);
+            if (varText != null) ApplyIniVariables(varText, map);
+            string userText = ReadTextSafe(userPath);
+            if (userText != null) ApplyIniVariables(userText, map);
             string theme;
-            return map.TryGetValue("CurrentTheme", out theme) &&
-                   string.Equals(theme.Trim(), "WindowsAccent", StringComparison.OrdinalIgnoreCase);
+            bool active = map.TryGetValue("CurrentTheme", out theme) &&
+                          string.Equals(theme.Trim(), "WindowsAccent", StringComparison.OrdinalIgnoreCase);
+            cachedAccentVarWrite = vWrite;
+            cachedAccentUserWrite = uWrite;
+            cachedAccentThemeActive = active;
+            return active;
         }
         catch { return false; }
     }
@@ -886,7 +1017,11 @@ partial class SlateHUDHelper
         {
             string target = Path.Combine(cacheDir, "WindowsAccent.inc");
             bool targetExists = File.Exists(target);
-            if (!accentDirty && rawKey == lastAccentRaw && targetExists) return false;
+            if (rawKey == lastAccentRaw && targetExists)
+            {
+                accentDirty = false;
+                return false;
+            }
 
             bool changed = (lastAccentRaw != 0u && rawKey != lastAccentRaw) || !targetExists;
             accentDirty = false;
@@ -1001,10 +1136,18 @@ partial class SlateHUDHelper
 
     internal static bool PublishSharedStream(string mapName, string nameOrPath, string text)
     {
-        int slot = GetSharedSlotIndex(nameOrPath);
-        if (slot < 0 || string.IsNullOrWhiteSpace(mapName)) return false;
+        return PublishSharedStreamSlot(mapName, GetSharedSlotIndex(nameOrPath), text);
+    }
 
-        byte[] bytes = Utf8NoBom.GetBytes(text ?? "");
+    static bool PublishSharedStreamSlot(string mapName, int slot, string text)
+    {
+        if (slot < 0 || string.IsNullOrWhiteSpace(mapName)) return false;
+        return PublishSharedStreamBytes(mapName, slot, Utf8NoBom.GetBytes(text ?? ""));
+    }
+
+    static bool PublishSharedStreamBytes(string mapName, int slot, byte[] bytes)
+    {
+        if (slot < 0 || string.IsNullOrWhiteSpace(mapName) || bytes == null) return false;
         int len = bytes.Length;
         if (len > SharedMaxPayloadBytes)
         {
@@ -1035,60 +1178,79 @@ partial class SlateHUDHelper
         if (slot < 0 || string.IsNullOrWhiteSpace(mapName)) return null;
         try
         {
+            if (isDaemonProcess)
+            {
+                lock (sharedLock)
+                {
+                    MemoryMappedViewAccessor view = GetOrCreateSharedView(mapName);
+                    if (view != null && view.ReadUInt32(0) == SharedMagic && view.ReadUInt32(4) == SharedVersion)
+                        return ReadSharedSlotFromView(view, slot);
+                }
+            }
             using (MemoryMappedFile mmf = MemoryMappedFile.OpenExisting(mapName, MemoryMappedFileRights.Read))
             using (MemoryMappedViewAccessor view = mmf.CreateViewAccessor(0, SharedTotalBytes, MemoryMappedFileAccess.Read))
             {
                 if (view.ReadUInt32(0) != SharedMagic || view.ReadUInt32(4) != SharedVersion) return null;
-                int slotOffset = SharedHeaderBytes + slot * SharedSlotStride;
-                for (int attempt = 0; attempt < 8; attempt++)
-                {
-                    uint seq1 = view.ReadUInt32(slotOffset);
-                    Thread.MemoryBarrier();
-                    if (seq1 == 0u || (seq1 & 1u) != 0u)
-                    {
-                        if (seq1 == 0u) return null;
-                        Thread.Sleep(0);
-                        continue;
-                    }
-                    int len = view.ReadInt32(slotOffset + 4);
-                    if (len < 0 || len > SharedMaxPayloadBytes)
-                    {
-                        Thread.Sleep(0);
-                        continue;
-                    }
-                    byte[] buf = new byte[len];
-                    if (len > 0) view.ReadArray(slotOffset + 8, buf, 0, len);
-                    Thread.MemoryBarrier();
-                    uint seq2 = view.ReadUInt32(slotOffset);
-                    if (seq1 == seq2) return Encoding.UTF8.GetString(buf);
-                }
+                return ReadSharedSlotFromView(view, slot);
             }
         }
         catch { }
         return null;
     }
 
+    static string ReadSharedSlotFromView(MemoryMappedViewAccessor view, int slot)
+    {
+        int slotOffset = SharedHeaderBytes + slot * SharedSlotStride;
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            uint seq1 = view.ReadUInt32(slotOffset);
+            Thread.MemoryBarrier();
+            if (seq1 == 0u || (seq1 & 1u) != 0u)
+            {
+                if (seq1 == 0u) return null;
+                Thread.Sleep(0);
+                continue;
+            }
+            int len = view.ReadInt32(slotOffset + 4);
+            if (len < 0 || len > SharedMaxPayloadBytes)
+            {
+                Thread.Sleep(0);
+                continue;
+            }
+            byte[] buf = new byte[len];
+            if (len > 0) view.ReadArray(slotOffset + 8, buf, 0, len);
+            Thread.MemoryBarrier();
+            uint seq2 = view.ReadUInt32(slotOffset);
+            if (seq1 == seq2) return Encoding.UTF8.GetString(buf);
+        }
+        return null;
+    }
+
     static void SeedSharedStateFromDisk(string snapshotDir, string legacyCacheDir, string mapName)
     {
+        bool sameDir = PathsEqual(snapshotDir, legacyCacheDir);
         for (int i = 0; i < LiveSnapshotFiles.Length; i++)
         {
             string full = Path.Combine(snapshotDir, LiveSnapshotFiles[i]);
-            if (!File.Exists(full) && !PathsEqual(snapshotDir, legacyCacheDir))
+            bool found = File.Exists(full);
+            if (!found && !sameDir)
+            {
                 full = Path.Combine(legacyCacheDir, LiveSnapshotFiles[i]);
-            if (File.Exists(full))
+                found = File.Exists(full);
+            }
+            if (found)
             {
                 string content = ReadTextSafe(full);
-                if (content != null) PublishSharedStream(mapName, LiveSnapshotFiles[i], content);
+                if (content != null) PublishSharedStreamSlot(mapName, i, content);
             }
         }
     }
 
     static bool FilesIdentical(string a, string b)
     {
-        if (!File.Exists(a) || !File.Exists(b)) return false;
         var ia = new FileInfo(a);
         var ib = new FileInfo(b);
-        if (ia.Length != ib.Length) return false;
+        if (!ia.Exists || !ib.Exists || ia.Length != ib.Length) return false;
         using (var sha = SHA256.Create())
         using (var sa = new FileStream(a, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         using (var sb = new FileStream(b, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -1151,9 +1313,14 @@ partial class SlateHUDHelper
 
     static void SyncRainmeterPlugin(string resourcesDir)
     {
-        if (string.IsNullOrEmpty(resourcesDir)) return;
+        SyncRainmeterPluginWithResult(resourcesDir);
+    }
+
+    static bool SyncRainmeterPluginWithResult(string resourcesDir)
+    {
+        if (string.IsNullOrEmpty(resourcesDir)) return false;
         string src = Path.Combine(resourcesDir, "Plugins", "SlateHUD.dll");
-        if (!File.Exists(src)) return;
+        if (!File.Exists(src)) return false;
 
         string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         if (!string.IsNullOrEmpty(appData))
@@ -1161,8 +1328,9 @@ partial class SlateHUDHelper
             string rmDir = Path.Combine(appData, "Rainmeter");
             if (Directory.Exists(rmDir))
             {
-                SyncPluginFile(src, Path.Combine(rmDir, "Plugins"));
-                return;
+                string pluginsDir = Path.Combine(rmDir, "Plugins");
+                SyncPluginFile(src, pluginsDir);
+                return FilesIdentical(src, Path.Combine(pluginsDir, "SlateHUD.dll"));
             }
         }
 
@@ -1173,10 +1341,15 @@ partial class SlateHUDHelper
                 string exePath = rainmeterProc.MainModule.FileName;
                 string exeDir = !string.IsNullOrEmpty(exePath) ? Path.GetDirectoryName(exePath) : null;
                 if (!string.IsNullOrEmpty(exeDir))
-                    SyncPluginFile(src, Path.Combine(exeDir, "Plugins"));
+                {
+                    string pluginsDir = Path.Combine(exeDir, "Plugins");
+                    SyncPluginFile(src, pluginsDir);
+                    return FilesIdentical(src, Path.Combine(pluginsDir, "SlateHUD.dll"));
+                }
             }
             catch { }
         }
+        return false;
     }
 
     // ------------------------------------------------------------------ fast game launcher
@@ -1285,6 +1458,7 @@ partial class SlateHUDHelper
             });
         }
 
+        if (indexed.Count > 0) return result;
         foreach (Match block in LegacyMeterBlockPattern.Matches(text))
         {
             var v = new Dictionary<string, string>(StringComparer.Ordinal);

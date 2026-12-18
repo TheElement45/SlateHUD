@@ -14,8 +14,9 @@ $iconFolder = if ($IconCacheDir) {
 }
 [IO.Directory]::CreateDirectory($iconFolder) | Out-Null
 [IO.Directory]::CreateDirectory((Join-Path $PSScriptRoot 'Cache')) | Out-Null
-Add-Type -AssemblyName System.Drawing
-if (-not ('IconExport' -as [type])) {
+function Ensure-AppIconExport {
+    if ('IconExport' -as [type]) { return }
+    Add-Type -AssemblyName System.Drawing
     $iconCs = Join-Path $PSScriptRoot 'IconExport.cs'
     if (-not [IO.File]::Exists($iconCs)) { $iconCs = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) '@Resources\IconExport.cs' }
     Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition ([IO.File]::ReadAllText($iconCs))
@@ -23,6 +24,8 @@ if (-not ('IconExport' -as [type])) {
 
 $scanLock = $null
 $sha = $null
+$shell = $null
+$shellApp = $null
 $createdIcons = [Collections.Generic.List[string]]::new()
 $published = $false
 try {
@@ -30,6 +33,7 @@ try {
     $scanLock = [IO.File]::Open((Join-Path $PSScriptRoot 'Cache\AppScan.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     $fallback = Join-Path $iconFolder 'fallback.png'
     if (-not [IO.File]::Exists($fallback)) {
+        Ensure-AppIconExport
         $fallbackTmp = $fallback + '.tmp'
         try {
             [IconExport]::SaveFallback($fallbackTmp)
@@ -49,13 +53,14 @@ try {
     $links = Get-AppShortcutIndex -Folders @([Environment]::GetFolderPath('CommonDesktopDirectory'),$desktop,$shortcutFolder)
     $configured = @(Import-Csv -LiteralPath (Join-Path $appsFolder 'Shortcuts.csv'))
     $rows = @(Get-AppRows -Links $links -ConfiguredRows $configured -DiscoveryFolder $shortcutFolder)
+    $validCats = Get-AppCategories
     $shell = New-Object -ComObject WScript.Shell
     $shellApp = New-Object -ComObject Shell.Application
-    $records = @()
+    $records = [Collections.Generic.List[object]]::new()
     $warnings = 0
     foreach ($row in $rows) {
         if (-not $links.ContainsKey($row.Shortcut)) { continue }
-        if ($row.Category -notin (Get-AppCategories)) { throw 'Unknown app category in Shortcuts.csv.' }
+        if ($row.Category -notin $validCats) { throw 'Unknown app category in Shortcuts.csv.' }
         $path = $links[$row.Shortcut]
         $action = Get-LaunchAction $path
         $id = 'App{0:D2}' -f ($records.Count + 1)
@@ -75,7 +80,7 @@ try {
                     if ($appId -match '^[\w.-]+![\w.-]+$') { $source = 'shell:AppsFolder\' + $appId }
                 }
             } else {
-                $urlText = Get-Content -LiteralPath $path -Raw
+                $urlText = [IO.File]::ReadAllText($path)
                 if ($urlText -match '(?m)^IconFile=(.+)') { $source = [Environment]::ExpandEnvironmentVariables($Matches[1].Trim().Trim('"')) }
                 if ($urlText -match '(?m)^IconIndex=(-?\d+)') { $iconIndex = [int]$Matches[1] }
             }
@@ -88,6 +93,7 @@ try {
             if ([IO.File]::Exists($candidate)) {
                 $icon = $candidate
             } else {
+                Ensure-AppIconExport
                 $tmp = $candidate + '.tmp'
                 try {
                     if (-not [IconExport]::Save($path,$source,$iconIndex,$tmp)) { throw 'Icon unavailable' }
@@ -111,14 +117,15 @@ try {
             $secondary = Get-LaunchAction $links[$row.Secondary]
             $secondaryLabel = Convert-IniText $row.Secondary
         }
-        $records += [pscustomobject]@{
-            Id=$id; Key=(Get-AppShortcutKey $row.Shortcut); Name=(Convert-IniText $row.Shortcut)
+        $records.Add([pscustomobject]@{
+            Id=$id; Key=(Get-AppShortcutKey $row.Shortcut $sha); Name=(Convert-IniText $row.Shortcut)
             Label=(Convert-IniText $row.Label); Path=$path; Category=$row.Category
             Favorite=$row.Favorite; Icon=$icon; Action=$action; SecondaryAction=$secondary; SecondaryLabel=$secondaryLabel
-        }
+        })
     }
-    $text = New-AppCatalogText -Records $records -ShortcutFolder $shortcutFolder -Warnings $warnings
-    if ($text -cne $previous) {
+    $text = New-AppCatalogText -Records $records.ToArray() -ShortcutFolder $shortcutFolder -Warnings $warnings
+    $catalogChanged = ($text -cne $previous)
+    if ($catalogChanged) {
         $temporary = $output + '.tmp'
         [IO.File]::WriteAllText($temporary,$text,[Text.UTF8Encoding]::new($true))
         # Failed refreshes cannot overwrite icons or catalog used by the last successful scan.
@@ -127,7 +134,8 @@ try {
     }
     $published = $true
 
-    # Keep fallback.png, icons referenced by current/previous catalogs, and recent files.
+    if ($catalogChanged -or $createdIcons.Count -gt 0) {
+        # Keep fallback.png, icons referenced by current/previous catalogs, and recent files.
     $keepFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     [void]$keepFiles.Add('fallback.png')
     foreach ($catalogText in @($text, $previous)) {
@@ -166,12 +174,15 @@ try {
             }
         }
     } catch { } # Cache cleanup must not turn a successful publication into a failure.
+    }
     Write-Output ('APPS:PUBLISHED ' + $records.Count + ' WARNINGS ' + $warnings)
 } catch {
     Write-Output ('APPS:FAILED ' + $_.Exception.Message)
     exit 1
 } finally {
     if ($sha) { $sha.Dispose() }
+    if ($null -ne $shellApp) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shellApp) } catch { } }
+    if ($null -ne $shell) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) } catch { } }
     if ($scanLock) { $scanLock.Dispose() }
     if (-not $published) {
         foreach ($created in $createdIcons) {

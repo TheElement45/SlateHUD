@@ -24,12 +24,47 @@ partial class SlateHUDHelper
     // Playback position is shown this many ms ahead to cancel the delay between sampling and drawing.
     const int PositionLeadMs = 500;
     static GlobalSystemMediaTransportControlsSessionManager subscribedMgr = null;
+    static volatile EventWaitHandle daemonWakeHandle = null;
+    static long lastTimelineWakeTicks = 0;
+    static volatile bool wakeFollowUpRequested = false;
+    static bool playerPrefCached = false;
+    static PlayerPreference cachedPlayerPref;
+    static readonly object playerPrefLock = new object();
+    static readonly object playerNameCacheLock = new object();
+    static readonly Dictionary<string, string> friendlyNameCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    static readonly Dictionary<string, bool> musicAppCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+    static readonly char[] PipeWhitespace = new[] { ' ', '\t' };
 
     static bool SignalMediaWake(string eventName)
     {
+        if (string.Equals(eventName, MediaWakeName, StringComparison.Ordinal))
+        {
+            EventWaitHandle local = daemonWakeHandle;
+            if (local != null)
+            {
+                try { return local.Set(); } catch { }
+            }
+        }
         EventWaitHandle wake;
         if (!EventWaitHandle.TryOpenExisting(eventName, out wake)) return false;
         using (wake) return wake.Set();
+    }
+
+    static void SignalDaemonMediaWake(string eventName, bool requestFollowUp)
+    {
+        if (!requestFollowUp)
+        {
+            long nowTicks = Stopwatch.GetTimestamp();
+            long prevTicks = Interlocked.Read(ref lastTimelineWakeTicks);
+            long minDelta = Stopwatch.Frequency / 4; // 250ms throttle
+            if (prevTicks != 0 && nowTicks - prevTicks < minDelta) return;
+            Interlocked.Exchange(ref lastTimelineWakeTicks, nowTicks);
+        }
+        else
+        {
+            wakeFollowUpRequested = true;
+        }
+        SignalMediaWake(eventName);
     }
 
     internal static bool RequestCoverRefresh(string refreshName, string wakeName)
@@ -73,11 +108,34 @@ partial class SlateHUDHelper
         return new PlayerPreference();
     }
 
+    static PlayerPreference ReadCachedPlayerPreference(string cacheFolder)
+    {
+        if (!isDaemonProcess) return ReadPlayerPreference(cacheFolder);
+        lock (playerPrefLock)
+        {
+            if (!playerPrefCached)
+            {
+                cachedPlayerPref = ReadPlayerPreference(cacheFolder);
+                playerPrefCached = true;
+            }
+            return cachedPlayerPref;
+        }
+    }
+
     internal static bool WritePlayerPreference(string cacheFolder, string id, bool locked)
     {
         if (string.IsNullOrWhiteSpace(id)) return false;
         Directory.CreateDirectory(cacheFolder);
-        return WriteFast(Path.Combine(cacheFolder, "media_player.txt"), (locked ? "LOCK=" : "") + id.Trim());
+        bool ok = WriteFast(Path.Combine(cacheFolder, "media_player.txt"), (locked ? "LOCK=" : "") + id.Trim());
+        if (ok && isDaemonProcess)
+        {
+            lock (playerPrefLock)
+            {
+                cachedPlayerPref = new PlayerPreference { Id = id.Trim(), Locked = locked };
+                playerPrefCached = true;
+            }
+        }
+        return ok;
     }
 
     internal static bool ResetPlayerPreference(string cacheFolder, int retries = 5, int delayMs = 25)
@@ -85,11 +143,25 @@ partial class SlateHUDHelper
         string preference = Path.Combine(cacheFolder, "media_player.txt");
         for (int attempt = 0; attempt <= retries; attempt++)
         {
-            if (!File.Exists(preference)) return true;
+            if (!File.Exists(preference))
+            {
+                if (isDaemonProcess)
+                {
+                    lock (playerPrefLock) { cachedPlayerPref = new PlayerPreference(); playerPrefCached = true; }
+                }
+                return true;
+            }
             try
             {
                 File.Delete(preference);
-                if (!File.Exists(preference)) return true;
+                if (!File.Exists(preference))
+                {
+                    if (isDaemonProcess)
+                    {
+                        lock (playerPrefLock) { cachedPlayerPref = new PlayerPreference(); playerPrefCached = true; }
+                    }
+                    return true;
+                }
             }
             catch (FileNotFoundException) { return true; }
             catch (DirectoryNotFoundException) { return true; }
@@ -102,12 +174,12 @@ partial class SlateHUDHelper
 
     static void ManagerSessionsChanged(GlobalSystemMediaTransportControlsSessionManager sender, SessionsChangedEventArgs args)
     {
-        SignalMediaWake(MediaWakeName);
+        SignalDaemonMediaWake(MediaWakeName, true);
     }
 
     static void ManagerCurrentSessionChanged(GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args)
     {
-        SignalMediaWake(MediaWakeName);
+        SignalDaemonMediaWake(MediaWakeName, true);
     }
 
     static void TrackManagerEvents(GlobalSystemMediaTransportControlsSessionManager mgr)
@@ -162,51 +234,66 @@ partial class SlateHUDHelper
         string lastMedia = null;
         var healthPublisher = new SnapshotPublisher();
         string mediaPath = Path.Combine(SnapshotCacheDir, "media.txt");
-        int tick = 0;
+        string healthPath = Path.Combine(SnapshotCacheDir, "media-health.txt");
+        DateTime nextCoverCleanup = DateTime.MinValue;
         bool followUp = false;
         using (var refresh = new EventWaitHandle(false, EventResetMode.AutoReset, CoverRefreshName))
         using (var wake = new EventWaitHandle(false, EventResetMode.AutoReset, MediaWakeName))
-        while (true)
         {
-            if (!mediaNeeded)
-            {
-                TrackMediaSession(null);
-                TrackManagerEvents(null);
-                mgr = null;
-                lastMedia = null;
-                followUp = false;
-                await WaitHandleAsync(wake, 1000);
-                continue;
-            }
-            bool connected = false;
+            daemonWakeHandle = wake;
             try
             {
-                if (refresh.WaitOne(0)) InvalidateArtwork();
-                if (mgr == null) mgr = await AsTask(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
-                TrackManagerEvents(mgr);
-                string media = await BuildMediaStatus(mgr);
-                connected = (media == lastMedia && (ShouldSkipDiskForStream(mediaPath) || File.Exists(mediaPath))) || WriteFast(mediaPath, media);
-                if (connected) lastMedia = media;
-            }
-            catch
-            {
-                TrackMediaSession(null);
-                TrackManagerEvents(null);
-                mgr = null;
-                if (lastMedia != NoTrack && WriteFast(mediaPath, NoTrack)) lastMedia = NoTrack;
-            }
+                while (true)
+                {
+                    if (!mediaNeeded)
+                    {
+                        TrackMediaSession(null);
+                        TrackManagerEvents(null);
+                        mgr = null;
+                        lastMedia = null;
+                        followUp = false;
+                        await WaitHandleAsync(wake, 5000);
+                        continue;
+                    }
+                    bool connected = false;
+                    try
+                    {
+                        if (refresh.WaitOne(0)) InvalidateArtwork();
+                        if (mgr == null) mgr = await AsTask(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
+                        TrackManagerEvents(mgr);
+                        string media = await BuildMediaStatus(mgr);
+                        connected = (media == lastMedia && (ShouldSkipDiskForStream(mediaPath) || File.Exists(mediaPath))) || WriteFast(mediaPath, media);
+                        if (connected) lastMedia = media;
+                    }
+                    catch
+                    {
+                        TrackMediaSession(null);
+                        TrackManagerEvents(null);
+                        mgr = null;
+                        if (lastMedia != NoTrack && WriteFast(mediaPath, NoTrack)) lastMedia = NoTrack;
+                    }
 
-            healthPublisher.Publish(Path.Combine(SnapshotCacheDir, "media-health.txt"),
-                "CONNECTED=" + (connected ? "1" : "0"), UnixSeconds(DateTimeOffset.UtcNow), 2);
-            if (tick++ % 60 == 0)
-            {
-                string currentCover;
-                lock (artworkLock) { currentCover = activeCoverPath; }
-                CleanupCovers(CoverCacheDir, currentCover, DateTime.UtcNow);
+                    healthPublisher.Publish(healthPath,
+                        "CONNECTED=" + (connected ? "1" : "0"), UnixSeconds(DateTimeOffset.UtcNow), 2);
+                    DateTime nowUtc = DateTime.UtcNow;
+                    if (nowUtc >= nextCoverCleanup)
+                    {
+                        nextCoverCleanup = nowUtc.AddSeconds(60);
+                        string currentCover;
+                        lock (artworkLock) { currentCover = activeCoverPath; }
+                        CleanupCovers(CoverCacheDir, currentCover, nowUtc);
+                    }
+                    bool isPlaying = lastMedia != null && lastMedia.IndexOf("||STATE=1||", StringComparison.Ordinal) >= 0;
+                    int delay = followUp ? 150 : (isPlaying ? 1000 : 2000);
+                    bool woken = await WaitHandleAsync(wake, delay);
+                    followUp = woken && wakeFollowUpRequested;
+                    wakeFollowUpRequested = false;
+                }
             }
-            bool isPlaying = lastMedia != null && lastMedia.IndexOf("||STATE=1||", StringComparison.Ordinal) >= 0;
-            int delay = followUp ? 150 : (isPlaying ? 1000 : 2000);
-            followUp = await WaitHandleAsync(wake, delay);
+            finally
+            {
+                daemonWakeHandle = null;
+            }
         }
     }
 
@@ -250,8 +337,13 @@ partial class SlateHUDHelper
     internal static bool IsMusicApp(string id)
     {
         if (string.IsNullOrEmpty(id)) return false;
+        lock (playerNameCacheLock)
+        {
+            bool cached;
+            if (musicAppCache.TryGetValue(id, out cached)) return cached;
+        }
         string lower = id.ToLowerInvariant();
-        return lower.Contains("youtube") || lower.Contains("pear") || lower.Contains("spotify") ||
+        bool result = lower.Contains("youtube") || lower.Contains("pear") || lower.Contains("spotify") ||
                lower.Contains("applemusic") || lower.Contains("zunemusic") || lower.Contains("tidal") ||
                lower.Contains("deezer") || lower.Contains("qobuz") || lower.Contains("amazonmusic") ||
                lower.Contains("musicbee") || lower.Contains("foobar2000") || lower.Contains("aimp") ||
@@ -259,56 +351,74 @@ partial class SlateHUDHelper
                lower.Contains("cider") || lower.Contains("plexamp") || lower.Contains("audacious") ||
                lower.Contains("mediamonkey") || lower.Contains("soundcloud") || lower.Contains("itunes") ||
                lower.Contains("groove");
+        lock (playerNameCacheLock)
+        {
+            if (musicAppCache.Count < 128) musicAppCache[id] = result;
+        }
+        return result;
     }
 
     internal static string FriendlyPlayerName(string id)
     {
         if (string.IsNullOrWhiteSpace(id)) return "";
+        lock (playerNameCacheLock)
+        {
+            string cached;
+            if (friendlyNameCache.TryGetValue(id, out cached)) return cached;
+        }
         string s = id.Trim();
         string lower = s.ToLowerInvariant();
+        string result = null;
         if (lower == "com.github.th-ch.youtube-music" || lower.Contains("youtube-music") ||
-            lower.Contains("youtubemusic") || lower.Contains("pear")) return "YouTube Music";
-        if (lower.Contains("spotify")) return "Spotify";
-        if (lower.Contains("applemusic")) return "Apple Music";
-        if (lower.Contains("zunemusic") || lower.Contains("windowsmediaplayer") || lower.Contains("media.player")) return "Media Player";
-        if (lower.Contains("tidal")) return "TIDAL";
-        if (lower.Contains("deezer")) return "Deezer";
-        if (lower.Contains("qobuz")) return "Qobuz";
-        if (lower.Contains("amazonmusic")) return "Amazon Music";
-        if (lower.Contains("musicbee")) return "MusicBee";
-        if (lower.Contains("foobar2000")) return "foobar2000";
-        if (lower.Contains("aimp")) return "AIMP";
-        if (lower.Contains("vlc")) return "VLC";
-        if (lower.Contains("cider")) return "Cider";
-        if (lower.Contains("plexamp")) return "Plexamp";
-        if (lower.Contains("winamp")) return "Winamp";
-        if (lower.Contains("dopamine")) return "Dopamine";
-        if (lower.Contains("audacious")) return "Audacious";
-        if (lower.Contains("mediamonkey")) return "MediaMonkey";
-        if (lower.Contains("soundcloud")) return "SoundCloud";
-        if (lower.Contains("itunes")) return "iTunes";
-        if (lower.Contains("msedge")) return "Edge";
-        if (lower.Contains("chrome")) return "Chrome";
-        if (lower.Contains("brave")) return "Brave";
-        if (lower.Contains("firefox")) return "Firefox";
-        if (lower.Contains("opera")) return "Opera";
-        if (lower.Contains("vivaldi")) return "Vivaldi";
-        if (lower.Contains("discord")) return "Discord";
-
-        int slash = Math.Max(s.LastIndexOf('\\'), s.LastIndexOf('/'));
-        if (slash >= 0 && slash + 1 < s.Length) s = s.Substring(slash + 1);
-        int bang = s.IndexOf('!');
-        int underscore = s.IndexOf('_');
-        if (bang > 0 && underscore > 0 && underscore < bang)
+            lower.Contains("youtubemusic") || lower.Contains("pear")) result = "YouTube Music";
+        else if (lower.Contains("spotify")) result = "Spotify";
+        else if (lower.Contains("applemusic")) result = "Apple Music";
+        else if (lower.Contains("zunemusic") || lower.Contains("windowsmediaplayer") || lower.Contains("media.player")) result = "Media Player";
+        else if (lower.Contains("tidal")) result = "TIDAL";
+        else if (lower.Contains("deezer")) result = "Deezer";
+        else if (lower.Contains("qobuz")) result = "Qobuz";
+        else if (lower.Contains("amazonmusic")) result = "Amazon Music";
+        else if (lower.Contains("musicbee")) result = "MusicBee";
+        else if (lower.Contains("foobar2000")) result = "foobar2000";
+        else if (lower.Contains("aimp")) result = "AIMP";
+        else if (lower.Contains("vlc")) result = "VLC";
+        else if (lower.Contains("cider")) result = "Cider";
+        else if (lower.Contains("plexamp")) result = "Plexamp";
+        else if (lower.Contains("winamp")) result = "Winamp";
+        else if (lower.Contains("dopamine")) result = "Dopamine";
+        else if (lower.Contains("audacious")) result = "Audacious";
+        else if (lower.Contains("mediamonkey")) result = "MediaMonkey";
+        else if (lower.Contains("soundcloud")) result = "SoundCloud";
+        else if (lower.Contains("itunes")) result = "iTunes";
+        else if (lower.Contains("msedge")) result = "Edge";
+        else if (lower.Contains("chrome")) result = "Chrome";
+        else if (lower.Contains("brave")) result = "Brave";
+        else if (lower.Contains("firefox")) result = "Firefox";
+        else if (lower.Contains("opera")) result = "Opera";
+        else if (lower.Contains("vivaldi")) result = "Vivaldi";
+        else if (lower.Contains("discord")) result = "Discord";
+        if (result == null)
         {
-            string pkg = s.Substring(0, underscore);
-            int dot = pkg.LastIndexOf('.');
-            if (dot >= 0 && dot + 1 < pkg.Length) pkg = pkg.Substring(dot + 1);
-            if (!string.IsNullOrWhiteSpace(pkg)) s = pkg;
+            int slash = Math.Max(s.LastIndexOf('\\'), s.LastIndexOf('/'));
+            if (slash >= 0 && slash + 1 < s.Length) s = s.Substring(slash + 1);
+            int bang = s.IndexOf('!');
+            int underscore = s.IndexOf('_');
+            if (bang > 0 && underscore > 0 && underscore < bang)
+            {
+                string pkg = s.Substring(0, underscore);
+                int dot = pkg.LastIndexOf('.');
+                if (dot >= 0 && dot + 1 < pkg.Length) pkg = pkg.Substring(dot + 1);
+                if (!string.IsNullOrWhiteSpace(pkg)) s = pkg;
+            }
+            if (s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                s = s.Substring(0, s.Length - 4);
+            result = Clean(s, "Media player");
         }
-        if (s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            s = s.Substring(0, s.Length - 4);
-        return Clean(s, "Media player");
+        lock (playerNameCacheLock)
+        {
+            if (friendlyNameCache.Count < 128) friendlyNameCache[id] = result;
+        }
+        return result;
     }
 
     static string FormatSessionList(IReadOnlyList<GlobalSystemMediaTransportControlsSession> sessions)
@@ -367,20 +477,42 @@ partial class SlateHUDHelper
 
     static GlobalSystemMediaTransportControlsSession SelectBestSession(GlobalSystemMediaTransportControlsSessionManager mgr)
     {
-        return SelectBestSession(mgr, ReadPlayerPreference(CacheDir));
+        IReadOnlyList<GlobalSystemMediaTransportControlsSession> sessions;
+        GlobalSystemMediaTransportControlsSessionPlaybackInfo pb;
+        return SelectBestSession(mgr, ReadCachedPlayerPreference(CacheDir), out sessions, out pb);
     }
 
     static GlobalSystemMediaTransportControlsSession SelectBestSession(GlobalSystemMediaTransportControlsSessionManager mgr, PlayerPreference pref)
     {
+        IReadOnlyList<GlobalSystemMediaTransportControlsSession> sessions;
+        GlobalSystemMediaTransportControlsSessionPlaybackInfo pb;
+        return SelectBestSession(mgr, pref, out sessions, out pb);
+    }
+
+    static GlobalSystemMediaTransportControlsSession SelectBestSession(
+        GlobalSystemMediaTransportControlsSessionManager mgr,
+        PlayerPreference pref,
+        out IReadOnlyList<GlobalSystemMediaTransportControlsSession> allSessions,
+        out GlobalSystemMediaTransportControlsSessionPlaybackInfo selectedPlaybackInfo)
+    {
         var sessions = mgr.GetSessions();
-        if (sessions == null || sessions.Count == 0) return mgr.GetCurrentSession();
+        allSessions = sessions;
+        selectedPlaybackInfo = null;
+        if (sessions == null || sessions.Count == 0)
+        {
+            var cur = mgr.GetCurrentSession();
+            if (cur != null) selectedPlaybackInfo = cur.GetPlaybackInfo();
+            return cur;
+        }
         var current = mgr.GetCurrentSession();
         var candidates = new SessionCandidate[sessions.Count];
+        var playbacks = new GlobalSystemMediaTransportControlsSessionPlaybackInfo[sessions.Count];
         for (int i = 0; i < sessions.Count; i++)
         {
             var s = sessions[i];
             string id = s.SourceAppUserModelId ?? "";
             var pb = s.GetPlaybackInfo();
+            playbacks[i] = pb;
             candidates[i] = new SessionCandidate
             {
                 Id = id,
@@ -390,7 +522,18 @@ partial class SlateHUDHelper
             };
         }
         int best = ChooseSessionIndex(candidates, pref);
-        return best >= 0 && best < sessions.Count ? sessions[best] : (current ?? sessions[0]);
+        if (best >= 0 && best < sessions.Count)
+        {
+            selectedPlaybackInfo = playbacks[best];
+            return sessions[best];
+        }
+        if (current != null)
+        {
+            selectedPlaybackInfo = current.GetPlaybackInfo();
+            return current;
+        }
+        selectedPlaybackInfo = playbacks[0];
+        return sessions[0];
     }
 
     static string Clean(string input, string fallback)
@@ -411,13 +554,15 @@ partial class SlateHUDHelper
     static async Task<string> BuildMediaStatus(GlobalSystemMediaTransportControlsSessionManager mgr)
     {
         if (mgr == null) return NoTrack;
-        PlayerPreference pref = ReadPlayerPreference(CacheDir);
-        var session = SelectBestSession(mgr, pref);
+        PlayerPreference pref = ReadCachedPlayerPreference(CacheDir);
+        IReadOnlyList<GlobalSystemMediaTransportControlsSession> allSessions;
+        GlobalSystemMediaTransportControlsSessionPlaybackInfo pbInfo;
+        var session = SelectBestSession(mgr, pref, out allSessions, out pbInfo);
         TrackMediaSession(session);
         if (session == null) return NoTrack;
 
         var props = await AsTask(session.TryGetMediaPropertiesAsync());
-        var pbInfo = session.GetPlaybackInfo();
+        if (pbInfo == null) pbInfo = session.GetPlaybackInfo();
         var timeline = session.GetTimelineProperties();
 
         string title = Clean(props != null ? props.Title : null, "No Track Playing");
@@ -462,6 +607,7 @@ partial class SlateHUDHelper
         DateTime coverTime = DateTime.UtcNow;
         int generation = Interlocked.CompareExchange(ref artworkVersion, 0, 0);
 
+        bool isBrowser = IsBrowser(session.SourceAppUserModelId);
         bool shouldCheckCover = false;
         bool needSmtcRead = false;
         int smtcRequestGen = 0;
@@ -473,7 +619,11 @@ partial class SlateHUDHelper
                 smtcRequestGen = artworkGeneration;
                 if (props != null && title != "No Track Playing")
                 {
-                    needSmtcRead = trackKey != onlineArtworkTrack || string.IsNullOrEmpty(activeCoverPath);
+                    // After the initial 10s stabilization window, stop re-reading SMTC thumbnails
+                    // while a valid non-stale cover is already cached for this track.
+                    bool hasValidCover = !string.IsNullOrEmpty(activeCoverPath) && string.IsNullOrEmpty(staleCoverHash);
+                    bool skipSteadyRead = hasValidCover && !coverSchedule.InRetryWindow(coverTime);
+                    needSmtcRead = !skipSteadyRead && (trackKey != onlineArtworkTrack || string.IsNullOrEmpty(activeCoverPath));
                 }
                 else
                 {
@@ -491,6 +641,7 @@ partial class SlateHUDHelper
             string publishedPath = null;
             string smtcHash = null;
             string smtcAccent = "";
+            bool unchangedValidCover = false;
             if (needSmtcRead && smtcBytes != null && smtcBytes.Length > 0)
             {
                 smtcHash = HashBytes(smtcBytes);
@@ -499,14 +650,16 @@ partial class SlateHUDHelper
                 {
                     isStale = !string.IsNullOrEmpty(staleCoverHash) &&
                               string.Equals(smtcHash, staleCoverHash, StringComparison.OrdinalIgnoreCase);
+                    unchangedValidCover = !isStale &&
+                                          !string.IsNullOrEmpty(activeCoverPath) &&
+                                          string.Equals(smtcHash, lastCoverHash, StringComparison.OrdinalIgnoreCase);
                 }
-                if (!isStale)
+                if (!isStale && !unchangedValidCover)
                 {
-                    publishedPath = PublishCover(CoverCacheDir, smtcBytes);
+                    publishedPath = PublishCover(CoverCacheDir, smtcBytes, smtcHash);
                     if (!string.IsNullOrEmpty(publishedPath))
                     {
-                        smtcAccent = ExtractCoverAccent(smtcBytes);
-                        smtcHighResSquare = IsHighResSquareImage(smtcBytes);
+                        AnalyzeCoverImage(smtcBytes, isBrowser, out smtcAccent, out smtcHighResSquare);
                     }
                 }
             }
@@ -525,14 +678,14 @@ partial class SlateHUDHelper
                                 activeCoverPath = "";
                                 activeCoverAccent = "";
                             }
-                            else
+                            else if (!unchangedValidCover)
                             {
                                 activeCoverPath = publishedPath ?? "";
                                 activeCoverAccent = !string.IsNullOrEmpty(activeCoverPath) ? smtcAccent : "";
                                 lastCoverHash = smtcHash;
                                 staleCoverHash = "";
                                 staleCoverSourceTrack = "";
-                                if (IsBrowser(session.SourceAppUserModelId) && smtcHighResSquare && !string.IsNullOrEmpty(activeCoverPath))
+                                if (isBrowser && smtcHighResSquare && !string.IsNullOrEmpty(activeCoverPath))
                                     onlineLookupKey = trackKey;
                             }
                         }
@@ -547,7 +700,6 @@ partial class SlateHUDHelper
             }
         }
 
-        bool isBrowser = IsBrowser(session.SourceAppUserModelId);
         // If SMTC provides no cover, or cover is stale, or player is a browser with low-res/stale thumbnail:
         // Trigger background online artwork lookup to fetch official high-res album cover.
         bool triggerOnline = false;
@@ -567,7 +719,6 @@ partial class SlateHUDHelper
 
         bool isLocked = pref.Locked && !string.IsNullOrEmpty(pref.Id) &&
                         string.Equals(pref.Id, player, StringComparison.OrdinalIgnoreCase);
-        var allSessions = mgr.GetSessions();
         int sessionCount = allSessions != null ? allSessions.Count : 1;
         string sessionList = FormatSessionList(allSessions);
         string playerClean = Clean(player, "Media player");
@@ -633,8 +784,11 @@ partial class SlateHUDHelper
         bool published = false;
         if (!string.IsNullOrEmpty(latest))
         {
-            string dir = Path.GetDirectoryName(mediaPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            if (!ShouldSkipDiskForStream(mediaPath))
+            {
+                string dir = Path.GetDirectoryName(mediaPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            }
             published = WriteFast(mediaPath, latest);
             if (!string.IsNullOrEmpty(healthPath))
                 WriteFast(healthPath,
@@ -646,6 +800,7 @@ partial class SlateHUDHelper
     }
 
     static readonly SemaphoreSlim pipeControlGate = new SemaphoreSlim(1, 1);
+    static readonly SemaphoreSlim dnsControlGate = new SemaphoreSlim(1, 1);
 
     internal struct ControlResult
     {
@@ -716,15 +871,20 @@ partial class SlateHUDHelper
     {
         if (string.IsNullOrWhiteSpace(aumid)) return false;
         var pids = new HashSet<uint>();
-        var candidates = GetCandidateProcessNames(aumid);
-        for (int i = 0; i < candidates.Count; i++)
+        var candidateSet = new HashSet<string>(GetCandidateProcessNames(aumid), StringComparer.OrdinalIgnoreCase);
+        if (candidateSet.Count > 0)
         {
             try
             {
-                var procs = Process.GetProcessesByName(candidates[i]);
+                var procs = Process.GetProcesses();
                 for (int p = 0; p < procs.Length; p++)
                 {
-                    try { pids.Add((uint)procs[p].Id); } catch { }
+                    try
+                    {
+                        if (candidateSet.Contains(procs[p].ProcessName))
+                            pids.Add((uint)procs[p].Id);
+                    }
+                    catch { }
                     finally { procs[p].Dispose(); }
                 }
             }
@@ -778,7 +938,7 @@ partial class SlateHUDHelper
                cmd == "shuffle" || cmd == "repeat" ||
                cmd == "nextplayer" || cmd == "lockplayer" || cmd == "resetplayer" ||
                cmd == "refetchcover" || cmd == "selectplayer" || cmd == "focusplayer" ||
-               cmd == "powermode";
+               cmd == "powermode" || cmd == "setdns";
     }
 
     static async Task<ControlResult> ExecuteControlCoreAsync(string[] args)
@@ -787,12 +947,6 @@ partial class SlateHUDHelper
             return new ControlResult { Ok = true, Message = "OK" };
 
         string cmd = args[0].ToLowerInvariant();
-        string mediaPath = Path.Combine(SnapshotCacheDir, "media.txt");
-        string healthPath = Path.Combine(SnapshotCacheDir, "media-health.txt");
-        string baseline = ShouldSkipDiskForStream(mediaPath)
-            ? (ReadSharedStream(SharedMemoryTarget, "media.txt") ?? ReadTextSafe(mediaPath))
-            : ReadTextSafe(mediaPath);
-
         if (cmd == "powermode")
         {
             string target = args.Length > 1 ? args[1] : "cycle";
@@ -811,12 +965,34 @@ partial class SlateHUDHelper
             catch { }
             return new ControlResult { Ok = true, Message = "OK" };
         }
+        if (cmd == "setdns")
+        {
+            string dnsErr;
+            if (!ApplyDnsCommand(args, out dnsErr))
+                return new ControlResult { Ok = false, Message = "MEDIA:ERROR " + dnsErr };
+            networkDirty = true;
+            try
+            {
+                string netBody = ReadNetworkSnapshotBody();
+                if (!string.IsNullOrEmpty(netBody))
+                    WriteFast(Path.Combine(SnapshotCacheDir, "network.txt"),
+                        "UPDATED=" + UnixSeconds(DateTimeOffset.UtcNow).ToString(CultureInfo.InvariantCulture) + "\n" + netBody);
+            }
+            catch { }
+            return new ControlResult { Ok = true, Message = "OK" };
+        }
         if (cmd == "refetchcover")
         {
             if (!RequestCoverRefresh(CoverRefreshName, MediaWakeName))
                 return new ControlResult { Ok = false, Message = "MEDIA:ERROR Media helper is unavailable for artwork refresh" };
             return new ControlResult { Ok = true, Message = "OK" };
         }
+
+        string mediaPath = Path.Combine(SnapshotCacheDir, "media.txt");
+        string healthPath = Path.Combine(SnapshotCacheDir, "media-health.txt");
+        string baseline = ShouldSkipDiskForStream(mediaPath)
+            ? (ReadSharedStream(SharedMemoryTarget, "media.txt") ?? ReadTextSafe(mediaPath))
+            : ReadTextSafe(mediaPath);
         if (cmd == "resetplayer")
         {
             if (!ResetPlayerPreference(CacheDir))
@@ -930,7 +1106,7 @@ partial class SlateHUDHelper
     {
         if (string.IsNullOrWhiteSpace(line)) return "MEDIA:ERROR Empty command";
         string trimmed = line.Trim();
-        int firstWs = trimmed.IndexOfAny(new[] { ' ', '\t' });
+        int firstWs = trimmed.IndexOfAny(PipeWhitespace);
         string cmd = (firstWs > 0 ? trimmed.Substring(0, firstWs) : trimmed).ToLowerInvariant();
         if (cmd == "ping") return "OK";
 
@@ -941,8 +1117,37 @@ partial class SlateHUDHelper
         if (cmd == "selectplayer" && firstWs > 0)
             tokens = new[] { cmd, trimmed.Substring(firstWs + 1).Trim() };
         else
-            tokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            tokens = trimmed.Split(PipeWhitespace, StringSplitOptions.RemoveEmptyEntries);
         if (tokens.Length == 0) return "MEDIA:ERROR Empty command";
+
+        if (cmd == "setdns")
+        {
+            await dnsControlGate.WaitAsync();
+            try
+            {
+                string dnsErr = "";
+                bool ok = await Task.Run(() => ApplyDnsCommand(tokens, out dnsErr));
+                if (!ok) return "MEDIA:ERROR " + (string.IsNullOrEmpty(dnsErr) ? "DNS update failed" : dnsErr);
+                networkDirty = true;
+                try
+                {
+                    string netBody = ReadNetworkSnapshotBody();
+                    if (!string.IsNullOrEmpty(netBody))
+                        WriteFast(Path.Combine(SnapshotCacheDir, "network.txt"),
+                            "UPDATED=" + UnixSeconds(DateTimeOffset.UtcNow).ToString(CultureInfo.InvariantCulture) + "\n" + netBody);
+                }
+                catch { }
+                return "OK";
+            }
+            catch (Exception ex)
+            {
+                return "MEDIA:ERROR " + ex.Message;
+            }
+            finally
+            {
+                dnsControlGate.Release();
+            }
+        }
 
         await pipeControlGate.WaitAsync();
         try

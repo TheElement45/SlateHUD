@@ -272,6 +272,10 @@ function RunWidgetTests(root,scratch)
     check(visible('Missing game 2')==9,'Compact view lost favorites access')
     check(options.GameTile9Label.H=='16' and options.GameTile9Label.ClipString=='1','Compact tile labels did not clamp to 1 line')
     check(moves[#moves][2]+192<=620,'Compact Game Hub crowds Notes out of work area')
+    local movesBeforePlace = #moves; PlaceNotes()
+    check(#moves==movesBeforePlace+1,'PlaceNotes skipped re-docking Notes after external move')
+    DockNotes()
+    check(#moves==movesBeforePlace+2,'External DockNotes skipped re-docking Notes')
     variables.GameMaxCardH='540'; variables.WORKAREAHEIGHT='1080'; Update()
     check(visible('Missing game 2')==1,'Favorites shelf did not return after resize')
     variables.BlurTightFrame='1'; Update()
@@ -284,7 +288,9 @@ function RunWidgetTests(root,scratch)
     AnimStep(); check(options.GameTile1Hit.Shape:find('Fill Color 235,170,0,8',1,true),'AnimStep did not advance hover alpha')
     AnimStep(); AnimStep(); AnimStep(); check(options.GameTile1Hit.Shape:find('Fill Color 235,170,0,20',1,true),'AnimStep did not reach target hover alpha')
     LeaveTile(1); measures.MeasureAnimPower={value=0,text='0'}
-    HoverTile(1); check(options.GameTile1Hit.Shape:find('Fill Color 235,170,0,20',1,true),'Battery saver did not bypass hover animation')
+    local origTime = os.time; local later = origTime() + 10; os.time = function() return later end
+    HoverTile(1); os.time = origTime
+    check(options.GameTile1Hit.Shape:find('Fill Color 235,170,0,20',1,true),'Battery saver did not bypass hover animation')
     LeaveTile(1); variables.UiAnimations='0'; measures.MeasureAnimPower=nil
     print('PASS: Search/clear, recent category, formula scaling, compact favorites, tight framing, hover animations and screen-aware Notes docking')
 

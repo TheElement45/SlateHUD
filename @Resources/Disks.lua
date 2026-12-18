@@ -1,7 +1,14 @@
-local last, options, variables, ctxMenu, fileStore = {}, {}, {}, nil, nil
+local lastMissing, options, variables, ctxMenu, fileStore, usageHist = {}, {}, {}, nil, nil, nil
 local sessionRead, sessionWrite, dailyRead, dailyWrite, usageDate, lastUsageSave, usageLoaded = 0, 0, 0, 0, nil, nil, false
-local savedDailyRead, savedDailyWrite, savedUsageDate, resolvedUsagePath, legacyUsagePath = 0, 0, nil, nil, nil
+local savedDailyRead, savedDailyWrite, savedUsageDate, resolvedUsagePath, legacyUsagePath, resolvedHistoryPath = 0, 0, nil, nil, nil, nil
+local historyEntries, pastSums = {}, {d7a = 0, d7b = 0, d30a = 0, d30b = 0, alla = 0, allb = 0}
 local USAGE_SAVE_INTERVAL, USAGE_DIRTY_BYTES = 300, 1024
+local CSV_HEADER = 'Date,ReadBytes,WriteBytes'
+local DAYS_IN_MONTH = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+local DRIVE_SUFFIXES = {'C', 'D', 'E'}
+local SEVERITY_COLORS = {missing = '#ColorMuted#', critical = '#ColorCrit#', warning = '#ColorWarn#', normal = '#colorText#'}
+local cachedUsageDay, cachedUsageHour, nextUsageDayCheck, lastTooltipAt = nil, nil, 0, nil
+local driveTick, lastDriveKey, menuSynced = 0, nil, false
 local scriptDir = type(debug) == 'table' and debug.getinfo and (debug.getinfo(1, 'S').source:match('^@?(.*[/\\])') or '') or ''
 
 local function option(meter, key, value)
@@ -33,6 +40,14 @@ local function store()
         fileStore = dofile(base .. 'FileStore.lua')
     end
     return fileStore
+end
+
+local function historyMod()
+    if not usageHist then
+        local base = scriptDir ~= '' and scriptDir or SKIN:GetVariable('@', '')
+        usageHist = dofile(base .. 'UsageHistory.lua')
+    end
+    return usageHist
 end
 
 local function canWriteUsageTarget(target)
@@ -73,6 +88,13 @@ local function usageFilePath()
     return resolvedUsagePath
 end
 
+local function historyFilePath()
+    if resolvedHistoryPath then return resolvedHistoryPath end
+    local custom = SKIN and SKIN.GetVariable and SKIN:GetVariable('DiskHistoryFile', '') or ''
+    resolvedHistoryPath = historyMod().historyPath(usageFilePath(), custom, 'disk-history.csv')
+    return resolvedHistoryPath
+end
+
 function FormatDiskIO(bytes, binary)
     local b = math.max(0, tonumber(bytes) or 0)
     local k = binary and 1024 or 1000
@@ -86,10 +108,44 @@ function FormatDiskIO(bytes, binary)
     return '0.0 MB'
 end
 
+function UsageDay(resetHour, nowTable)
+    local h = tonumber(resetHour)
+    if not h then h = 4 end
+    h = math.max(0, math.min(23, math.floor(h)))
+    local t = nowTable or os.date('*t')
+    local y, m, d = t.year, t.month, t.day
+    if t.hour < h then
+        d = d - 1
+        if d < 1 then
+            m = m - 1
+            if m < 1 then m = 12; y = y - 1 end
+            if m == 2 and ((y % 4 == 0 and y % 100 ~= 0) or y % 400 == 0) then
+                d = 29
+            else
+                d = DAYS_IN_MONTH[m]
+            end
+        end
+    end
+    return string.format('%04d-%02d-%02d', y, m, d)
+end
+
+local function currentUsageDay(now)
+    local hour = SKIN and SKIN.GetVariable and SKIN:GetVariable('DailyResetHour', '4') or '4'
+    now = now or os.time()
+    if cachedUsageDay and cachedUsageHour == hour and now < nextUsageDayCheck then
+        return cachedUsageDay
+    end
+    cachedUsageHour = hour
+    cachedUsageDay = UsageDay(hour)
+    nextUsageDayCheck = now + 60
+    return cachedUsageDay
+end
+
 local function loadDailyUsage()
-    local today = os.date('%Y-%m-%d')
+    local today = currentUsageDay()
     usageDate = today
     dailyRead, dailyWrite = 0, 0
+    historyEntries = historyMod().load(historyFilePath(), store())
     local primary = usageFilePath()
     local raw = store().read(primary)
     if (not raw or raw == '') and legacyUsagePath and legacyUsagePath ~= primary then
@@ -97,31 +153,59 @@ local function loadDailyUsage()
     end
     if raw and raw ~= '' then
         local savedDate = raw:match('DATE=([^\r\n]+)')
+        local txtRead = tonumber(raw:match('READ=([%d.]+)')) or 0
+        local txtWrite = tonumber(raw:match('WRITE=([%d.]+)')) or 0
         if savedDate == today then
-            dailyRead = tonumber(raw:match('READ=([%d.]+)')) or 0
-            dailyWrite = tonumber(raw:match('WRITE=([%d.]+)')) or 0
+            local csvToday = historyEntries[today]
+            dailyRead = math.max(csvToday and csvToday.a or 0, txtRead)
+            dailyWrite = math.max(csvToday and csvToday.b or 0, txtWrite)
+        elseif savedDate and savedDate:match('^%d%d%d%d%-%d%d%-%d%d$') and (txtRead > 0 or txtWrite > 0) then
+            local prev = historyEntries[savedDate]
+            historyEntries[savedDate] = {
+                a = math.max(prev and prev.a or 0, txtRead),
+                b = math.max(prev and prev.b or 0, txtWrite)
+            }
+            historyMod().save(historyFilePath(), CSV_HEADER, historyEntries, store())
         end
+    elseif historyEntries[today] then
+        dailyRead = historyEntries[today].a or 0
+        dailyWrite = historyEntries[today].b or 0
     end
+    pastSums = historyMod().pastTotals(historyEntries, today)
     savedDailyRead, savedDailyWrite, savedUsageDate = dailyRead, dailyWrite, usageDate
     usageLoaded = true
 end
 
 local function saveDailyUsage(now)
     local target = usageFilePath()
-    local dateStr = usageDate or os.date('%Y-%m-%d')
+    local dateStr = usageDate or currentUsageDay()
     local body = string.format('DATE=%s\nREAD=%.0f\nWRITE=%.0f\n', dateStr, dailyRead or 0, dailyWrite or 0)
+    historyEntries[dateStr] = {a = dailyRead or 0, b = dailyWrite or 0}
+    historyMod().save(historyFilePath(), CSV_HEADER, historyEntries, store())
     if store().write(target, body) then
         savedDailyRead, savedDailyWrite, savedUsageDate = dailyRead or 0, dailyWrite or 0, dateStr
         lastUsageSave = now
         if legacyUsagePath and legacyUsagePath ~= target then
             os.remove(legacyUsagePath)
+            legacyUsagePath = nil
         end
     end
 end
 
+local function buildWrittenTooltip(binary)
+    local ps = pastSums or {d7a = 0, d7b = 0, d30a = 0, d30b = 0, alla = 0, allb = 0}
+    local dr, dw = dailyRead or 0, dailyWrite or 0
+    return 'Session: ' .. FormatDiskIO(sessionWrite, binary) .. ' write / ' .. FormatDiskIO(sessionRead, binary) ..
+        ' read#CRLF#Today: ' .. FormatDiskIO(dw, binary) .. ' write / ' .. FormatDiskIO(dr, binary) ..
+        ' read#CRLF#7 days: ' .. FormatDiskIO(ps.d7b + dw, binary) .. ' write / ' .. FormatDiskIO(ps.d7a + dr, binary) ..
+        ' read#CRLF#30 days: ' .. FormatDiskIO(ps.d30b + dw, binary) .. ' write / ' .. FormatDiskIO(ps.d30a + dr, binary) ..
+        ' read#CRLF#All time: ' .. FormatDiskIO(ps.allb + dw, binary) .. ' write / ' .. FormatDiskIO(ps.alla + dr, binary) ..
+        ' read#CRLF#Click to reset session'
+end
+
 function FlushUsage()
     if not usageLoaded then return end
-    local dateStr = usageDate or os.date('%Y-%m-%d')
+    local dateStr = usageDate or currentUsageDay()
     if dateStr ~= savedUsageDate or
         math.floor(dailyRead or 0) ~= math.floor(savedDailyRead or 0) or
         math.floor(dailyWrite or 0) ~= math.floor(savedDailyWrite or 0) then
@@ -130,10 +214,14 @@ function FlushUsage()
 end
 
 function Initialize()
-    resolvedUsagePath, legacyUsagePath = nil, nil
+    resolvedUsagePath, legacyUsagePath, resolvedHistoryPath = nil, nil, nil
+    cachedUsageDay, cachedUsageHour, nextUsageDayCheck, lastTooltipAt = nil, nil, 0, nil
+    driveTick, lastDriveKey, menuSynced = 0, nil, false
     sessionRead, sessionWrite = 0, 0
     lastUsageSave = os.time()
     loadDailyUsage()
+    contextMenu().syncSuite(SKIN, option)
+    menuSynced = true
 end
 
 local function sanitizeLabel(text)
@@ -177,64 +265,83 @@ function FormatDiskValue(percent, freeBytes, mode, binary)
 end
 
 local function updateContextMenu(mode, binary, logScale)
-    contextMenu().syncSuite(SKIN, option)
+    if not menuSynced then
+        contextMenu().syncSuite(SKIN, option)
+        menuSynced = true
+    end
     option('Rainmeter', 'ContextTitle20', mode == 'free' and 'Disk display: Free only' or 'Disk display: % + free')
     option('Rainmeter', 'ContextTitle21', binary and 'Disk units: Binary (GiB)' or 'Disk units: Decimal (GB)')
     option('Rainmeter', 'ContextTitle22', logScale and 'Disk I/O scale: Log' or 'Disk I/O scale: Linear')
     option('Rainmeter', 'ContextTitle23', 'Reset session disk I/O')
+    option('Rainmeter', 'ContextTitle24', "Reset today's disk I/O")
+    option('Rainmeter', 'ContextTitle25', 'Open disk usage log')
 end
 
-local function updateDiskIOUsage(binary)
+local function updateDiskIOUsage(binary, accumulate)
+    if accumulate == nil then accumulate = true end
     local now = os.time()
     if not usageLoaded then
         loadDailyUsage()
         lastUsageSave = now
     end
-    local today = os.date('%Y-%m-%d')
+    local today = currentUsageDay()
     if usageDate ~= today then
+        if usageDate and (dailyRead > 0 or dailyWrite > 0 or historyEntries[usageDate]) then
+            historyEntries[usageDate] = {a = dailyRead or 0, b = dailyWrite or 0}
+        end
         usageDate = today
         dailyRead, dailyWrite = 0, 0
+        pastSums = historyMod().pastTotals(historyEntries, today)
         saveDailyUsage(now)
     end
-    local readMeasure = SKIN.GetMeasure and SKIN:GetMeasure('measureDiskRead')
-    local writeMeasure = SKIN.GetMeasure and SKIN:GetMeasure('measureDiskWrite')
-    local r = math.max(0, readMeasure and readMeasure:GetValue() or 0)
-    local w = math.max(0, writeMeasure and writeMeasure:GetValue() or 0)
-    sessionRead = sessionRead + r
-    sessionWrite = sessionWrite + w
-    dailyRead = dailyRead + r
-    dailyWrite = dailyWrite + w
+    if accumulate then
+        local readMeasure = SKIN.GetMeasure and SKIN:GetMeasure('measureDiskRead')
+        local writeMeasure = SKIN.GetMeasure and SKIN:GetMeasure('measureDiskWrite')
+        local r = math.max(0, readMeasure and readMeasure:GetValue() or 0)
+        local w = math.max(0, writeMeasure and writeMeasure:GetValue() or 0)
+        sessionRead = sessionRead + r
+        sessionWrite = sessionWrite + w
+        dailyRead = dailyRead + r
+        dailyWrite = dailyWrite + w
+    end
     local dirtyDelta = (dailyRead - (savedDailyRead or 0)) + (dailyWrite - (savedDailyWrite or 0))
     if usageDate ~= savedUsageDate or
-        ((not lastUsageSave or now - lastUsageSave >= USAGE_SAVE_INTERVAL) and dirtyDelta >= USAGE_DIRTY_BYTES) then
+        (accumulate and (not lastUsageSave or now - lastUsageSave >= USAGE_SAVE_INTERVAL) and dirtyDelta >= USAGE_DIRTY_BYTES) then
         saveDailyUsage(now)
     end
     local text = FormatDiskIO(sessionWrite, binary) .. ' / ' .. FormatDiskIO(dailyWrite, binary)
-    local tip = 'Session: ' .. FormatDiskIO(sessionWrite, binary) .. ' write / ' .. FormatDiskIO(sessionRead, binary) ..
-        ' read#CRLF#Today: ' .. FormatDiskIO(dailyWrite, binary) .. ' write / ' .. FormatDiskIO(dailyRead, binary) ..
-        ' read#CRLF#Click to reset session'
     variable('DiskWrittenText', text)
-    variable('DiskWrittenTooltip', tip)
+    if not accumulate or not lastTooltipAt or now - lastTooltipAt >= 15 or now < lastTooltipAt then
+        lastTooltipAt = now
+        variable('DiskWrittenTooltip', buildWrittenTooltip(binary))
+    end
 end
 
-function Update()
+local function refresh(accumulate)
+    local mode = tostring(SKIN:GetVariable('DiskDisplayMode', 'both')):lower() == 'free' and 'free' or 'both'
+    local binary = tostring(SKIN:GetVariable('DiskBinaryUnits', '1')) ~= '0'
+    local logScale = tostring(SKIN:GetVariable('DiskLogScale', '1')) ~= '0'
+
+    variable('DiskIoScaleText', logScale and 'Log' or 'Linear')
+    updateContextMenu(mode, binary, logScale)
+    updateDiskIOUsage(binary, accumulate)
+
+    local driveKey = mode .. (binary and '1' or '0') .. (logScale and '1' or '0')
+    local needDrives = (not accumulate) or (lastDriveKey ~= driveKey) or (driveTick == 0)
+    driveTick = (driveTick + 1) % 15
+    if not needDrives then return 0 end
+    lastDriveKey = driveKey
+
     local warn = tonumber(SKIN:GetVariable('WarnDisk', '85')) or 85
     local crit = tonumber(SKIN:GetVariable('CritDisk', '95')) or 95
     local warnGB = tonumber(SKIN:GetVariable('WarnDiskFreeGB', '20')) or 20
     local critGB = tonumber(SKIN:GetVariable('CritDiskFreeGB', '5')) or 5
-    local mode = tostring(SKIN:GetVariable('DiskDisplayMode', 'both')):lower() == 'free' and 'free' or 'both'
-    local binary = tostring(SKIN:GetVariable('DiskBinaryUnits', '1')) ~= '0'
-    local logScale = tostring(SKIN:GetVariable('DiskLogScale', '1')) ~= '0'
     local unitDiv = binary and 1073741824 or 1000000000
     local labelW = mode == 'free' and '(100*#UiScale#)' or '(78*#UiScale#)'
     local valueW = mode == 'free' and '(84*#UiScale#)' or '(106*#UiScale#)'
-    local colors = {missing = '#ColorMuted#', critical = '#ColorCrit#', warning = '#ColorWarn#', normal = '#colorText#'}
 
-    variable('DiskIoScaleText', logScale and 'Log' or 'Linear')
-    updateContextMenu(mode, binary, logScale)
-    updateDiskIOUsage(binary)
-
-    for i, suffix in ipairs({'C', 'D', 'E'}) do
+    for i = 1, 3 do
+        local suffix = DRIVE_SUFFIXES[i]
         local measureTotal = SKIN:GetMeasure('measureTotalDisk' .. suffix)
         local measureFree = SKIN:GetMeasure('measureFreeDisk' .. suffix)
         local measurePct = SKIN:GetMeasure('measurePercentDisk' .. suffix)
@@ -266,24 +373,29 @@ function Update()
         option(labelMeter, 'Text', labelText)
         option(labelMeter, 'FontColor', missing and '#ColorMuted#' or '#ColorSecondary#')
         option(valueMeter, 'Text', valueText)
-        option(valueMeter, 'FontColor', colors[state])
-        option(barMeter, 'BarColor', state == 'normal' and '#colorBar#' or colors[state])
+        option(valueMeter, 'FontColor', SEVERITY_COLORS[state])
+        option(barMeter, 'BarColor', state == 'normal' and '#colorBar#' or SEVERITY_COLORS[state])
         option(labelMeter, 'ToolTipText', tooltip)
         option(valueMeter, 'ToolTipText', tooltip)
         option(barMeter, 'ToolTipText', tooltip)
 
-        local previous = last[suffix] or {}
-        if previous.missing ~= missing then
+        if lastMissing[suffix] ~= missing then
             local actionBang = missing and '!DisableMouseAction' or '!EnableMouseAction'
             local cursor = missing and '0' or '1'
-            for _, m in ipairs({labelMeter, valueMeter, barMeter}) do
-                SKIN:Bang(actionBang, m, 'LeftMouseUpAction')
-                option(m, 'MouseActionCursor', cursor)
-            end
+            SKIN:Bang(actionBang, labelMeter, 'LeftMouseUpAction')
+            option(labelMeter, 'MouseActionCursor', cursor)
+            SKIN:Bang(actionBang, valueMeter, 'LeftMouseUpAction')
+            option(valueMeter, 'MouseActionCursor', cursor)
+            SKIN:Bang(actionBang, barMeter, 'LeftMouseUpAction')
+            option(barMeter, 'MouseActionCursor', cursor)
+            lastMissing[suffix] = missing
         end
-        last[suffix] = {state = state, value = valueText, missing = missing}
     end
     return 0
+end
+
+function Update()
+    return refresh(true)
 end
 
 local function toggleSetting(key, newValue)
@@ -292,7 +404,15 @@ local function toggleSetting(key, newValue)
         SKIN:Bang('!WriteKeyValue', 'Variables', key, newValue, settings)
     end
     SKIN:Bang('!SetVariable', key, newValue)
-    Update()
+    if key == 'DiskLogScale' then
+        local logFlag = newValue == '1' and '1' or '0'
+        local maxAct = SKIN:GetVariable('DiskActivityMax', '200000000')
+        SKIN:Bang('!SetOption', 'measureDiskReadBar', 'Formula',
+            '(' .. logFlag .. '=1 ? (measureDiskRead<=16384 ? (measureDiskRead>0 ? 2 : 0) : Clamp((Log(measureDiskRead/16384)/Log(Max(' .. maxAct .. '/16384,2)))*100,0,100)) : Clamp((measureDiskRead/Max(' .. maxAct .. ',1))*100,0,100))')
+        SKIN:Bang('!SetOption', 'measureDiskWriteBar', 'Formula',
+            '(' .. logFlag .. '=1 ? (measureDiskWrite<=16384 ? (measureDiskWrite>0 ? 2 : 0) : Clamp((Log(measureDiskWrite/16384)/Log(Max(' .. maxAct .. '/16384,2)))*100,0,100)) : Clamp((measureDiskWrite/Max(' .. maxAct .. ',1))*100,0,100))')
+    end
+    refresh(false)
     SKIN:Bang('!UpdateMeasure', 'measureDiskReadBar')
     SKIN:Bang('!UpdateMeasure', 'measureDiskWriteBar')
     SKIN:Bang('!UpdateMeter', '*')
@@ -319,12 +439,41 @@ function ResetSessionIO()
     sessionRead, sessionWrite = 0, 0
     local binary = tostring(SKIN:GetVariable('DiskBinaryUnits', '1')) ~= '0'
     local text = FormatDiskIO(0, binary) .. ' / ' .. FormatDiskIO(dailyWrite, binary)
-    local tip = 'Session: ' .. FormatDiskIO(0, binary) .. ' write / ' .. FormatDiskIO(0, binary) ..
-        ' read#CRLF#Today: ' .. FormatDiskIO(dailyWrite, binary) .. ' write / ' .. FormatDiskIO(dailyRead, binary) ..
-        ' read#CRLF#Click to reset session'
+    local tip = buildWrittenTooltip(binary)
     variable('DiskWrittenText', text)
     variable('DiskWrittenTooltip', tip)
     SKIN:Bang('!UpdateMeter', 'meterLabelWritten')
     SKIN:Bang('!UpdateMeter', 'meterValueWritten')
     SKIN:Bang('!Redraw')
+end
+
+function ResetDailyIO()
+    if not usageLoaded then loadDailyUsage() end
+    usageDate = currentUsageDay()
+    sessionRead, sessionWrite = 0, 0
+    dailyRead, dailyWrite = 0, 0
+    historyEntries[usageDate] = {a = 0, b = 0}
+    pastSums = historyMod().pastTotals(historyEntries, usageDate)
+    saveDailyUsage(os.time())
+    local binary = tostring(SKIN:GetVariable('DiskBinaryUnits', '1')) ~= '0'
+    local text = FormatDiskIO(0, binary) .. ' / ' .. FormatDiskIO(0, binary)
+    local tip = buildWrittenTooltip(binary)
+    variable('DiskWrittenText', text)
+    variable('DiskWrittenTooltip', tip)
+    SKIN:Bang('!UpdateMeter', 'meterLabelWritten')
+    SKIN:Bang('!UpdateMeter', 'meterValueWritten')
+    SKIN:Bang('!Redraw')
+end
+
+function OpenUsageLog()
+    if not usageLoaded then loadDailyUsage() end
+    local path = historyFilePath()
+    local dateStr = usageDate or currentUsageDay()
+    if not store().read(path) or
+        math.floor(dailyRead or 0) ~= math.floor(savedDailyRead or 0) or
+        math.floor(dailyWrite or 0) ~= math.floor(savedDailyWrite or 0) then
+        historyEntries[dateStr] = {a = dailyRead or 0, b = dailyWrite or 0}
+        historyMod().save(path, CSV_HEADER, historyEntries, store())
+    end
+    SKIN:Bang('["' .. path .. '"]')
 end

@@ -1,9 +1,9 @@
 -- Layout dimensions are logical pixels. Scaling applies to cards and targets,
 -- while placement uses Rainmeter's desktop coordinates, including negative origins.
-local last, cached, store, display, ctxMenu, lastBounds, mediaHeightOverride
+local last, cached, store, display, ctxMenu, lastBounds, mediaHeightOverride, selfRefreshScale
 local scriptDir = type(debug) == 'table' and debug.getinfo and (debug.getinfo(1, 'S').source:match('^@?(.*[/\\])') or '') or ''
 local fullscreen = {}
-local configs = {'Root','Disks','Network','System','Games','Visualizer','Apps','Battery','Notes'}
+local configs = {'Root','Disks','Network','Games','Visualizer','Apps','Battery','Notes','System'}
 local function configPath(root, name)
     return name == 'Root' and root or root .. '\\' .. name
 end
@@ -257,6 +257,15 @@ local function apply(force)
             SKIN:Bang('!Move', math.floor(notesX), math.floor(positions.Games.y), root .. '\\Notes')
         end
         if not skins or skins.games then SKIN:Bang('!CommandMeasure','MeasureGameHub','PlaceNotes()',root .. '\\Games') end
+    end
+    local loadedScale = num('UiScale', scale)
+    if (not skins or skins.system) and math.abs(loadedScale - scale) > 0.001 then
+        if force or selfRefreshScale ~= scale then
+            selfRefreshScale = scale
+            SKIN:Bang('!Refresh', configPath(root, 'System'))
+        end
+    else
+        selfRefreshScale = nil
     end
 end
 local function userSettingsPath()

@@ -66,6 +66,30 @@ local function apply(changes)
         end
     end
 end
+local function styleRow(row, text)
+    if text == nil then text = SKIN:GetVariable('Note' .. row, '') end
+    local checkMeter, textMeter = 'meterCheck' .. row, 'meterText' .. row
+    if text == '' then
+        SKIN:Bang('!SetOption', checkMeter, 'Text', '[\\xE710]')
+        SKIN:Bang('!SetOption', checkMeter, 'FontColor', '#ColorCheckboxEmpty#')
+        SKIN:Bang('!SetOption', textMeter, 'FontColor', '#ColorMuted#')
+        SKIN:Bang('!SetOption', textMeter, 'InlineSetting', 'None')
+        SKIN:Bang('!SetOption', textMeter, 'FontWeight', '400')
+    elseif SKIN:GetVariable('Status' .. row, '0') == '1' then
+        SKIN:Bang('!SetOption', checkMeter, 'Text', '[\\xE73E]')
+        SKIN:Bang('!SetOption', checkMeter, 'FontColor', '#ColorAccent#')
+        SKIN:Bang('!SetOption', textMeter, 'FontColor', '#ColorSecondary#')
+        SKIN:Bang('!SetOption', textMeter, 'InlineSetting', 'Strikethrough')
+        SKIN:Bang('!SetOption', textMeter, 'InlinePattern', '.*')
+        SKIN:Bang('!SetOption', textMeter, 'FontWeight', '400')
+    else
+        SKIN:Bang('!SetOption', checkMeter, 'Text', '[\\xE739]')
+        SKIN:Bang('!SetOption', checkMeter, 'FontColor', '#ColorSecondary#')
+        SKIN:Bang('!SetOption', textMeter, 'FontColor', '#colorText#')
+        SKIN:Bang('!SetOption', textMeter, 'InlineSetting', 'None')
+        SKIN:Bang('!SetOption', textMeter, 'FontWeight', '600')
+    end
+end
 local function render()
     local total, done, daily = 0, 0, 0
     local rawTitle = SKIN:GetVariable('PageTitle', '')
@@ -83,6 +107,7 @@ local function render()
         SKIN:Bang('!SetOption', 'meterText' .. row, 'W', width)
         SKIN:Bang('!SetOption', 'MeasureInput' .. row, 'W', width)
         SKIN:Bang(recurring and '!ShowMeter' or '!HideMeter', 'meterDaily' .. row)
+        styleRow(row, text)
         if text ~= '' then
             total = total + 1
             if recurring then daily = daily + 1 end
@@ -94,7 +119,7 @@ local function render()
     SKIN:Bang('!SetOption', 'meterProgress', 'Text', progress)
 end
 local function refresh()
-    render(); SKIN:Bang('!UpdateMeasureGroup', 'NoteMeasures')
+    render()
     SKIN:Bang('!UpdateMeter', '*'); SKIN:Bang('!Redraw')
 end
 function Initialize()
@@ -103,15 +128,33 @@ function Initialize()
     page, ready, initializing, initFailed, checkedDay, retryAt, selected = SKIN:GetVariable('PageFile'), false, false, false, nil, 0, nil
     undo = page .. '.undo'
     store.recover(page)
-    SKIN:Bang(store.recover(undo) and '!ShowMeter' or '!HideMeter', 'meterBtnUndo')
+    SKIN:Bang(store.exists(undo) and '!ShowMeter' or '!HideMeter', 'meterBtnUndo')
+end
+local function notesFilesExist()
+    if not page or not store.exists then return false end
+    local prefix = page:match('^(.*[/\\])Page[123]%.inc$')
+    if not prefix then return false end
+    local currentPath = SKIN:GetVariable('CURRENTPATH', '')
+    local settingsPath = currentPath ~= '' and (currentPath .. 'Settings.inc') or (prefix:gsub('Data[/\\]$', '') .. 'Settings.inc')
+    if not store.exists(settingsPath) then return false end
+    for number = 1, 3 do
+        if not store.exists(prefix .. 'Page' .. number .. '.inc') then return false end
+    end
+    return true
 end
 function BeginInit()
+    if notesFilesExist() then
+        Ready()
+        return
+    end
     initializing, ready, initFailed = true, false, false
+    SKIN:Bang('!DisableMouseAction', 'LeftMouseUpAction', '*')
     SKIN:Bang('!SetOption', 'meterHint', 'MouseActionCursor', '0')
     SKIN:Bang('!SetOption', 'meterHint', 'LeftMouseUpAction', '')
     hint('Preparing notes...')
+    SKIN:Bang('!CommandMeasure', 'MeasureInitNotes', 'Run')
 end
-local function rollover(force)
+local function rollover(force, suppressRefresh, activeDoc, activeBytes)
     local today = day()
     if checkedDay == today then return true end
     if not force and os.time() < retryAt then return true end
@@ -119,8 +162,7 @@ local function rollover(force)
     if prefix then paths = {}; for number = 1, 3 do paths[#paths + 1] = prefix .. 'Page' .. number .. '.inc' end end
     local allOk, activeOk, changed = true, true, false
     for _, path in ipairs(paths) do
-        local bytes = store.recover(path)
-        local doc = data.parse(bytes)
+        local doc = (path == page and activeDoc) or data.parse(store.recover(path))
         if not doc then
             allOk = false
             if path == page then activeOk = false end
@@ -139,14 +181,15 @@ local function rollover(force)
     end
     checkedDay = allOk and today or nil
     retryAt = allOk and 0 or os.time() + 60
-    if changed then refresh() end
+    if changed and not suppressRefresh then refresh() end
     if not activeOk or (not force and not allOk) then
         hint('Daily reset could not save. Retrying in one minute.')
     end
     return force and activeOk or allOk
 end
 local function loadPage(doRollover)
-    local doc = data.parse(store.recover(page))
+    local bytes = store.recover(page)
+    local doc = data.parse(bytes)
     if not doc then hint('Could not read this page. Refresh to retry.'); return false end
     local rawTitle = data.get(doc, 'PageTitle', '')
     local values = {PageTitle = cleanInput(rawTitle) == '' and fallbackTitle() or rawTitle}
@@ -156,8 +199,8 @@ local function loadPage(doRollover)
         end
     end
     apply(values); ready = true
-    SKIN:Bang(store.recover(undo) and '!ShowMeter' or '!HideMeter', 'meterBtnUndo')
-    if doRollover then rollover(true) end
+    SKIN:Bang(store.exists(undo) and '!ShowMeter' or '!HideMeter', 'meterBtnUndo')
+    if doRollover then rollover(true, true, doc, bytes) end
     refresh()
     return true
 end
@@ -357,7 +400,10 @@ function Hover(row)
 end
 function LeaveRow(row)
     row = validRow(row); if not row then return end
-    SKIN:Bang('!UpdateMeasure', 'MeasureNote' .. row)
+    styleRow(row)
+    SKIN:Bang('!UpdateMeter', 'meterCheck' .. row)
+    SKIN:Bang('!UpdateMeter', 'meterText' .. row)
+    SKIN:Bang('!Redraw')
 end
 function LeaveTab(tab)
     updateTabs()

@@ -103,6 +103,7 @@ function RunNetworkTests(root, scratch)
     print('PASS: IPv4/IPv6 validation, stale-result clearing, independent retry backoff and success timestamps')
 
     local requests = count('!CommandMeasure', nil, 'Update')
+    clock = clock + 5
     values.measureAdapterID, values.measureLANIP = 'ethernet-guid', '198.51.100.10'
     Update()
     check(count('!CommandMeasure', nil, 'Update') == requests + 2, 'Adapter change did not refresh both families')
@@ -204,6 +205,7 @@ function RunNetworkTests(root, scratch)
     check(options.measureIPv4Lookup.URL == vars.NetIPv4PrimaryURL and options.measureIPv6Lookup.URL == vars.NetIPv6PrimaryURL,
         'Manual refresh did not restore both primary URLs')
     LookupFailed(4)
+    clock = clock + 5
     values.measureAdapterID = 'new-guid'
     local beforeChange = count('!CommandMeasure', nil, 'Update')
     Update()
@@ -281,12 +283,20 @@ function RunNetworkTests(root, scratch)
     CyclePingHost()
     check(vars.NetPingHost == '1.1.1.1', 'CyclePingHost did not wrap back to 1.1.1.1')
 
+    check(UsageDay(4, {year=2026, month=12, day=15, hour=3}) == '2026-12-14', 'Network UsageDay before reset hour did not roll to previous day')
+    check(UsageDay(4, {year=2026, month=12, day=15, hour=4}) == '2026-12-15', 'Network UsageDay at reset hour did not stay on current day')
     ResetSessionData()
     values.measureNetIn, values.measureNetOut = 10485760, 5242880
     Update()
     check(vars.NetDataText:find('15.0 MB / ', 1, true), 'Session data usage did not accumulate: ' .. tostring(vars.NetDataText))
     ResetSessionData()
     check(vars.NetDataText:find('^0%.0 MB / '), 'ResetSessionData did not zero session counter: ' .. tostring(vars.NetDataText))
+    OpenUsageResetMenu()
+    check(count('!SkinCustomMenu') >= 1, 'OpenUsageResetMenu did not open !SkinCustomMenu')
+    check(options.Rainmeter.ContextTitle == 'Reset session data' and
+        options.Rainmeter.ContextTitle2 == "Reset today's data" and
+        options.Rainmeter.ContextTitle3 == 'Open data usage log',
+        'OpenUsageResetMenu missing session, daily reset, or open log item')
 
     values.MeasureNetworkBridge = 'VPN=1\nVPNNAME=WireGuard\nDNS=Cloudflare\nDNSRAW=1.1.1.1'
     Update()
@@ -297,9 +307,83 @@ function RunNetworkTests(root, scratch)
     check(vars.NetVpnDnsLabel == 'DNS' and vars.NetVpnDnsText == 'Google',
         'Non-VPN DNS bridge parsing failed: ' .. tostring(vars.NetVpnDnsText))
 
+    -- DNS picker, custom DNS entries, persistence and suite menu
+    SuiteMenu()
+    check(count('!SkinMenu') >= 1, 'SuiteMenu did not open !SkinMenu')
+    check(options.Rainmeter.ContextTitle25 == 'DNS server...', 'SuiteMenu missing ContextTitle25 DNS server...')
+
+    values.MeasureNetworkBridge = 'VPN=0\nVPNNAME=\nDNS=Cloudflare\nDNSRAW=1.1.1.1\nDNSMODE=static'
+    Update()
+    OpenDnsPicker()
+    check(count('!SkinCustomMenu') >= 1, 'OpenDnsPicker did not open !SkinCustomMenu')
+    check(options.Rainmeter.ContextTitle2 == '* Cloudflare (1.1.1.1)',
+        'OpenDnsPicker did not mark active preset: ' .. tostring(options.Rainmeter.ContextTitle2))
+
+    SelectDnsPreset(1)
+    check(count('!CommandMeasure', 'MeasureNetworkBridge', 'setdns auto') == 1,
+        'SelectDnsPreset(1) did not dispatch setdns auto')
+    SelectDnsPreset(2)
+    check(count('!CommandMeasure', 'MeasureNetworkBridge', 'setdns 1.1.1.1 1.0.0.1') == 1,
+        'SelectDnsPreset(2) did not dispatch Cloudflare primary/secondary')
+
+    -- Invalid custom DNS inputs must be rejected without writing UserSettings.inc
+    local writesBefore = count('!WriteKeyValue', 'Variables', 'NetCustomDns', userSettings)
+    vars.NetDnsInput = 'BadEntry=not-an-ip'
+    SaveCustomDns()
+    vars.NetDnsInput = 'Mixed=1.1.1.1,2606:4700:4700::1111'
+    SaveCustomDns()
+    check(count('!WriteKeyValue', 'Variables', 'NetCustomDns', userSettings) == writesBefore,
+        'SaveCustomDns persisted invalid or mixed-family DNS')
+
+    -- Valid custom DNS formats: Label=Primary,Secondary and bare IP
+    vars.NetDnsInput = 'NextDNS [Home]=45.90.28.10,45.90.30.10'
+    SaveCustomDns()
+    check(vars.NetCustomDns == 'NextDNS Home|45.90.28.10,45.90.30.10',
+        'SaveCustomDns did not sanitize/serialize custom DNS: ' .. tostring(vars.NetCustomDns))
+    check(count('!WriteKeyValue', 'Variables', 'NetCustomDns', userSettings) == writesBefore + 1,
+        'SaveCustomDns did not persist NetCustomDns to UserSettings.inc')
+    check(count('!CommandMeasure', 'MeasureNetworkBridge', 'setdns 45.90.28.10 45.90.30.10') == 1,
+        'SaveCustomDns did not apply newly added custom DNS')
+
+    vars.NetDnsInput = '2606:4700:4700::1111'
+    SaveCustomDns()
+    check(vars.NetCustomDns:find('2606:4700:4700::1111|2606:4700:4700::1111', 1, true) ~= nil,
+        'SaveCustomDns did not accept IPv6-only custom DNS: ' .. tostring(vars.NetCustomDns))
+
+    -- Custom DNS label resolution on card when helper returns raw IP
+    values.MeasureNetworkBridge = 'VPN=0\nVPNNAME=\nDNS=45.90.28.10\nDNSRAW=45.90.28.10\nDNSMODE=static'
+    Update()
+    check(vars.NetVpnDnsText == 'NextDNS Home',
+        'updateVpnDns did not resolve custom DNS label: ' .. tostring(vars.NetVpnDnsText))
+
+    OpenDnsPicker()
+    check(options.Rainmeter.ContextTitle9 == '* NextDNS Home (45.90.28.10)',
+        'OpenDnsPicker did not list or mark active custom DNS: ' .. tostring(options.Rainmeter.ContextTitle9))
+
+    SelectCustomDns(1)
+    check(count('!CommandMeasure', 'MeasureNetworkBridge', 'setdns 45.90.28.10 45.90.30.10') == 2,
+        'SelectCustomDns did not dispatch setdns for custom entry')
+
+    -- DHCP active check
+    values.MeasureNetworkBridge = 'VPN=0\nVPNNAME=\nDNS=192.168.1.1\nDNSRAW=192.168.1.1\nDNSMODE=dhcp'
+    Update()
+    OpenDnsPicker()
+    check(options.Rainmeter.ContextTitle == '* Automatic (DHCP)',
+        'OpenDnsPicker did not mark Automatic (DHCP) when DNSMODE=dhcp: ' .. tostring(options.Rainmeter.ContextTitle))
+
+    RemoveCustomDns(1)
+    check(vars.NetCustomDns == '2606:4700:4700::1111|2606:4700:4700::1111',
+        'RemoveCustomDns did not remove first custom entry: ' .. tostring(vars.NetCustomDns))
+
     if vars.NetUsageFile then
         local store = dofile(root .. '/@Resources/FileStore.lua')
+        local netHistoryFile = scratch .. '/net-history.csv'
         os.remove(vars.NetUsageFile)
+        os.remove(netHistoryFile)
+        os.time = function(tbl)
+            if tbl then return realTime(tbl) end
+            return clock
+        end
         values.measureNetIn, values.measureNetOut = 0, 0
         Initialize()
         for t = 1, 360, 60 do
@@ -307,15 +391,53 @@ function RunNetworkTests(root, scratch)
             Update()
         end
         check(store.read(vars.NetUsageFile) == nil, 'Idle 0-byte Network ticks unexpectedly wrote net-usage.txt')
+        check(store.read(netHistoryFile) == nil, 'Idle 0-byte Network ticks unexpectedly wrote net-history.csv')
         values.measureNetIn, values.measureNetOut = 1024, 1024
         clock = clock + 1
         Update()
         check(store.read(vars.NetUsageFile) ~= nil, 'Dirty Network delta >= 1 KiB did not save after 300s')
+        check((store.read(netHistoryFile) or ''):find('^Date,DownBytes,UpBytes\n') ~= nil,
+            'Dirty Network flush did not write net-history.csv with header')
         values.measureNetIn, values.measureNetOut = 500, 0
         clock = clock + 1
         Update()
         FlushUsage()
         check((store.read(vars.NetUsageFile) or ''):find('RX=1524', 1, true) ~= nil, 'FlushUsage did not persist pending Network delta')
+        ResetDailyData()
+        check(vars.NetDataText == '0.0 MB / 0.0 MB', 'ResetDailyData did not zero both counters: ' .. tostring(vars.NetDataText))
+        local resetNetRaw = store.read(vars.NetUsageFile) or ''
+        check(resetNetRaw:find('RX=0', 1, true) ~= nil and resetNetRaw:find('TX=0', 1, true) ~= nil,
+            'ResetDailyData did not persist RX=0 and TX=0')
+
+        -- Multi-day CSV history: 7 days, 30 days, and all-time totals (including TB formatting)
+        os.time = realTime
+        os.remove(vars.NetUsageFile)
+        local d2 = os.date('%Y-%m-%d', realTime() - 2 * 86400)
+        local d15 = os.date('%Y-%m-%d', realTime() - 15 * 86400)
+        local d60 = os.date('%Y-%m-%d', realTime() - 60 * 86400)
+        local todayStr = UsageDay(4)
+        local gib = 1073741824
+        local tib = 1099511627776
+        check(store.write(netHistoryFile, string.format(
+            'Date,DownBytes,UpBytes\n%s,%.0f,0\n%s,%.0f,%.0f\n%s,%.0f,%.0f\n',
+            d60, tib, d15, 2 * gib, gib, d2, 4 * gib, gib)), 'Failed to seed net-history.csv')
+        values.measureNetIn, values.measureNetOut = gib, gib
+        Initialize()
+        Update()
+        check(vars.NetDataTooltip:find('7 days: 7.00 GB (5.00 GB down / 2.00 GB up)', 1, true) ~= nil,
+            'NetDataTooltip 7-day total incorrect: ' .. tostring(vars.NetDataTooltip))
+        check(vars.NetDataTooltip:find('30 days: 10.00 GB (7.00 GB down / 3.00 GB up)', 1, true) ~= nil,
+            'NetDataTooltip 30-day total incorrect: ' .. tostring(vars.NetDataTooltip))
+        check(vars.NetDataTooltip:find('All time: 1.01 TB (1.01 TB down / 3.00 GB up)', 1, true) ~= nil,
+            'NetDataTooltip all-time TB total incorrect: ' .. tostring(vars.NetDataTooltip))
+        ResetDailyData()
+        local afterResetNetCsv = store.read(netHistoryFile) or ''
+        check(afterResetNetCsv:find(todayStr .. ',0,0', 1, true) ~= nil and
+            afterResetNetCsv:find(d60 .. ',', 1, true) ~= nil,
+            'ResetDailyData did not zero today while preserving past days in net-history.csv')
+        OpenUsageLog()
+        check(count('!Execute') == 0 and calls[#calls][1] == '["' .. netHistoryFile .. '"]',
+            'OpenUsageLog did not launch net-history.csv')
     end
     print('PASS: Ping jitter/target switcher, session/daily data tracking, and VPN/DNS bridge')
     os.time = realTime

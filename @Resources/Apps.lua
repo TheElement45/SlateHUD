@@ -3,12 +3,15 @@ local categories = {'Communication','Development','Creative','Utilities','System
 local open, search, selected = '', '', nil
 local showingHidden = false
 local scale, scanning = 1, false
-local gridY, rowH, pageSize, favoriteLimit = 102, 72, 8, 8
+local gridY, rowH, pageSize, favoriteLimit, maxTiles = 102, 72, 8, 8, 16
 local page, pageCount, pages = 1, 1, {}
 local store, preferenceFile
-local hoveredApp, hoveredPart, hoveredControl
+local slots, slotById, lastUsedSlots = {}, {}, {}
+local hoveredSlot, hoveredPart, hoveredControl
 local hoverStep = 0
-local shapeHit, lastScanError, lastHeightLimit = false, '', nil
+local animPowerOk, animPowerCheckedAt = nil, -100
+local cachedAccentRgb, cachedColorSecondary, cachedColorAccent = nil, nil, nil
+local lastScanError, lastHeightLimit = '', nil
 local function option(meter,key,value) SKIN:Bang('!SetOption',meter,key,tostring(value)) end
 local function show(group,visible) SKIN:Bang(visible and '!ShowMeterGroup' or '!HideMeterGroup',group) end
 local function num(name, default)
@@ -19,16 +22,12 @@ local function cardShift()
     local tight = num('BlurTightFrame', 0) == 1
     return num('CardShiftX', tight and -8 or 0), num('CardShiftY', tight and -16 or 0)
 end
-local function at(meter,x,y)
-    local sx, sy = cardShift()
+local function at(meter,x,y,sx,sy)
+    if not sx then sx, sy = cardShift() end
     option(meter,'X',(x+sx)*scale); option(meter,'Y',(y+sy)*scale)
 end
-local function setTileHit(id, rgba)
-    if shapeHit then
-        option(id..'Hit','Shape','Rectangle 0,0,'..(70*scale)..','..(70*scale)..','..(8*scale)..' | Fill Color '..rgba..' | StrokeWidth 0')
-    else
-        option(id..'Hit','SolidColor',rgba)
-    end
+local function setTileHit(meterPrefix, rgba)
+    option(meterPrefix..'Hit','Shape','Rectangle 0,0,'..(70*scale)..','..(70*scale)..','..(8*scale)..' | Fill Color '..rgba..' | StrokeWidth 0')
 end
 local function maxCardHeight()
     local configured = num('AppMaxCardH', 540)
@@ -56,7 +55,7 @@ local function validCategory(value)
     return false
 end
 local function tint(alpha)
-    local rgb=SKIN:GetVariable('ColorAccent','235,170,0'):match('(%d+,%s*%d+,%s*%d+)') or '235,170,0'
+    local rgb = cachedAccentRgb or (SKIN:GetVariable('ColorAccent','235,170,0'):match('(%d+,%s*%d+,%s*%d+)') or '235,170,0')
     return rgb..','..alpha
 end
 function SetHint(text)
@@ -68,12 +67,20 @@ local function defaultHint()
     return search~='' and 'Results include favorites | Right-click an app for options' or
         'Right-click an app to pin it or change its category'
 end
-local function position(app,col,y)
+local function positionTile(slot,app,col,y,sx,sy,colorSecondary,nowUsed)
+    local prefix='AppTile'..slot
     local x=25+col*72
-    at(app.id..'Hit',x,y); at(app.id..'Icon',x+19,y+4)
-    at(app.id..'Label',x+35,y+40); at(app.id..'Profile',x+60,y+2)
-    show(app.id,true)
-    if app.secondary=='' then SKIN:Bang('!HideMeter',app.id..'Profile') end
+    slots[slot]=app
+    slotById[app.id]=slot
+    nowUsed[slot]=true
+    at(prefix..'Hit',x,y,sx,sy); at(prefix..'Icon',x+19,y+4,sx,sy)
+    at(prefix..'Label',x+35,y+40,sx,sy); at(prefix..'Profile',x+60,y+2,sx,sy)
+    setTileHit(prefix,'0,0,0,1')
+    option(prefix..'Icon','ImageName',app.icon or '')
+    option(prefix..'Label','Text',app.label)
+    option(prefix..'Label','FontColor',colorSecondary)
+    show(prefix,true)
+    if app.secondary=='' then SKIN:Bang('!HideMeter',prefix..'Profile') end
 end
 local function favoriteApps()
     local list = {}
@@ -119,19 +126,31 @@ local function savePage()
     pages[open]=page
     SKIN:Bang('!WriteKeyValue','Variables','AppsPage'..open,page,SKIN:GetVariable('CURRENTPATH')..'View.inc')
 end
-function Render()
-    if hoveredApp or hoveredControl then ResetHover() end
-    local favorites,activeItems=favoriteApps(),{}
-    local filtering=search~='' or showingHidden
-    for _,app in ipairs(apps) do
-        show(app.id,false)
-        -- Hidden meters must not retain the previous page's window bounds.
-        at(app.id..'Hit',25,gridY); at(app.id..'Icon',44,gridY+4)
-        at(app.id..'Label',60,gridY+40); at(app.id..'Profile',85,gridY+2)
-        setTileHit(app.id,'0,0,0,1')
-        option(app.id..'Label','FontColor',SKIN:GetVariable('ColorSecondary'))
-        if filtering and (not not app.hidden) == showingHidden and (app.name..' '..app.label):lower():find(search,1,true) then
-            activeItems[#activeItems+1]=app
+function Render(initialHint)
+    if hoveredSlot or hoveredControl then ResetHover() end
+    local sx, sy = cardShift()
+    local colorSecondary = SKIN:GetVariable('ColorSecondary')
+    local colorAccent = SKIN:GetVariable('ColorAccent')
+    local colorPrimary = SKIN:GetVariable('ColorPrimary','255,255,255,255')
+    local colorMuted = SKIN:GetVariable('ColorMuted','255,255,255,130')
+    local colorPill = SKIN:GetVariable('ColorPill', '255,255,255,7')
+    cachedAccentRgb = (colorAccent or '235,170,0'):match('(%d+,%s*%d+,%s*%d+)') or '235,170,0'
+    cachedColorSecondary = colorSecondary
+    cachedColorAccent = colorAccent
+
+    slots, slotById = {}, {}
+    local nowUsed = {}
+    local favorites, activeItems, buckets = favoriteApps(), {}, {}
+    for i = 1, #categories do buckets[categories[i]] = {} end
+    local filtering = search ~= '' or showingHidden
+    for _, app in ipairs(apps) do
+        if filtering then
+            if (not not app.hidden) == showingHidden and app.searchKey:find(search, 1, true) then
+                activeItems[#activeItems + 1] = app
+            end
+        elseif not app.hidden and not app.favorite then
+            local bucket = buckets[app.category]
+            if bucket then bucket[#bucket + 1] = app end
         end
     end
     local heightLimit = maxCardHeight()
@@ -145,30 +164,30 @@ function Render()
     local hasSearch = search ~= ''
     option('MeterSearch','Text',hasSearch and ('  '..display(search)) or
         (showingHidden and '  Search hidden apps...' or '  Search apps...'))
-    option('MeterSearch','FontColor',hasSearch and SKIN:GetVariable('ColorPrimary','255,255,255,255') or SKIN:GetVariable('ColorMuted','255,255,255,130'))
+    option('MeterSearch','FontColor',hasSearch and colorPrimary or colorMuted)
     option('MeterSearch','W',(hasSearch and 264 or 288)*scale)
     SKIN:Bang(hasSearch and '!ShowMeter' or '!HideMeter','MeterClearSearch')
     SKIN:Bang('!HideMeter','MeterEmptyFavorites')
     SKIN:Bang('!HideMeter','MeterEmpty')
     local y=gridY
     if not filtering and not compactFavorites then
-        for i,app in ipairs(favorites) do position(app,(i-1)%4,y+math.floor((i-1)/4)*rowH) end
+        for i,app in ipairs(favorites) do
+            if i > favoriteLimit then break end
+            positionTile(i,app,(i-1)%4,y+math.floor((i-1)/4)*rowH,sx,sy,colorSecondary,nowUsed)
+        end
         if #favorites==0 then
-            at('MeterEmptyFavorites',24,y+8); option('MeterEmptyFavorites','Text','No favorites yet. Right-click an app below to pin it.')
+            at('MeterEmptyFavorites',24,y+8,sx,sy); option('MeterEmptyFavorites','Text','No favorites yet. Right-click an app below to pin it.')
             SKIN:Bang('!ShowMeter','MeterEmptyFavorites')
         end
         y=y+favRows*rowH+10
     end
     for i,category in ipairs(categories) do
-        local items={}
-        for _,app in ipairs(apps) do
-            if not app.hidden and not app.favorite and app.category==category then items[#items+1]=app end
-        end
+        local items=buckets[category]
         local meter='MeterCategory'..i
-        at(meter,24+((i-1)%2)*148,y+math.floor((i-1)/2)*28)
+        at(meter,24+((i-1)%2)*148,y+math.floor((i-1)/2)*28,sx,sy)
         option(meter,'Text',(open==category and '- ' or '+ ')..category..'  '..#items)
-        option(meter,'FontColor',SKIN:GetVariable(open==category and 'ColorAccent' or 'ColorSecondary'))
-        option(meter,'SolidColor',open==category and tint(18) or SKIN:GetVariable('ColorPill', '255,255,255,7'))
+        option(meter,'FontColor',open==category and colorAccent or colorSecondary)
+        option(meter,'SolidColor',open==category and tint(18) or colorPill)
         SKIN:Bang(filtering and '!HideMeter' or '!ShowMeter',meter)
         if not filtering and open==category then activeItems=items end
     end
@@ -180,36 +199,51 @@ function Render()
     if #activeItems>0 then
         local first=(page-1)*pageSize+1
         local last=math.min(#activeItems,page*pageSize)
-        for j=first,last do position(activeItems[j],(j-first)%4,y+math.floor((j-first)/4)*rowH) end
+        for j=first,last do
+            local offset=j-first
+            positionTile(favoriteLimit+1+offset,activeItems[j],offset%4,y+math.floor(offset/4)*rowH,sx,sy,colorSecondary,nowUsed)
+        end
         -- Every page in this group reserves the same rows, including its last page.
         y=y+math.ceil(math.min(#activeItems,pageSize)/4)*rowH+8
     elseif filtering or open~='' then
-        at('MeterEmpty',24,y+12)
+        at('MeterEmpty',24,y+12,sx,sy)
         local message = 'No unpinned apps in this category.'
         if search~='' then message = 'No matching apps. Try another name or clear the search.'
         elseif showingHidden then message = 'No hidden apps.' end
         option('MeterEmpty','Text',message)
         SKIN:Bang('!ShowMeter','MeterEmpty'); y=y+rowH+8
     end
-    local _, sy = cardShift()
+    for slot=1,maxTiles do
+        if not nowUsed[slot] and lastUsedSlots[slot] ~= false then
+            local prefix='AppTile'..slot
+            show(prefix,false)
+            -- Hidden meters must not retain the previous page's window bounds.
+            at(prefix..'Hit',25,gridY,sx,sy); at(prefix..'Icon',44,gridY+4,sx,sy)
+            at(prefix..'Label',60,gridY+40,sx,sy); at(prefix..'Profile',85,gridY+2,sx,sy)
+            setTileHit(prefix,'0,0,0,1')
+            option(prefix..'Label','FontColor',colorSecondary)
+        end
+    end
+    lastUsedSlots = nowUsed
+    for slot=1,maxTiles do if lastUsedSlots[slot] == nil then lastUsedSlots[slot] = false end end
     option('MeterFooter','Y',(y+4+sy)*scale); option('MeterHint','Y',(y+24+sy)*scale)
     for _,meter in ipairs({'MeterPrev','MeterPage','MeterNext'}) do
         option(meter,'Y',(y+4+sy)*scale)
         SKIN:Bang(pageCount>1 and '!ShowMeter' or '!HideMeter',meter)
     end
     option('MeterPage','Text',page..' / '..pageCount)
-    option('MeterPrev','FontColor',SKIN:GetVariable(page>1 and 'ColorSecondary' or 'ColorMuted'))
-    option('MeterNext','FontColor',SKIN:GetVariable(page<pageCount and 'ColorSecondary' or 'ColorMuted'))
+    option('MeterPrev','FontColor',page>1 and colorSecondary or colorMuted)
+    option('MeterNext','FontColor',page<pageCount and colorSecondary or colorMuted)
     option('MeterPrev','MouseActionCursor',page>1 and 1 or 0)
     option('MeterNext','MouseActionCursor',page<pageCount and 1 or 0)
-    option('MeterHint','Text',defaultHint())
+    option('MeterHint','Text',initialHint and display(initialHint) or defaultHint())
     SKIN:Bang('!SetVariable','AppCardH',y+44)
     SKIN:Bang('!UpdateMeter','*'); SKIN:Bang('!Redraw')
 end
 function Setup()
     local raw=SKIN:GetVariable('UiScale','1')
     scale=tonumber(raw) or SKIN:ParseFormula(SKIN:ReplaceVariables(raw)) or 1
-    shapeHit=SKIN:GetVariable('AppCatalogShapeHit','0')=='1'
+    lastUsedSlots = {}
     store=dofile(SKIN:GetVariable('@')..'FileStore.lua')
     preferenceFile=SKIN:GetVariable('AppPreferencesFile',SKIN:GetVariable('CURRENTPATH')..'Preferences.txt')
     preferences={}
@@ -226,8 +260,11 @@ function Setup()
     apps,byId={},{}
     for i=1,tonumber(SKIN:GetVariable('AppCount','0')) do
         local id=string.format('App%02d',i)
-        local app={id=id,index=i,key=SKIN:GetVariable(id..'Key',id),name=SKIN:GetVariable(id..'Name',id),
-            label=SKIN:GetVariable(id..'Label',id),path=SKIN:GetVariable(id..'Path',''),
+        local name=SKIN:GetVariable(id..'Name',id)
+        local label=SKIN:GetVariable(id..'Label',id)
+        local app={id=id,index=i,key=SKIN:GetVariable(id..'Key',id),name=name,
+            label=label,searchKey=(name..' '..label):lower(),path=SKIN:GetVariable(id..'Path',''),
+            icon=SKIN:GetVariable(id..'Icon',''),action=SKIN:GetVariable(id..'Action',''),
             secondary=SKIN:GetVariable(id..'SecondaryAction',''),
             secondaryLabel=SKIN:GetVariable(id..'SecondaryLabel',''),
             category=SKIN:GetVariable(id..'Category'),
@@ -244,10 +281,11 @@ function Setup()
     if not validCategory(open) then open='' end
     for _,category in ipairs(categories) do pages[category]=tonumber(SKIN:GetVariable('AppsPage'..category,'1')) or 1 end
     page=pages[open] or 1
-    Render()
     local warnings=tonumber(SKIN:GetVariable('AppScanWarnings','0')) or 0
-    if #apps==0 then SetHint('Add shortcuts to Desktop / Apps, then click REFRESH.')
-    elseif warnings>0 then SetHint('Refreshed '..#apps..' apps; '..warnings..' icons use a fallback. All apps can still launch.') end
+    local initialHint = nil
+    if #apps==0 then initialHint='Add shortcuts to Desktop / Apps, then click REFRESH.'
+    elseif warnings>0 then initialHint='Refreshed '..#apps..' apps; '..warnings..' icons use a fallback. All apps can still launch.' end
+    Render(initialHint)
     SKIN:Bang('!CommandMeasure','MeasureLayout','Apply()',SKIN:GetVariable('ROOTCONFIG','SlateHUD')..'\\System')
 end
 function Toggle(category)
@@ -303,11 +341,18 @@ end
 local function canAnimate()
     if not SKIN or SKIN:GetVariable('UiAnimations', '0') ~= '1' then return false end
     if SKIN:GetVariable('UiAnimationsBatterySaver', '1') == '1' and SKIN.GetMeasure then
-        local power = SKIN:GetMeasure('MeasureAnimPower')
-        if power and power.GetValue then
-            SKIN:Bang('!UpdateMeasure', 'MeasureAnimPower')
-            if power:GetValue() == 0 then return false end
+        local now = os.time()
+        if animPowerOk == nil or now - animPowerCheckedAt >= 10 or now < animPowerCheckedAt then
+            animPowerCheckedAt = now
+            local power = SKIN:GetMeasure('MeasureAnimPower')
+            if power and power.GetValue then
+                SKIN:Bang('!UpdateMeasure', 'MeasureAnimPower')
+                animPowerOk = power:GetValue() ~= 0
+            else
+                animPowerOk = true
+            end
         end
+        if not animPowerOk then return false end
     end
     return true
 end
@@ -319,11 +364,12 @@ local function stopHoverAnim()
 end
 local function clearHighlights()
     stopHoverAnim()
-    if hoveredApp then
-        setTileHit(hoveredApp,'0,0,0,1')
-        option(hoveredApp..'Label','FontColor',SKIN:GetVariable('ColorSecondary'))
-        SKIN:Bang('!UpdateMeterGroup',hoveredApp)
-        hoveredApp=nil; hoveredPart=nil
+    if hoveredSlot then
+        local prefix = 'AppTile'..hoveredSlot
+        setTileHit(prefix,'0,0,0,1')
+        option(prefix..'Label','FontColor',cachedColorSecondary or SKIN:GetVariable('ColorSecondary'))
+        SKIN:Bang('!UpdateMeterGroup',prefix)
+        hoveredSlot=nil; hoveredPart=nil
     end
     if hoveredControl then
         option(hoveredControl,'FontColor',controlColor(hoveredControl))
@@ -337,43 +383,70 @@ function ResetHover()
     clearHighlights(); SetHint(defaultHint())
 end
 function AnimStep()
-    if not hoveredApp or hoverStep <= 0 then stopHoverAnim(); return end
+    if not hoveredSlot or hoverStep <= 0 then stopHoverAnim(); return end
     hoverStep = hoverStep + 1
+    local prefix = 'AppTile'..hoveredSlot
     local alpha = math.min(20, hoverStep * 4)
-    setTileHit(hoveredApp,tint(alpha))
-    SKIN:Bang('!UpdateMeter',hoveredApp..'Hit'); SKIN:Bang('!Redraw')
+    setTileHit(prefix,tint(alpha))
+    SKIN:Bang('!UpdateMeter',prefix..'Hit'); SKIN:Bang('!Redraw')
     if alpha >= 20 then hoverStep = 0 end
 end
-function Hover(id, part)
-    local app=byId[id]
+function HoverTile(slot, part)
+    slot = tonumber(slot)
+    local app = slot and slots[slot] or nil
     part = part or 'tile'
-    if not app or (hoveredApp==id and hoveredPart==part) then return end
+    if not app or (hoveredSlot==slot and hoveredPart==part) then return end
     local hint = part=='secondary'
         and ('Open '..secondaryTitle(app)..' | Secondary shortcut')
         or (app.name..' | '..app.category..(app.favorite and ' | Pinned' or ''))
-    if hoveredApp==id then
+    if hoveredSlot==slot then
         hoveredPart=part
         SetHint(hint)
         return
     end
-    clearHighlights(); hoveredApp=id; hoveredPart=part
+    clearHighlights(); hoveredSlot=slot; hoveredPart=part
     local animate = canAnimate()
     if animate then hoverStep = 1 end
-    setTileHit(id,tint(animate and 4 or 20))
-    option(id..'Label','FontColor',SKIN:GetVariable('ColorAccent'))
-    SKIN:Bang('!UpdateMeterGroup',id)
+    local prefix = 'AppTile'..slot
+    setTileHit(prefix,tint(animate and 4 or 20))
+    option(prefix..'Label','FontColor',cachedColorAccent or SKIN:GetVariable('ColorAccent'))
+    SKIN:Bang('!UpdateMeterGroup',prefix)
     SetHint(hint)
     if animate then
         SKIN:Bang('!CommandMeasure','MeasureHoverAnim','Stop 1')
         SKIN:Bang('!CommandMeasure','MeasureHoverAnim','Execute 1')
     end
 end
-function HoverSecondary(id)
-    Hover(id, 'secondary')
-end
-function Leave(id)
+function HoverSecondaryTile(slot) HoverTile(slot, 'secondary') end
+function LeaveTile(slot)
     -- A delayed leave from an older tile must not clear the current hover.
-    if hoveredApp==id then ResetHover() end
+    if hoveredSlot==tonumber(slot) then ResetHover() end
+end
+function Hover(id, part)
+    local slot = slotById[id]
+    if slot then HoverTile(slot, part) end
+end
+function HoverSecondary(id) Hover(id, 'secondary') end
+function Leave(id)
+    local slot = slotById[id]
+    if slot then LeaveTile(slot) end
+end
+function LaunchTile(slot)
+    local app = slots[tonumber(slot)]
+    if not app or app.hidden then return end
+    if app.action and app.action ~= '' then
+        SKIN:Bang(app.action)
+    elseif app.path and app.path ~= '' and not app.path:find('[%[%]#"\r\n]') then
+        SKIN:Bang('["'..app.path..'"]')
+    end
+end
+function LaunchSecondaryTile(slot)
+    local app = slots[tonumber(slot)]
+    if app and app.secondary~='' then SKIN:Bang(app.secondary) end
+end
+function OpenTileMenu(slot)
+    local app = slots[tonumber(slot)]
+    if app then OpenMenu(app.id) end
 end
 function HoverControl(meter)
     if hoveredControl==meter then return end
@@ -514,7 +587,6 @@ function FinishScan()
     if #detail > 70 then detail = detail:sub(1,67)..'...' end
     lastScanError = detail
     option('MeterRescan','Text','RETRY')
-    option('MeterRescan','ToolTipText','Refresh failed. Existing apps are retained. '..display(output))
     SetHint(detail ~= '' and ('Refresh failed: '..detail..' (click RETRY)') or 'Refresh failed. Existing apps are retained. Click RETRY.')
     SKIN:Bang('!UpdateMeter','MeterRescan'); SKIN:Bang('!Redraw')
 end

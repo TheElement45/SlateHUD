@@ -1,8 +1,9 @@
 # Discovery helpers are side-effect free until explicitly invoked by ScanGames.ps1.
-function Get-GameId([string]$kind, [string]$value) {
-    $sha = [Security.Cryptography.SHA256]::Create()
+function Get-GameId([string]$kind, [string]$value, [Security.Cryptography.SHA256]$Hasher=$null) {
+    $sha = if ($Hasher) { $Hasher } elseif ($script:gameIdSha) { $script:gameIdSha } else { [Security.Cryptography.SHA256]::Create() }
+    $ownsSha = ($sha -ne $Hasher) -and ($sha -ne $script:gameIdSha)
     try { $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($value.TrimEnd('\').ToLowerInvariant())) }
-    finally { $sha.Dispose() }
+    finally { if ($ownsSha) { $sha.Dispose() } }
     return $kind + ':' + ([BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant())
 }
 
@@ -135,7 +136,60 @@ function New-GameRecord($rule, [string]$id, [string]$source, [string]$folder, [s
         Available=[bool]$available; Aliases=@() }
 }
 
-function Find-GameTarget([IO.DirectoryInfo]$folder, [string]$title, [string]$knownExe='') {
+$script:excludedInstallDirs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($d in @('tools','CrashReporter','_CommonRedist','redist','Artbook','Soundtrack','OST','Bonus','Extras','Support','Diagnostics')) {
+    [void]$script:excludedInstallDirs.Add($d)
+}
+
+function Get-InstallFilesSinglePass([string]$root, [int]$maxDepth = 4) {
+    $exes = [Collections.Generic.List[IO.FileInfo]]::new()
+    $scripts = [Collections.Generic.List[IO.FileInfo]]::new()
+    $steamAppIdPath = ''
+    $bestIconExe = ''
+    $bestIconLen = -1L
+    $queue = [Collections.Generic.Queue[object]]::new()
+    $queue.Enqueue(@{ Path = $root; Depth = 0 })
+    while ($queue.Count -gt 0) {
+        $node = $queue.Dequeue()
+        $dir = [string]$node.Path
+        $depth = [int]$node.Depth
+        try {
+            foreach ($filePath in [IO.Directory]::EnumerateFiles($dir)) {
+                $fileName = [IO.Path]::GetFileName($filePath)
+                if (-not $steamAppIdPath -and $fileName.Equals('steam_appid.txt', [StringComparison]::OrdinalIgnoreCase)) {
+                    $steamAppIdPath = $filePath
+                } elseif ($fileName.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase)) {
+                    if ($fileName -notmatch '(?i)unins\d*|uninstall|setup|installer|wizard|QuickSFV|Verify|Crash|Dump|EasyAntiCheat|CODSecure|CODBroker|downloader|updater|patcher|vc_redist|dxwebsetup|DotNet|UE4Prereq|Language|Changer|Benchmark|Server|Config|ErrorReporter|Artbook|Soundtrack|SteamDiag|Diagnostic|Diag\.exe$|Manual|ModManager|Editor\.exe$|^7za|^scc\.exe$|^redMod') {
+                        $fi = [IO.FileInfo]::new($filePath)
+                        $exes.Add($fi)
+                        if ($fileName -notmatch '(?i)helper|CEF|UnityCrash|launcher' -and $fi.Length -gt $bestIconLen) {
+                            $bestIconLen = $fi.Length
+                            $bestIconExe = $filePath
+                        }
+                    }
+                } elseif ($depth -le 1 -and $fileName.EndsWith('.bat', [StringComparison]::OrdinalIgnoreCase)) {
+                    if ($fileName -match '(?i)^(!start[^\\]*|play|launch|start)\.bat$' -and $fileName -notmatch '(?i)verify|install|setup|language|redist') {
+                        $scripts.Add([IO.FileInfo]::new($filePath))
+                    }
+                }
+            }
+            if ($depth -lt $maxDepth) {
+                foreach ($subDir in [IO.Directory]::EnumerateDirectories($dir)) {
+                    $leaf = [IO.Path]::GetFileName($subDir)
+                    if (-not $script:excludedInstallDirs.Contains($leaf)) {
+                        $queue.Enqueue(@{ Path = $subDir; Depth = $depth + 1 })
+                    }
+                }
+            }
+        } catch { }
+    }
+    if ($bestIconExe -and $null -ne $script:discoveredIconExes) {
+        $script:discoveredIconExes[$root] = $bestIconExe
+    }
+    return @{ Exes = $exes.ToArray(); Scripts = $scripts.ToArray(); SteamAppIdPath = $steamAppIdPath }
+}
+
+function Find-GameTarget([IO.DirectoryInfo]$folder, [string]$title, [string]$knownExe='', $scanCache=$null) {
     # Explicit launcher metadata outranks guesses. No script content is used as a play signal.
     $metadata = Join-Path $folder.FullName 'Launcher.ini'
     if (Test-Path -LiteralPath $metadata) {
@@ -149,19 +203,14 @@ function Find-GameTarget([IO.DirectoryInfo]$folder, [string]$title, [string]$kno
             }
         }
     }
-    $exes = @(Get-ChildItem -LiteralPath $folder.FullName -Filter '*.exe' -File -Recurse -Depth 4 -ErrorAction Stop |
-        Where-Object {
-            $_.Name -notmatch '(?i)unins\d*|uninstall|setup|installer|wizard|QuickSFV|Verify|Crash|Dump|EasyAntiCheat|CODSecure|CODBroker|downloader|updater|patcher|vc_redist|dxwebsetup|DotNet|UE4Prereq|Language|Changer|Benchmark|Server|Config|ErrorReporter|Artbook|Soundtrack|SteamDiag|Diagnostic|Diag\.exe$|Manual|ModManager|Editor\.exe$|^7za|^scc\.exe$|^redMod' -and
-            $_.FullName -notmatch '(?i)[\\/](tools|CrashReporter|_CommonRedist|redist|Artbook|Soundtrack|OST|Bonus|Extras|Support|Diagnostics)[\\/]'
-        })
+    if ($null -eq $scanCache) { $scanCache = Get-InstallFilesSinglePass $folder.FullName 4 }
+    $exes = @($scanCache.Exes)
     if ($knownExe) {
         $known = @($exes | Where-Object Name -eq $knownExe | Sort-Object FullName)
         if ($known.Count) { return @{ Path=$known[0].FullName; Confidence='known' } }
     }
     # Recognizable play scripts are supported, but generic setup/service scripts are ignored.
-    $scripts = @(Get-ChildItem -LiteralPath $folder.FullName -Filter '*.bat' -File -Recurse -Depth 1 -ErrorAction Stop |
-        Where-Object { $_.Name -match '(?i)^(!start[^\\]*|play|launch|start)\.bat$' -and
-            $_.Name -notmatch '(?i)verify|install|setup|language|redist' } | Sort-Object FullName)
+    $scripts = @($scanCache.Scripts | Sort-Object FullName)
     if ($scripts.Count -eq 1) { return @{ Path=$scripts[0].FullName; Confidence='script' } }
     $normalizedTitle = ($title -replace '[^\p{L}\p{Nd}]','').ToLowerInvariant()
     $titleWords = @($title -split '[^\p{L}\p{Nd}]+' | Where-Object { $_ })
@@ -214,9 +263,11 @@ function Find-FolderGames([string]$path, [string]$source, [string]$kind) {
         $rule = Apply-Override $folder.Name $title ''
         if ($rule.Category -eq 'HIDE') { continue }
         $confidence = 'override'
+        $scanCache = $null
         if (-not $rule.Path) {
             $known = if ($info) { $info.Exe } else { '' }
-            $target = Find-GameTarget $folder $title $known
+            $scanCache = Get-InstallFilesSinglePass $folder.FullName 4
+            $target = Find-GameTarget $folder $title $known $scanCache
             if (-not $target) { continue }
             $rule.Path = $target.Path
             $confidence = $target.Confidence
@@ -224,9 +275,9 @@ function Find-FolderGames([string]$path, [string]$source, [string]$kind) {
         $id = if ($info) { $info.Id } else { Get-GameId 'folder' $folder.FullName }
         if (-not $rule.Category -and $kind -eq 'hoyo') { $rule.Category = 'RPG' }
         if (-not $rule.Category) {
-            $appIdFiles = @(Get-ChildItem -LiteralPath $folder.FullName -Filter 'steam_appid.txt' -File -Recurse -Depth 4 -ErrorAction Stop | Sort-Object FullName)
-            if ($appIdFiles.Count) {
-                $appId = (Get-Content -LiteralPath $appIdFiles[0].FullName -Raw -ErrorAction Stop).Trim()
+            if ($null -eq $scanCache) { $scanCache = Get-InstallFilesSinglePass $folder.FullName 4 }
+            if ($scanCache.SteamAppIdPath) {
+                $appId = ([IO.File]::ReadAllText($scanCache.SteamAppIdPath)).Trim()
                 if ($appId -match '^\d+$') { $rule.Category = Get-SteamCategory $appId }
             }
         }
@@ -373,9 +424,9 @@ function Find-ShortcutGames([string]$path, [string]$source, $platforms=$null) {
                 $folder = $workDir
             }
             if (-not $rule.Category -and $folder -ne $file.DirectoryName) {
-                $appIdFiles = @(Get-ChildItem -LiteralPath $folder -Filter 'steam_appid.txt' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue | Sort-Object FullName)
-                if ($appIdFiles.Count) {
-                    $appId = (Get-Content -LiteralPath $appIdFiles[0].FullName -Raw -ErrorAction SilentlyContinue).Trim()
+                $rootAppId = Join-Path $folder 'steam_appid.txt'
+                if ([IO.File]::Exists($rootAppId)) {
+                    $appId = ([IO.File]::ReadAllText($rootAppId)).Trim()
                     if ($appId -match '^\d+$') { $rule.Category = Get-SteamCategory $appId }
                 }
             }
@@ -535,12 +586,27 @@ function Find-EpicGames([string]$manifests, [string]$source, $excludedRoots) {
 function Merge-GameSources($previous, $results, $platforms=$null) {
     $byId = @{}
     $allGames = [Collections.Generic.List[object]]::new()
+    $previousBySource = @{}
+    $previousById = @{}
+    foreach ($p in @($previous)) {
+        if (-not $p) { continue }
+        if ($p.Source) {
+            if (-not $previousBySource.ContainsKey($p.Source)) { $previousBySource[$p.Source] = [Collections.Generic.List[object]]::new() }
+            $previousBySource[$p.Source].Add($p)
+        }
+        if ($p.Id) {
+            if (-not $previousById.ContainsKey($p.Id)) { $previousById[$p.Id] = [Collections.Generic.List[object]]::new() }
+            $previousById[$p.Id].Add($p)
+        }
+    }
+    $hasFailedSteamSource = $false
     foreach ($result in $results) {
+        if ($result.Source -like 'steam:*' -and $result.State -ne 'Success') { $hasFailedSteamSource = $true }
         $items = @($result.Games)
         if ($result.State -ne 'Success') {
-            $items = @($previous | Where-Object Source -eq $result.Source | Where-Object {
-                -not (Test-IsPlatformShortcut $_.Title $_.Path '' $platforms) -and
-                -not (Test-IsPlatformShortcut $_.Title '' '' $platforms)
+            $prevForSource = if ($previousBySource.ContainsKey($result.Source)) { $previousBySource[$result.Source] } else { @() }
+            $items = @($prevForSource | Where-Object {
+                -not (Test-IsPlatformShortcut $_.Title $_.Path '' $platforms)
             } | ForEach-Object {
                 $copy = $_ | Select-Object *
                 $copy.Available = $false
@@ -558,7 +624,11 @@ function Merge-GameSources($previous, $results, $platforms=$null) {
                 $_.Available -and $_.Path -match '^com\.epicgames\.launcher://apps/(?:[^?]*%3A|[^?]*:)?Fortnite\?'
             })
             $epicIds = @($epic | Select-Object -ExpandProperty Id -Unique)
-            $game.Aliases = @($game.Aliases) + @($game.Path, $game.Id)
+            $aliasList = [Collections.Generic.List[string]]::new()
+            foreach ($a in @($game.Aliases)) { if ($a) { $aliasList.Add([string]$a) } }
+            if ($game.Path) { $aliasList.Add([string]$game.Path) }
+            if ($game.Id) { $aliasList.Add([string]$game.Id) }
+            $game.Aliases = $aliasList.ToArray()
             if ($epicIds.Count -eq 1) {
                 $matchedEpic = @($epic | Where-Object Id -eq $epicIds[0])[0]
                 $game.Path=$matchedEpic.Path; $game.Id=$matchedEpic.Id
@@ -577,15 +647,21 @@ function Merge-GameSources($previous, $results, $platforms=$null) {
     }
 
     foreach ($game in $desktopGames) {
-        if ($game.SteamInstallMissing -and -not $byId.ContainsKey($game.Id) -and
-            -not @($results | Where-Object { $_.Source -like 'steam:*' -and $_.State -ne 'Success' }).Count) { continue }
+        if ($game.SteamInstallMissing -and -not $byId.ContainsKey($game.Id) -and -not $hasFailedSteamSource) { continue }
         if ($byId.ContainsKey($game.Id)) {
             $existing = $byId[$game.Id]
+            $merged = [Collections.Generic.List[string]]::new()
             if (-not $existing.Available -and $game.Available) {
-                $game.Aliases = @($game.Aliases) + @($existing.Path) + @($existing.Aliases)
+                foreach ($a in @($game.Aliases)) { if ($a) { $merged.Add([string]$a) } }
+                if ($existing.Path) { $merged.Add([string]$existing.Path) }
+                foreach ($a in @($existing.Aliases)) { if ($a) { $merged.Add([string]$a) } }
+                $game.Aliases = $merged.ToArray()
                 $byId[$game.Id] = $game
             } else {
-                $existing.Aliases = @($existing.Aliases) + @($game.Path) + @($game.Aliases)
+                foreach ($a in @($existing.Aliases)) { if ($a) { $merged.Add([string]$a) } }
+                if ($game.Path) { $merged.Add([string]$game.Path) }
+                foreach ($a in @($game.Aliases)) { if ($a) { $merged.Add([string]$a) } }
+                $existing.Aliases = $merged.ToArray()
             }
             continue
         }
@@ -606,16 +682,34 @@ function Merge-GameSources($previous, $results, $platforms=$null) {
 
         if ($matchesByTarget.Count -eq 1) {
             $match = $matchesByTarget[0]
-            $match.Aliases = @($match.Aliases) + @($game.Path, $game.Id) + @($game.Aliases)
+            $merged = [Collections.Generic.List[string]]::new()
+            foreach ($a in @($match.Aliases)) { if ($a) { $merged.Add([string]$a) } }
+            if ($game.Path) { $merged.Add([string]$game.Path) }
+            if ($game.Id) { $merged.Add([string]$game.Id) }
+            foreach ($a in @($game.Aliases)) { if ($a) { $merged.Add([string]$a) } }
+            $match.Aliases = $merged.ToArray()
         } else {
             $byId[$game.Id] = $game
         }
     }
 
     foreach ($game in $byId.Values) {
-        $old = @($previous | Where-Object Id -eq $game.Id)
-        $aliases = @($game.Aliases) + @($old | ForEach-Object { $_.Path; $_.Aliases })
-        $game.Aliases = @($aliases | Where-Object { $_ -and $_ -ne $game.Path } | Sort-Object -Unique)
+        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        if ($game.Path) { [void]$seen.Add([string]$game.Path) }
+        $unique = [Collections.Generic.List[string]]::new()
+        foreach ($a in @($game.Aliases)) {
+            if ($a -and $seen.Add([string]$a)) { $unique.Add([string]$a) }
+        }
+        if ($previousById.ContainsKey($game.Id)) {
+            foreach ($old in $previousById[$game.Id]) {
+                if ($old.Path -and $seen.Add([string]$old.Path)) { $unique.Add([string]$old.Path) }
+                foreach ($a in @($old.Aliases)) {
+                    if ($a -and $seen.Add([string]$a)) { $unique.Add([string]$a) }
+                }
+            }
+        }
+        $unique.Sort([StringComparer]::OrdinalIgnoreCase)
+        $game.Aliases = $unique.ToArray()
         $game
     }
 }

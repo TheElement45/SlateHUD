@@ -37,8 +37,9 @@ local function formatWatts(rateMw)
     return string.format('%+.1f W', mw / 1000)
 end
 
-local visible, blurType
+local visible, blurType, lastRaw, lastSnap
 local options, fill, iconFill = {}, nil, nil
+local POLL_MEASURES = {'measureBattPct', 'measureBattAC', 'measureBattLife', 'MeasureBatteryBridge'}
 local function option(meter, key, value)
     local id = meter .. ':' .. key
     if options[id] == value then return end
@@ -56,17 +57,29 @@ local function syncBlur(show)
     SKIN:Bang('!UpdateMeasure', 'MeasureBlur')
 end
 function Update()
-    local life = SKIN:GetMeasure('measureBattLife')
-    local power, label, value, present = DescribeBattery(
-        SKIN:GetMeasure('measureBattPct'):GetValue(),
-        SKIN:GetMeasure('measureBattAC'):GetValue(),
-        SKIN:GetMeasure('measureBattStatus'):GetValue(),
-        life:GetValue(), life:GetStringValue())
+    local status = SKIN:GetMeasure('measureBattStatus'):GetValue()
+    local present = status ~= 0
     if visible ~= present then
         SKIN:Bang(present and '!ShowMeterGroup' or '!HideMeterGroup', 'BatteryUI')
         syncBlur(present)
+        if not present or visible == false then
+            for i = 1, #POLL_MEASURES do
+                SKIN:Bang(present and '!EnableMeasure' or '!DisableMeasure', POLL_MEASURES[i])
+                if present then SKIN:Bang('!UpdateMeasure', POLL_MEASURES[i]) end
+            end
+            SKIN:Bang('!SetOption', 'measureBattStatus', 'UpdateDivider', present and '1' or '30')
+        end
         visible = present
     end
+    if not present then return 0 end
+
+    local life = SKIN:GetMeasure('measureBattLife')
+    local percent = SKIN:GetMeasure('measureBattPct'):GetValue()
+    local power, label, value = DescribeBattery(
+        percent,
+        SKIN:GetMeasure('measureBattAC'):GetValue(),
+        status,
+        life:GetValue(), life:GetStringValue())
 
     local bridge = SKIN.GetMeasure and SKIN:GetMeasure('MeasureBatteryBridge')
     local raw = bridge and bridge:GetStringValue() or ''
@@ -90,7 +103,11 @@ function Update()
             file:close()
         end
     end
-    local snap = ParseBatterySnapshot(raw)
+    if raw ~= lastRaw then
+        lastRaw = raw
+        lastSnap = ParseBatterySnapshot(raw)
+    end
+    local snap = lastSnap
 
     local mode = snap and snap.POWERMODE or ''
     local powerText = power
@@ -109,7 +126,6 @@ function Update()
     option('meterValueBattLife', 'Text', value)
 
     -- Low charge while connected is different from a critical discharge.
-    local percent = SKIN:GetMeasure('measureBattPct'):GetValue()
     local valid = percent >= 0 and percent <= 100
     local watts = snap and formatWatts(snap.RATEMW) or nil
     local pctText = valid and string.format('%.0f%%', percent) or 'Unavailable'

@@ -91,7 +91,8 @@ Choose **Hide app** in its tile menu. To restore it, open **Show hidden apps** f
 
 | Local file | Purpose |
 | --- | --- |
-| `Catalog.inc` / `.bak` | Generated app metadata and meters; the backup retains the previous published catalog. |
+| `Catalog.inc` / `.bak` | Generated data-only `[Variables]` app catalog (`AppCatalogPool=1`); the backup retains the previous published catalog. |
+| `Tiles.inc` | Fixed 16-slot reusable 4-column tile meter pool (64 meters total, independent of catalog size). |
 | `Preferences.txt` / `.bak` | Personal pins, favorite order, category overrides, and hidden apps. Choices use a case-insensitive shortcut name hash. Moving a shortcut preserves its identity. Renaming it creates a new one. |
 | `View.inc` | Expanded category and remembered page for each category. |
 | `%LOCALAPPDATA%\SlateHUD\Cache\AppIcons\` | Extracted icons cached by source+timestamp hash (falls back to `../@Resources/Cache/AppIcons/`). |
@@ -99,7 +100,7 @@ Choose **Hide app** in its tile menu. To restore it, open **Show hidden apps** f
 
 These generated files and personal settings are ignored by Git. Keep custom defaults in the CSV and controller changes in [`Apps.lua`](../@Resources/Apps.lua); do not edit the generated catalog.
 
-Icons are extracted locally and cached by source path and timestamp hash under `%LOCALAPPDATA%\SlateHUD\Cache\AppIcons\` (falling back to `../@Resources/Cache/AppIcons/`). If an icon is unavailable, the scanner uses `fallback.png` and reports a warning while retaining the launch action. Unchanged icons are reused without rewriting disk files, and `Catalog.inc` is only rewritten when its contents change. Older unused icon hashes are cleaned up while retaining icons referenced by the current and backup catalogs.
+Icons are extracted locally (compiling `IconExport.cs` lazily only when `fallback.png` or a PNG hash is missing) and cached by source path and timestamp hash under `%LOCALAPPDATA%\SlateHUD\Cache\AppIcons\` (falling back to `../@Resources/Cache/AppIcons/`). If an icon is unavailable, the scanner uses `fallback.png` and reports a warning while retaining the launch action. Unchanged icons are reused without rewriting disk files, and `Catalog.inc` is only rewritten when its contents change. Older unused icon hashes are cleaned up only when the catalog changed or new icons were created, while retaining icons referenced by the current and backup catalogs.
 
 The footer reports scan progress and failures. If **RETRY** appears, check the shortcut folder and CSV category names, then try again. Existing apps remain available after a failed refresh. If no shortcuts are found, the widget shows setup guidance.
 

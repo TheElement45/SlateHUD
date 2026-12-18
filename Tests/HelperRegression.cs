@@ -109,7 +109,7 @@ class HelperRegression
             Check(SlateHUDHelper.ExtractCoverAccent(monoPng) == "", "ExtractCoverAccent returned accent for monochrome cover");
             Check(!SlateHUDHelper.IsHighResSquareImage(monoPng), "IsHighResSquareImage accepted 128x128 PNG");
             Check(SlateHUDHelper.ExtractCoverAccent(new byte[] { 1, 2, 3 }) == "", "ExtractCoverAccent failed on invalid bytes");
-            foreach (string allowed in new[] { "playpause", "next", "prev", "seek", "shuffle", "repeat", "nextplayer", "lockplayer", "resetplayer", "refetchcover", "selectplayer", "focusplayer", "powermode" })
+            foreach (string allowed in new[] { "playpause", "next", "prev", "seek", "shuffle", "repeat", "nextplayer", "lockplayer", "resetplayer", "refetchcover", "selectplayer", "focusplayer", "powermode", "setdns" })
                 Check(SlateHUDHelper.IsAllowedPipeCommand(allowed), "Allowed pipe command rejected: " + allowed);
             Check(!SlateHUDHelper.IsAllowedPipeCommand("unknowncmd") && !SlateHUDHelper.IsAllowedPipeCommand("ping") && !SlateHUDHelper.IsAllowedPipeCommand(""),
                 "Invalid command accepted by pipe allowlist");
@@ -1300,6 +1300,25 @@ class HelperRegression
         Check(SlateHUDHelper.ClassifyDnsServer("94.140.14.14") == "AdGuard", "AdGuard DNS classification failed");
         Check(SlateHUDHelper.ClassifyDnsServer("127.0.0.1") == "Local DNS", "Local DNS classification failed");
         Check(SlateHUDHelper.ClassifyDnsServer("192.168.1.1") == "192.168.1.1", "Raw DNS IP fallback failed");
+
+        bool dnsAuto, dnsV6;
+        string dnsP, dnsS;
+        Check(SlateHUDHelper.ParseDnsCommandArgs(new[] { "setdns", "auto" }, out dnsAuto, out dnsP, out dnsS, out dnsV6) && dnsAuto,
+            "ParseDnsCommandArgs failed on setdns auto");
+        Check(SlateHUDHelper.ParseDnsCommandArgs(new[] { "applydns", "dhcp" }, out dnsAuto, out dnsP, out dnsS, out dnsV6) && dnsAuto,
+            "ParseDnsCommandArgs failed on applydns dhcp");
+        Check(SlateHUDHelper.ParseDnsCommandArgs(new[] { "setdns", "1.1.1.1", "1.0.0.1" }, out dnsAuto, out dnsP, out dnsS, out dnsV6) &&
+            !dnsAuto && !dnsV6 && dnsP == "1.1.1.1" && dnsS == "1.0.0.1",
+            "ParseDnsCommandArgs failed on IPv4 pair");
+        Check(SlateHUDHelper.ParseDnsCommandArgs(new[] { "setdns", "2606:4700:4700::1111" }, out dnsAuto, out dnsP, out dnsS, out dnsV6) &&
+            !dnsAuto && dnsV6 && dnsP == "2606:4700:4700::1111" && dnsS == "",
+            "ParseDnsCommandArgs failed on IPv6 single");
+        Check(!SlateHUDHelper.ParseDnsCommandArgs(new[] { "setdns", "1.1.1.1", "2606:4700:4700::1111" }, out dnsAuto, out dnsP, out dnsS, out dnsV6),
+            "ParseDnsCommandArgs accepted mixed IPv4/IPv6");
+        Check(!SlateHUDHelper.ParseDnsCommandArgs(new[] { "setdns", "1.1.1.1 & calc" }, out dnsAuto, out dnsP, out dnsS, out dnsV6),
+            "ParseDnsCommandArgs accepted injected command");
+        Check(!SlateHUDHelper.ParseDnsCommandArgs(new[] { "setdns", "auto", "1.1.1.1" }, out dnsAuto, out dnsP, out dnsS, out dnsV6),
+            "ParseDnsCommandArgs accepted extra arg with auto");
 
         Check(SlateHUDHelper.DetectVpnLabel("wg0", "WireGuard Tunnel", System.Net.NetworkInformation.NetworkInterfaceType.Unknown) == "WireGuard", "WireGuard detection failed");
         Check(SlateHUDHelper.DetectVpnLabel("Tailscale", "Tailscale Tunnel", System.Net.NetworkInformation.NetworkInterfaceType.Tunnel) == "Tailscale", "Tailscale detection failed");

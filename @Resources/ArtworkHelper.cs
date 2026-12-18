@@ -36,6 +36,21 @@ partial class SlateHUDHelper
     static int artworkVersion;
     static int artworkGeneration;
 
+    static CancellationTokenSource onlineArtworkCts;
+    static bool tlsConfigured;
+    static readonly char[] HexChars = "0123456789abcdef".ToCharArray();
+    static readonly Regex ArtworkIdentityRegex = new Regex(@"[^\p{L}\p{N}]", RegexOptions.CultureInvariant);
+    static readonly Regex ArtistTopicRegex = new Regex(@"\s*-\s*Topic$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex TitleDecorationsRegex = new Regex(
+        @"\s*[\(\[][^\)\]]*(?:official|video|audio|lyric|remaster|hd|4k|mv|prod\.|feat\.|ft\.|live|version|explicit|clean|deluxe|radio edit|acoustic|mono|stereo)[^\)\]]*[\)\]]",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex TitleFeatRegex = new Regex(@"\s+(?:feat\.?|ft\.?)\s+.*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex TitleSuffixRegex = new Regex(
+        @"\s+-\s+(?:\d{4}\s+)?(?:remaster(?:ed)?|live|radio edit|single version|album version|acoustic|demo|mono|stereo|deluxe|instrumental)\b.*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex ArtistSplitRegex = new Regex(@"\s*(?:,|&|;|\bx\b|\bfeat\.?\b|\bft\.?\b|/)\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex ArtworkSizeRegex = new Regex(@"100x100bb(\.[a-z]+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     static void CleanupCovers(string folder, string activePath, DateTime now)
     {
         try
@@ -56,16 +71,31 @@ partial class SlateHUDHelper
     {
         if (bytes == null || bytes.Length == 0) return "";
         using (var sha = SHA256.Create())
-            return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+        {
+            byte[] hash = sha.ComputeHash(bytes);
+            char[] chars = new char[hash.Length * 2];
+            for (int i = 0; i < hash.Length; i++)
+            {
+                byte b = hash[i];
+                chars[i * 2] = HexChars[b >> 4];
+                chars[i * 2 + 1] = HexChars[b & 0x0F];
+            }
+            return new string(chars);
+        }
     }
 
     static string PublishCover(string folder, byte[] bytes)
     {
         if (bytes == null || bytes.Length == 0) return "";
-        string hash = HashBytes(bytes);
+        return PublishCover(folder, bytes, HashBytes(bytes));
+    }
+
+    static string PublishCover(string folder, byte[] bytes, string precomputedHash)
+    {
+        if (bytes == null || bytes.Length == 0 || string.IsNullOrEmpty(precomputedHash)) return "";
         // A new picture needs a new path so Rainmeter also invalidates its image cache.
         // Content identity avoids title/artist collisions and poisoned track caches.
-        string path = Path.Combine(folder, "cover_" + hash + ".png");
+        string path = Path.Combine(folder, "cover_" + precomputedHash + ".png");
         return File.Exists(path) || WriteBytesFast(path, bytes) ? path : "";
     }
 
@@ -108,25 +138,21 @@ partial class SlateHUDHelper
 
     static string ArtworkIdentity(string value)
     {
-        return Regex.Replace((value ?? "").Normalize().ToLowerInvariant(), @"[^\p{L}\p{N}]", "");
+        return ArtworkIdentityRegex.Replace((value ?? "").Normalize().ToLowerInvariant(), "");
     }
 
     internal static string CleanArtistForArtwork(string artist)
     {
         if (string.IsNullOrWhiteSpace(artist)) return "";
-        return Regex.Replace(artist.Trim(), @"\s*-\s*Topic$", "", RegexOptions.IgnoreCase).Trim();
+        return ArtistTopicRegex.Replace(artist.Trim(), "").Trim();
     }
 
     internal static string StripArtworkDecorations(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return "";
-        string cleaned = Regex.Replace(
-            text,
-            @"\s*[\(\[][^\)\]]*(?:official|video|audio|lyric|remaster|hd|4k|mv|prod\.|feat\.|ft\.|live|version|explicit|clean|deluxe|radio edit|acoustic|mono|stereo)[^\)\]]*[\)\]]",
-            "",
-            RegexOptions.IgnoreCase);
-        cleaned = Regex.Replace(cleaned, @"\s+(?:feat\.?|ft\.?)\s+.*$", "", RegexOptions.IgnoreCase);
-        cleaned = Regex.Replace(cleaned, @"\s+-\s+(?:\d{4}\s+)?(?:remaster(?:ed)?|live|radio edit|single version|album version|acoustic|demo|mono|stereo|deluxe|instrumental)\b.*$", "", RegexOptions.IgnoreCase);
+        string cleaned = TitleDecorationsRegex.Replace(text, "");
+        cleaned = TitleFeatRegex.Replace(cleaned, "");
+        cleaned = TitleSuffixRegex.Replace(cleaned, "");
         return cleaned.Trim();
     }
 
@@ -134,73 +160,87 @@ partial class SlateHUDHelper
     {
         string cleaned = CleanArtistForArtwork(artist);
         if (string.IsNullOrEmpty(cleaned)) return "";
-        string[] parts = Regex.Split(cleaned, @"\s*(?:,|&|;|\bx\b|\bfeat\.?\b|\bft\.?\b|/)\s*", RegexOptions.IgnoreCase);
+        string[] parts = ArtistSplitRegex.Split(cleaned);
         return ArtworkIdentity(parts.Length > 0 ? parts[0] : cleaned);
     }
 
-    internal static string ExtractCoverAccent(byte[] imageBytes)
+    internal static void AnalyzeCoverImage(byte[] imageBytes, bool checkHighResSquare, out string accent, out bool isHighResSquare)
     {
-        if (imageBytes == null || imageBytes.Length == 0) return "";
+        accent = "";
+        isHighResSquare = false;
+        if (imageBytes == null || imageBytes.Length == 0) return;
         try
         {
             using (var ms = new MemoryStream(imageBytes))
             using (var img = Image.FromStream(ms, false, false))
-            using (var bmp = new Bitmap(16, 16))
             {
-                using (var g = Graphics.FromImage(bmp))
+                if (checkHighResSquare)
+                    isHighResSquare = img.Width >= 300 && img.Height >= 300 && Math.Abs(img.Width - img.Height) <= 16;
+                using (var bmp = new Bitmap(16, 16))
                 {
-                    g.DrawImage(img, 0, 0, 16, 16);
-                }
-
-                double[] weights = new double[12];
-                double[] sumR = new double[12];
-                double[] sumG = new double[12];
-                double[] sumB = new double[12];
-
-                for (int y = 0; y < 16; y++)
-                {
-                    for (int x = 0; x < 16; x++)
+                    using (var g = Graphics.FromImage(bmp))
                     {
-                        Color c = bmp.GetPixel(x, y);
-                        if (c.A < 128) continue;
-                        double h, s, l;
-                        RgbToHsl(c.R, c.G, c.B, out h, out s, out l);
-                        if (l < 0.10 || l > 0.90 || s < 0.15) continue;
-
-                        int bin = (int)Math.Floor(h * 12.0) % 12;
-                        if (bin < 0) bin = 0;
-                        double w = s * (1.0 - Math.Abs(l - 0.5) * 1.4);
-                        if (w < 0.05) w = 0.05;
-
-                        weights[bin] += w;
-                        sumR[bin] += c.R * w;
-                        sumG[bin] += c.G * w;
-                        sumB[bin] += c.B * w;
+                        g.DrawImage(img, 0, 0, 16, 16);
                     }
-                }
 
-                int bestBin = 0;
-                double bestWeight = weights[0];
-                for (int b = 1; b < 12; b++)
-                {
-                    if (weights[b] > bestWeight)
+                    double[] weights = new double[12];
+                    double[] sumR = new double[12];
+                    double[] sumG = new double[12];
+                    double[] sumB = new double[12];
+
+                    for (int y = 0; y < 16; y++)
                     {
-                        bestWeight = weights[b];
-                        bestBin = b;
+                        for (int x = 0; x < 16; x++)
+                        {
+                            Color c = bmp.GetPixel(x, y);
+                            if (c.A < 128) continue;
+                            double h, s, l;
+                            RgbToHsl(c.R, c.G, c.B, out h, out s, out l);
+                            if (l < 0.10 || l > 0.90 || s < 0.15) continue;
+
+                            int bin = (int)Math.Floor(h * 12.0) % 12;
+                            if (bin < 0) bin = 0;
+                            double w = s * (1.0 - Math.Abs(l - 0.5) * 1.4);
+                            if (w < 0.05) w = 0.05;
+
+                            weights[bin] += w;
+                            sumR[bin] += c.R * w;
+                            sumG[bin] += c.G * w;
+                            sumB[bin] += c.B * w;
+                        }
                     }
+
+                    int bestBin = 0;
+                    double bestWeight = weights[0];
+                    for (int b = 1; b < 12; b++)
+                    {
+                        if (weights[b] > bestWeight)
+                        {
+                            bestWeight = weights[b];
+                            bestBin = b;
+                        }
+                    }
+                    if (bestWeight <= 0.5) return;
+
+                    byte r = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(sumR[bestBin] / bestWeight)));
+                    byte gCol = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(sumG[bestBin] / bestWeight)));
+                    byte bCol = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(sumB[bestBin] / bestWeight)));
+
+                    byte rUi, gUi, bUi;
+                    ClampAccentLuminance(r, gCol, bCol, out rUi, out gUi, out bUi);
+                    accent = string.Format(CultureInfo.InvariantCulture, "{0},{1},{2}", rUi, gUi, bUi);
                 }
-                if (bestWeight <= 0.5) return "";
-
-                byte r = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(sumR[bestBin] / bestWeight)));
-                byte gCol = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(sumG[bestBin] / bestWeight)));
-                byte bCol = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(sumB[bestBin] / bestWeight)));
-
-                byte rUi, gUi, bUi;
-                ClampAccentLuminance(r, gCol, bCol, out rUi, out gUi, out bUi);
-                return string.Format(CultureInfo.InvariantCulture, "{0},{1},{2}", rUi, gUi, bUi);
             }
         }
-        catch { return ""; }
+        catch { }
+    }
+
+    internal static string ExtractCoverAccent(byte[] imageBytes)
+    {
+        string accent;
+        bool ignored;
+        AnalyzeCoverImage(imageBytes, false, out accent, out ignored);
+        return accent;
     }
 
     internal static bool IsHighResSquareImage(byte[] imageBytes)
@@ -275,8 +315,10 @@ partial class SlateHUDHelper
 
     internal static void ConfigureTls()
     {
+        if (tlsConfigured) return;
         try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288; }
         catch { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12; }
+        tlsConfigured = true;
     }
 
     static async Task<byte[]> ReadResponseBytesAsync(HttpWebRequest req)
@@ -287,8 +329,10 @@ partial class SlateHUDHelper
                 string.Equals(req.RequestUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
                 (resp.ResponseUri == null || !string.Equals(resp.ResponseUri.Scheme, "https", StringComparison.OrdinalIgnoreCase)))
                 return null;
+            if (resp.ContentLength > MaxHttpArtworkBytes) return null;
+            int capacity = resp.ContentLength > 0 ? (int)resp.ContentLength : 0;
             using (var stream = resp.GetResponseStream())
-            using (var ms = new MemoryStream())
+            using (var ms = capacity > 0 ? new MemoryStream(capacity) : new MemoryStream())
             {
                 if (stream == null) return new byte[0];
                 byte[] buffer = new byte[8192];
@@ -304,9 +348,21 @@ partial class SlateHUDHelper
     }
 
     internal static Task<byte[]> FetchHttpBytesAsync(HttpWebRequest req, int timeoutMs = ArtworkHttpTimeoutMs,
-        Func<HttpWebRequest, Task<byte[]>> transport = null)
+        Func<HttpWebRequest, Task<byte[]>> transport = null, CancellationToken token = default(CancellationToken))
     {
-        return Bounded((transport ?? ReadResponseBytesAsync)(req), timeoutMs, () => req.Abort());
+        CancellationTokenRegistration reg = default(CancellationTokenRegistration);
+        if (token.CanBeCanceled)
+        {
+            reg = token.Register(delegate { try { req.Abort(); } catch { } });
+        }
+        Task<byte[]> task = Bounded((transport ?? ReadResponseBytesAsync)(req), timeoutMs, () => req.Abort());
+        if (!token.CanBeCanceled) return task;
+        return DisposeRegistrationAfter(task, reg);
+    }
+
+    static async Task<byte[]> DisposeRegistrationAfter(Task<byte[]> task, CancellationTokenRegistration reg)
+    {
+        using (reg) return await task;
     }
 
     internal static void UpdateTrackIdentity(string trackKey, string title, string artist, string album)
@@ -372,7 +428,7 @@ partial class SlateHUDHelper
         }
     }
 
-    static async Task<byte[]> FetchOnlineArtworkAsync(string title, string artist)
+    static async Task<byte[]> FetchOnlineArtworkAsync(string title, string artist, CancellationToken token)
     {
         try
         {
@@ -404,32 +460,28 @@ partial class SlateHUDHelper
 
             foreach (var q in queries)
             {
+                if (token.IsCancellationRequested) return null;
                 string query = q.Trim();
                 if (string.IsNullOrEmpty(query)) continue;
                 string url = "https://itunes.apple.com/search?term=" + Uri.EscapeDataString(query) + "&media=music&entity=song&limit=5";
 
                 var req = (HttpWebRequest)WebRequest.Create(url);
-                req.Timeout = ArtworkHttpTimeoutMs;
-                req.ReadWriteTimeout = ArtworkHttpTimeoutMs;
                 req.MaximumAutomaticRedirections = 3;
-                req.UserAgent = "SlateHUD/2.4";
+                req.UserAgent = "SlateHUD/2.5";
 
-                byte[] jsonBytes = await FetchHttpBytesAsync(req, ArtworkHttpTimeoutMs);
-                if (jsonBytes == null || jsonBytes.Length == 0) continue;
+                byte[] jsonBytes = await FetchHttpBytesAsync(req, ArtworkHttpTimeoutMs, null, token);
+                if (token.IsCancellationRequested || jsonBytes == null || jsonBytes.Length == 0) continue;
                 string json = Encoding.UTF8.GetString(jsonBytes);
 
                 string matchedUrl = MatchingArtwork(json, effectiveTitle, effectiveArtist);
                 if (matchedUrl != null)
                 {
-                    string artUrl = matchedUrl;
-                    artUrl = Regex.Replace(artUrl, @"100x100bb(\.[a-z]+)$", "512x512bb$1", RegexOptions.IgnoreCase);
+                    string artUrl = ArtworkSizeRegex.Replace(matchedUrl, "512x512bb$1");
 
                     var imgReq = (HttpWebRequest)WebRequest.Create(artUrl);
-                    imgReq.Timeout = ArtworkHttpTimeoutMs;
-                    imgReq.ReadWriteTimeout = ArtworkHttpTimeoutMs;
                     imgReq.MaximumAutomaticRedirections = 3;
-                    imgReq.UserAgent = "SlateHUD/2.4";
-                    byte[] bytes = await FetchHttpBytesAsync(imgReq, ArtworkHttpTimeoutMs);
+                    imgReq.UserAgent = "SlateHUD/2.5";
+                    byte[] bytes = await FetchHttpBytesAsync(imgReq, ArtworkHttpTimeoutMs, null, token);
                     if (bytes != null && bytes.Length > 0) return bytes;
                 }
             }
@@ -441,23 +493,33 @@ partial class SlateHUDHelper
     static void TriggerOnlineArtworkLookup(string title, string artist, string trackKey)
     {
         int requestGeneration;
+        CancellationTokenSource cts = new CancellationTokenSource();
+        CancellationTokenSource previousCts = null;
         lock (artworkLock)
         {
             requestGeneration = artworkGeneration;
+            previousCts = onlineArtworkCts;
+            onlineArtworkCts = cts;
         }
+        if (previousCts != null)
+        {
+            try { previousCts.Cancel(); } catch { }
+            try { previousCts.Dispose(); } catch { }
+        }
+        CancellationToken token = cts.Token;
         Task.Run(async () =>
         {
             try
             {
-                byte[] bytes = await FetchOnlineArtworkAsync(title, artist);
-                if (bytes == null || bytes.Length == 0) return;
+                byte[] bytes = await FetchOnlineArtworkAsync(title, artist, token);
+                if (token.IsCancellationRequested || bytes == null || bytes.Length == 0) return;
                 lock (artworkLock)
                 {
                     if (requestGeneration != artworkGeneration || !string.Equals(lastTrackKey, trackKey, StringComparison.Ordinal))
                         return;
                 }
-                string path = PublishCover(CoverCacheDir, bytes);
                 string hash = HashBytes(bytes);
+                string path = PublishCover(CoverCacheDir, bytes, hash);
                 string accent = ExtractCoverAccent(bytes);
                 if (TryCommitOnlineArtwork(requestGeneration, trackKey, path, hash, accent))
                 {
@@ -475,6 +537,10 @@ partial class SlateHUDHelper
         string identity;
         int version;
         DateTime retryUntil, nextRead;
+        internal bool InRetryWindow(DateTime now)
+        {
+            return now < retryUntil;
+        }
         internal bool Due(string key, int generation, DateTime now)
         {
             if (identity != key || version != generation)
@@ -494,9 +560,12 @@ partial class SlateHUDHelper
 
     internal static void InvalidateArtwork()
     {
+        CancellationTokenSource previousCts = null;
         lock (artworkLock)
         {
             artworkGeneration++;
+            previousCts = onlineArtworkCts;
+            onlineArtworkCts = null;
             coverSchedule = new CoverSchedule();
             onlineLookupKey = "";
             onlineArtworkTrack = "";
@@ -506,22 +575,27 @@ partial class SlateHUDHelper
             activeCoverPath = "";
             activeCoverAccent = "";
         }
+        if (previousCts != null)
+        {
+            try { previousCts.Cancel(); } catch { }
+            try { previousCts.Dispose(); } catch { }
+        }
     }
 
     static void MediaPropertiesChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args)
     {
         Interlocked.Increment(ref artworkVersion);
-        SignalMediaWake(MediaWakeName);
+        SignalDaemonMediaWake(MediaWakeName, true);
     }
 
     static void PlaybackInfoChanged(GlobalSystemMediaTransportControlsSession sender, PlaybackInfoChangedEventArgs args)
     {
-        SignalMediaWake(MediaWakeName);
+        SignalDaemonMediaWake(MediaWakeName, true);
     }
 
     static void TimelinePropertiesChanged(GlobalSystemMediaTransportControlsSession sender, TimelinePropertiesChangedEventArgs args)
     {
-        SignalMediaWake(MediaWakeName);
+        SignalDaemonMediaWake(MediaWakeName, false);
     }
 
     static void TrackMediaSession(GlobalSystemMediaTransportControlsSession session)

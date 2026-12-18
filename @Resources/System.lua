@@ -27,6 +27,33 @@ function ParsePageFile(text, now)
 end
 
 local options, variables, ctxMenu, externalPendingUntil, swapMeasureDisabled = {}, {}, nil, nil, false
+local lastGpuText, lastGpuStamp, lastBatteryPaused, lastSuitePlacement
+local lastNvml, lastNvmlReason, lastExtGpu, lastExtReason, lastPagefile
+local lastCpuTemp, lastCpuTempName, lastCpuSource, lastCpuPower, lastCpuPowerName, lastCpuPowerSource
+local function isStampFresh(stamp, now)
+    return stamp and (now - stamp <= 10) and (stamp - now <= 5)
+end
+local function ensureSnapshotParsed(text, now)
+    if text ~= lastGpuText then
+        lastGpuText = text
+        lastGpuStamp = tonumber((text or ''):match('UPDATED=(%d+)'))
+        lastBatteryPaused = (text or ''):find('GPUPAUSED=battery', 1, true) ~= nil
+        if lastGpuStamp then
+            lastNvml, lastNvmlReason = ParseGpu(text, lastGpuStamp)
+            lastExtGpu, lastExtReason = ParseExternalGpu(text, lastGpuStamp)
+            lastPagefile = ParsePageFile(text, lastGpuStamp)
+            lastCpuTemp, lastCpuTempName, lastCpuSource = ParseCpuTemp(text, lastGpuStamp)
+            lastCpuPower, lastCpuPowerName, lastCpuPowerSource = ParseCpuPower(text, lastGpuStamp)
+        else
+            lastNvml, lastNvmlReason = nil, 'Telemetry stale'
+            lastExtGpu, lastExtReason = nil, 'Telemetry stale'
+            lastPagefile = nil
+            lastCpuTemp, lastCpuTempName, lastCpuSource = nil, nil, nil
+            lastCpuPower, lastCpuPowerName, lastCpuPowerSource = nil, nil, nil
+        end
+    end
+    return isStampFresh(lastGpuStamp, now)
+end
 local function trim(text) return tostring(text or ''):match('^%s*(.-)%s*$') end
 local function isFinite(n) return type(n) == 'number' and n == n and math.abs(n) ~= math.huge end
 
@@ -249,7 +276,11 @@ local function applyGpu(data)
 end
 
 local function updateContextMenu(provider)
-    contextMenu().syncSuite(SKIN, option)
+    local placement = SKIN:GetVariable('LayoutPlacement', '')
+    if lastSuitePlacement ~= placement then
+        lastSuitePlacement = placement
+        contextMenu().syncSuite(SKIN, option)
+    end
     local hist = SKIN:GetVariable('SysHistory', '0') == '1' and 'On' or 'Off'
     local anim = SKIN:GetVariable('UiAnimations', '0') == '1' and 'On' or 'Off'
     local ext = trim(SKIN:GetVariable('SysLhmEnabled', '0')) == '1' and 'On' or 'Off'
@@ -264,12 +295,12 @@ local function updateContextMenu(provider)
     option('Rainmeter', 'ContextTitle23', 'Sensor priority: ' .. provLabel)
 end
 
-local function updateGpu(text, provider, externalActive, now)
+local function updateGpu(fresh, provider, externalActive, now)
     local gpuData, reason = nil, nil
     if provider == 'auto' or provider == 'nvml' then
-        local nvml, nvmlReason = ParseGpu(text, now)
-        if nvml then
-            local age = math.max(0, now - (tonumber(text:match('UPDATED=(%d+)')) or now))
+        if fresh and lastNvml then
+            local nvml = lastNvml
+            local age = math.max(0, now - (lastGpuStamp or now))
             gpuData = {
                 usage = nvml[1], usedMiB = nvml[2], totalMiB = nvml[3],
                 tempC = nvml[4], powerW = nvml[5],
@@ -277,15 +308,15 @@ local function updateGpu(text, provider, externalActive, now)
                 age = age, provider = 'NVML'
             }
         else
-            reason = nvmlReason
+            reason = fresh and lastNvmlReason or 'Telemetry stale'
         end
     end
     if not gpuData and externalActive then
-        local ext, extReason = ParseExternalGpu(text, now)
-        if ext and providerMatchesSource(provider, ext.provider) then
-            gpuData = ext
+        if fresh and lastExtGpu and providerMatchesSource(provider, lastExtGpu.provider) then
+            gpuData = lastExtGpu
+            gpuData.age = math.max(0, now - (lastGpuStamp or now))
         elseif provider ~= 'auto' or not reason then
-            reason = extReason
+            reason = fresh and lastExtReason or 'Telemetry stale'
         end
     end
     if gpuData then
@@ -293,7 +324,7 @@ local function updateGpu(text, provider, externalActive, now)
         applyGpu(gpuData)
         return
     end
-    if (provider == 'auto' or provider == 'nvml') and hasFreshStamp(text, now) and text:match('GPUPAUSED=battery') then
+    if (provider == 'auto' or provider == 'nvml') and fresh and lastBatteryPaused then
         externalPendingUntil = nil
         option('meterValueGPU', 'Text', 'Paused (battery)')
         option('meterValueVRAM', 'Text', 'Paused')
@@ -311,7 +342,7 @@ local function updateGpu(text, provider, externalActive, now)
         return
     end
     if (provider == 'hwinfo' or provider == 'afterburner' or provider == 'lhm') and
-        externalPendingUntil and now <= externalPendingUntil and hasFreshStamp(text, now) then
+        externalPendingUntil and now <= externalPendingUntil and fresh then
         local waitName = provider == 'hwinfo' and 'HWiNFO' or (provider == 'afterburner' and 'MSI Afterburner' or 'LibreHardwareMonitor')
         for _, name in ipairs({'meterValueGPU', 'meterValueVRAM'}) do
             option(name, 'Text', 'Checking...')
@@ -388,19 +419,18 @@ function Update()
         if file then file:close() end
     end
 
+    local fresh = ensureSnapshotParsed(text, now)
     if SKIN.GetMeasure then
         local cpuMeasure = SKIN:GetMeasure('measureCPU')
         local cpuUsage = cpuMeasure and cpuMeasure.GetValue and cpuMeasure:GetValue()
         local cpuTemp, cpuTempName, cpuSource
         local cpuPower, cpuPowerName, cpuPowerSource
-        if externalActive then
-            cpuTemp, cpuTempName, cpuSource = ParseCpuTemp(text, now)
-            if cpuTemp and not providerMatchesSource(provider, cpuSource) then
-                cpuTemp, cpuTempName, cpuSource = nil, nil, nil
+        if externalActive and fresh then
+            if lastCpuTemp and providerMatchesSource(provider, lastCpuSource) then
+                cpuTemp, cpuTempName, cpuSource = lastCpuTemp, lastCpuTempName, lastCpuSource
             end
-            cpuPower, cpuPowerName, cpuPowerSource = ParseCpuPower(text, now)
-            if cpuPower and not providerMatchesSource(provider, cpuPowerSource) then
-                cpuPower, cpuPowerName, cpuPowerSource = nil, nil, nil
+            if lastCpuPower and providerMatchesSource(provider, lastCpuPowerSource) then
+                cpuPower, cpuPowerName, cpuPowerSource = lastCpuPower, lastCpuPowerName, lastCpuPowerSource
             end
         end
         if isFinite(cpuUsage) then
@@ -432,7 +462,7 @@ function Update()
             applySeverity('RAM', severity(ramMeasure:GetValue(), 'WarnMem', 'CritMem'))
         end
     end
-    local pagefile = ParsePageFile(text, now)
+    local pagefile = fresh and lastPagefile or nil
     if pagefile then
         if not swapMeasureDisabled and SKIN and SKIN.Bang then
             swapMeasureDisabled = true
@@ -456,7 +486,7 @@ function Update()
             end
         end
     end
-    updateGpu(text, provider, externalActive, now)
+    updateGpu(fresh, provider, externalActive, now)
     updateContextMenu(provider)
 
     return 0

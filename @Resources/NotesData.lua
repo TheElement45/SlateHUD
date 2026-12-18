@@ -78,8 +78,12 @@ function Data.parse(bytes)
 end
 function Data.get(doc, key, default) return doc.values[key:lower()] or default end
 function Data.patch(doc, changes)
-    local pending, out = {}, {}
-    for key, value in pairs(changes) do pending[key:lower()] = {key, tostring(value)} end
+    local pending, lookup, out = {}, {}, {}
+    for key, value in pairs(changes) do
+        local lower, text = key:lower(), tostring(value)
+        pending[lower] = {key, text}
+        lookup[lower] = text
+    end
     local function appendPending()
         local keys = {}; for key in pairs(pending) do keys[#keys + 1] = key end; table.sort(keys)
         for _, key in ipairs(keys) do
@@ -91,10 +95,7 @@ function Data.patch(doc, changes)
     local lastActive
     for i, line in ipairs(doc.lines) do if line.active then lastActive = i end end
     for i, line in ipairs(doc.lines) do
-        local change
-        if line.key then
-            for key, value in pairs(changes) do if key:lower() == line.key then change = tostring(value); break end end
-        end
+        local change = line.key and lookup[line.key] or nil
         if change ~= nil then
             out[#out + 1] = line.raw:match('^([^=]*=)') .. change .. (line.raw:match('(\r?\n)$') or '')
             pending[line.key] = nil

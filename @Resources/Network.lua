@@ -1,17 +1,36 @@
 -- WebParser handles periodic requests; failures back off independently per family.
 local failures, identity, pingReady, pingStarted, lastRefresh
 local providers, selected, attempted, pending
-local pingEnabled, ctxMenu, fileStore
-local downPeak, upPeak, lastDownPeak, lastUpPeak, lastCeilings, copyFlash
+local pingEnabled, ctxMenu, fileStore, usageHist
+local downPeak, upPeak, lastDownPeak, lastUpPeak, lastDownPeakNum, lastUpPeakNum, lastCeilings, copyFlash
 local pingSamples, lastJitterSuffix, lastPingTooltip
-local sessionRx, sessionTx, dailyRx, dailyTx, usageDate, lastUsageSave, lastDataText, lastDataTooltip
-local savedDailyRx, savedDailyTx, savedUsageDate, resolvedUsagePath, legacyUsagePath = 0, 0, nil, nil, nil
+local sessionRx, sessionTx, dailyRx, dailyTx, usageDate, lastUsageSave, lastDataText, lastDataTooltip, lastDataTooltipAt
+local savedDailyRx, savedDailyTx, savedUsageDate, resolvedUsagePath, legacyUsagePath, resolvedHistoryPath = 0, 0, nil, nil, nil, nil
+local historyEntries, pastSums = {}, {d7a = 0, d7b = 0, d30a = 0, d30b = 0, alla = 0, allb = 0}
 local USAGE_SAVE_INTERVAL, USAGE_DIRTY_BYTES = 300, 1024
+local CSV_HEADER = 'Date,DownBytes,UpBytes'
 local lastVpnDnsLabel, lastVpnDnsText, lastVpnDnsTooltip, lastVpnActive
+local lastNetRaw, lastNetCustomDns, lastIdentityAt, cachedVars = nil, nil, nil, {}
+local cachedUsageDay, cachedUsageHour, nextUsageDayCheck = nil, nil, 0
+local DAYS_IN_MONTH = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+local activeDnsRaw, activeDnsMode = '', ''
+local MAX_CUSTOM_DNS = 10
+local DNS_PRESETS = {
+    {name = 'Automatic (DHCP)', mode = 'auto'},
+    {name = 'Cloudflare', primary = '1.1.1.1', secondary = '1.0.0.1'},
+    {name = 'Google', primary = '8.8.8.8', secondary = '8.8.4.4'},
+    {name = 'Quad9', primary = '9.9.9.9', secondary = '149.112.112.112'},
+    {name = 'AdGuard', primary = '94.140.14.14', secondary = '94.140.15.15'},
+    {name = 'OpenDNS', primary = '208.67.222.222', secondary = '208.67.220.220'},
+    {name = 'Control D', primary = '76.76.2.0', secondary = '76.76.10.0'}
+}
 local scriptDir = type(debug) == 'table' and debug.getinfo and (debug.getinfo(1, 'S').source:match('^@?(.*[/\\])') or '') or ''
 
 local function set(name, value)
-    SKIN:Bang('!SetVariable', name, tostring(value))
+    value = tostring(value)
+    if cachedVars[name] == value then return end
+    cachedVars[name] = value
+    SKIN:Bang('!SetVariable', name, value)
 end
 
 local function render()
@@ -80,6 +99,14 @@ local function store()
     return fileStore
 end
 
+local function historyMod()
+    if not usageHist then
+        local base = scriptDir ~= '' and scriptDir or SKIN:GetVariable('@', '')
+        usageHist = dofile(base .. 'UsageHistory.lua')
+    end
+    return usageHist
+end
+
 local function canWriteUsageTarget(target)
     local existing = io.open(target, 'rb')
     if existing then existing:close(); return true end
@@ -118,18 +145,60 @@ local function usageFilePath()
     return resolvedUsagePath
 end
 
+local function historyFilePath()
+    if resolvedHistoryPath then return resolvedHistoryPath end
+    local custom = SKIN and SKIN.GetVariable and SKIN:GetVariable('NetHistoryFile', '') or ''
+    resolvedHistoryPath = historyMod().historyPath(usageFilePath(), custom, 'net-history.csv')
+    return resolvedHistoryPath
+end
+
 local function formatBytes(bytes)
     local b = math.max(0, tonumber(bytes) or 0)
+    if b >= 1099511627776 then return string.format('%.2f TB', b / 1099511627776) end
     if b >= 1073741824 then return string.format('%.2f GB', b / 1073741824) end
     if b >= 1048576 then return string.format('%.1f MB', b / 1048576) end
     if b >= 1024 then return string.format('%.0f KB', b / 1024) end
     return '0.0 MB'
 end
 
+function UsageDay(resetHour, nowTable)
+    local h = tonumber(resetHour)
+    if not h then h = 4 end
+    h = math.max(0, math.min(23, math.floor(h)))
+    local t = nowTable or os.date('*t')
+    local y, m, d = t.year, t.month, t.day
+    if t.hour < h then
+        d = d - 1
+        if d < 1 then
+            m = m - 1
+            if m < 1 then m = 12; y = y - 1 end
+            if m == 2 and ((y % 4 == 0 and y % 100 ~= 0) or y % 400 == 0) then
+                d = 29
+            else
+                d = DAYS_IN_MONTH[m]
+            end
+        end
+    end
+    return string.format('%04d-%02d-%02d', y, m, d)
+end
+
+local function currentUsageDay(now)
+    local hour = SKIN and SKIN.GetVariable and SKIN:GetVariable('DailyResetHour', '4') or '4'
+    now = now or os.time()
+    if cachedUsageDay and cachedUsageHour == hour and now < nextUsageDayCheck then
+        return cachedUsageDay
+    end
+    cachedUsageHour = hour
+    cachedUsageDay = UsageDay(hour)
+    nextUsageDayCheck = now + 60
+    return cachedUsageDay
+end
+
 local function loadDailyUsage()
-    local today = os.date('%Y-%m-%d')
+    local today = currentUsageDay()
     usageDate = today
     dailyRx, dailyTx = 0, 0
+    historyEntries = historyMod().load(historyFilePath(), store())
     local primary = usageFilePath()
     local raw = store().read(primary)
     if (not raw or raw == '') and legacyUsagePath and legacyUsagePath ~= primary then
@@ -137,29 +206,60 @@ local function loadDailyUsage()
     end
     if raw and raw ~= '' then
         local savedDate = raw:match('DATE=([^\r\n]+)')
+        local txtRx = tonumber(raw:match('RX=([%d.]+)')) or 0
+        local txtTx = tonumber(raw:match('TX=([%d.]+)')) or 0
         if savedDate == today then
-            dailyRx = tonumber(raw:match('RX=([%d.]+)')) or 0
-            dailyTx = tonumber(raw:match('TX=([%d.]+)')) or 0
+            local csvToday = historyEntries[today]
+            dailyRx = math.max(csvToday and csvToday.a or 0, txtRx)
+            dailyTx = math.max(csvToday and csvToday.b or 0, txtTx)
+        elseif savedDate and savedDate:match('^%d%d%d%d%-%d%d%-%d%d$') and (txtRx > 0 or txtTx > 0) then
+            local prev = historyEntries[savedDate]
+            historyEntries[savedDate] = {
+                a = math.max(prev and prev.a or 0, txtRx),
+                b = math.max(prev and prev.b or 0, txtTx)
+            }
+            historyMod().save(historyFilePath(), CSV_HEADER, historyEntries, store())
         end
+    elseif historyEntries[today] then
+        dailyRx = historyEntries[today].a or 0
+        dailyTx = historyEntries[today].b or 0
     end
+    pastSums = historyMod().pastTotals(historyEntries, today)
     savedDailyRx, savedDailyTx, savedUsageDate = dailyRx, dailyTx, usageDate
 end
 
 local function saveDailyUsage(now)
     local target = usageFilePath()
-    local dateStr = usageDate or os.date('%Y-%m-%d')
+    local dateStr = usageDate or currentUsageDay()
     local body = string.format('DATE=%s\nRX=%.0f\nTX=%.0f\n', dateStr, dailyRx or 0, dailyTx or 0)
+    historyEntries[dateStr] = {a = dailyRx or 0, b = dailyTx or 0}
+    historyMod().save(historyFilePath(), CSV_HEADER, historyEntries, store())
     if store().write(target, body) then
         savedDailyRx, savedDailyTx, savedUsageDate = dailyRx or 0, dailyTx or 0, dateStr
         lastUsageSave = now
         if legacyUsagePath and legacyUsagePath ~= target then
             os.remove(legacyUsagePath)
+            legacyUsagePath = nil
         end
     end
 end
 
+local function buildDataTooltip()
+    local ps = pastSums or {d7a = 0, d7b = 0, d30a = 0, d30b = 0, alla = 0, allb = 0}
+    local drx, dtx = dailyRx or 0, dailyTx or 0
+    local rx7, tx7 = ps.d7a + drx, ps.d7b + dtx
+    local rx30, tx30 = ps.d30a + drx, ps.d30b + dtx
+    local rxa, txa = ps.alla + drx, ps.allb + dtx
+    return 'Session: ' .. formatBytes(sessionRx or 0) .. ' down / ' .. formatBytes(sessionTx or 0) ..
+        ' up#CRLF#Today: ' .. formatBytes(drx) .. ' down / ' .. formatBytes(dtx) ..
+        ' up#CRLF#7 days: ' .. formatBytes(rx7 + tx7) .. ' (' .. formatBytes(rx7) .. ' down / ' .. formatBytes(tx7) ..
+        ' up)#CRLF#30 days: ' .. formatBytes(rx30 + tx30) .. ' (' .. formatBytes(rx30) .. ' down / ' .. formatBytes(tx30) ..
+        ' up)#CRLF#All time: ' .. formatBytes(rxa + txa) .. ' (' .. formatBytes(rxa) .. ' down / ' .. formatBytes(txa) ..
+        ' up)#CRLF#Click to reset session'
+end
+
 function FlushUsage()
-    local dateStr = usageDate or os.date('%Y-%m-%d')
+    local dateStr = usageDate or currentUsageDay()
     if dateStr ~= savedUsageDate or
         math.floor(dailyRx or 0) ~= math.floor(savedDailyRx or 0) or
         math.floor(dailyTx or 0) ~= math.floor(savedDailyTx or 0) then
@@ -167,19 +267,275 @@ function FlushUsage()
     end
 end
 
-local function syncContextMenu()
-    contextMenu().syncSuite(SKIN)
+local function userSettingsPath()
+    return contextMenu().ensureUserSettings(SKIN)
+end
+
+local function trim(text)
+    if text == nil then return '' end
+    return tostring(text):match('^%s*(.-)%s*$') or ''
+end
+
+local function sanitizeDnsLabel(text)
+    local s = trim(text):gsub('[\r\n\t|;"#%[%]]+', ' '):gsub('%s+', ' ')
+    s = trim(s)
+    if #s > 24 then s = trim(s:sub(1, 24)) end
+    return s
+end
+
+local function validDnsIp(address)
+    local s = trim(address)
+    if s == '' then return false end
+    return validIPv4(s) or validIPv6(s)
+end
+
+local function parseCustomDns(raw)
+    local list = {}
+    if type(raw) ~= 'string' or raw == '' then return list end
+    for entry in raw:gmatch('[^;]+') do
+        if #list >= MAX_CUSTOM_DNS then break end
+        local label, ips = entry:match('^([^|]+)|(.+)$')
+        if label and ips then
+            label = sanitizeDnsLabel(label)
+            local primary, secondary = ips:match('^([^,]+),(.+)$')
+            if not primary then
+                primary = trim(ips)
+                secondary = ''
+            else
+                primary = trim(primary)
+                secondary = trim(secondary)
+            end
+            if label ~= '' and validDnsIp(primary) then
+                if secondary ~= '' and not validDnsIp(secondary) then
+                    secondary = ''
+                elseif secondary ~= '' and (validIPv4(primary) ~= validIPv4(secondary)) then
+                    secondary = ''
+                end
+                list[#list + 1] = {name = label, primary = primary, secondary = secondary}
+            end
+        end
+    end
+    return list
+end
+
+local function serializeCustomDns(list)
+    local parts = {}
+    for i = 1, math.min(#list, MAX_CUSTOM_DNS) do
+        local item = list[i]
+        local ips = item.primary
+        if item.secondary and item.secondary ~= '' then
+            ips = ips .. ',' .. item.secondary
+        end
+        parts[#parts + 1] = item.name .. '|' .. ips
+    end
+    return table.concat(parts, ';')
+end
+
+local function menuTitle(text, active)
+    local s = active and ('* ' .. text) or text
+    if #s > 30 then s = s:sub(1, 27) .. '...' end
+    return s
+end
+
+local function networkExtraMenuItems()
     local hist = SKIN:GetVariable('NetHistory', '0') == '1' and 'On' or 'Off'
     local ping = SKIN:GetVariable('NetPingEnabled', '0') == '1' and 'On' or 'Off'
     local scaleMode = SKIN:GetVariable('NetAutoScale', '1') == '1' and 'Auto' or 'Fixed'
     local host = SKIN:GetVariable('NetPingHost', SKIN:GetVariable('pingHost', '1.1.1.1'))
     local pingTitle = 'Ping target: ' .. host
     if #pingTitle > 30 then pingTitle = pingTitle:sub(1, 27) .. '...' end
-    SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle20', 'Toggle traffic history (' .. hist .. ')')
-    SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle21', 'Toggle ping monitoring (' .. ping .. ')')
-    SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle22', 'Switch traffic scale (' .. scaleMode .. ')')
-    SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle23', pingTitle)
-    SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle24', 'Reset session data')
+    return {
+        {'Toggle traffic history (' .. hist .. ')', '[!CommandMeasure measureNetwork "ToggleHistory()"]'},
+        {'Toggle ping monitoring (' .. ping .. ')', '[!CommandMeasure measureNetwork "TogglePing()"]'},
+        {'Switch traffic scale (' .. scaleMode .. ')', '[!CommandMeasure measureNetwork "ToggleScale()"]'},
+        {pingTitle, '[!CommandMeasure measureNetwork "CyclePingHost()"]'},
+        {'Data usage...', '[!CommandMeasure measureNetwork "OpenUsageResetMenu()"]'},
+        {'DNS server...', '[!CommandMeasure measureNetwork "OpenDnsPicker()"]'}
+    }
+end
+
+local function syncContextMenu()
+    contextMenu().syncSuite(SKIN)
+    local extras = networkExtraMenuItems()
+    for i = 1, #extras do
+        SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle' .. tostring(19 + i), extras[i][1])
+    end
+end
+
+function SuiteMenu()
+    local cm = contextMenu()
+    if cm and cm.openSuite then
+        cm.openSuite(SKIN, networkExtraMenuItems())
+    end
+end
+
+local function dnsMatchesEntry(ip, entry)
+    if not ip or ip == '' or not entry then return false end
+    local lower = ip:lower()
+    if entry.primary and entry.primary:lower() == lower then return true end
+    if entry.secondary and entry.secondary ~= '' and entry.secondary:lower() == lower then return true end
+    return false
+end
+
+function OpenDnsPicker()
+    local cm = contextMenu()
+    if not cm or not cm.openCustom then return end
+    local items = {}
+    local staticMatch = false
+    local custom = parseCustomDns(SKIN:GetVariable('NetCustomDns', ''))
+    for i = 2, #DNS_PRESETS do
+        if dnsMatchesEntry(activeDnsRaw, DNS_PRESETS[i]) then staticMatch = true; break end
+    end
+    if not staticMatch then
+        for i = 1, #custom do
+            if dnsMatchesEntry(activeDnsRaw, custom[i]) then staticMatch = true; break end
+        end
+    end
+
+    for i = 1, #DNS_PRESETS do
+        local p = DNS_PRESETS[i]
+        local active = false
+        local label = p.name
+        if p.mode == 'auto' then
+            active = (activeDnsMode == 'dhcp' and not staticMatch)
+        else
+            label = p.name .. ' (' .. p.primary .. ')'
+            active = dnsMatchesEntry(activeDnsRaw, p)
+        end
+        items[#items + 1] = {
+            menuTitle(label, active),
+            '[!CommandMeasure measureNetwork "SelectDnsPreset(' .. i .. ')"]'
+        }
+    end
+
+    items[#items + 1] = {'---', '[]'}
+    for i = 1, #custom do
+        local c = custom[i]
+        local label = (c.name ~= c.primary) and (c.name .. ' (' .. c.primary .. ')') or c.primary
+        items[#items + 1] = {
+            menuTitle(label, dnsMatchesEntry(activeDnsRaw, c)),
+            '[!CommandMeasure measureNetwork "SelectCustomDns(' .. i .. ')"]'
+        }
+    end
+    if #custom > 0 then
+        items[#items + 1] = {'---', '[]'}
+    end
+    items[#items + 1] = {'Add custom DNS...', '[!CommandMeasure measureNetwork "PromptAddCustomDns()"]'}
+    if #custom > 0 then
+        items[#items + 1] = {'Remove custom DNS...', '[!CommandMeasure measureNetwork "OpenRemoveDnsPicker()"]'}
+    end
+    cm.openCustom(SKIN, items)
+end
+
+local function applyDnsSetting(primary, secondary)
+    if primary == 'auto' then
+        SKIN:Bang('!CommandMeasure', 'MeasureNetworkBridge', 'setdns auto')
+    elseif secondary and secondary ~= '' then
+        SKIN:Bang('!CommandMeasure', 'MeasureNetworkBridge', 'setdns ' .. primary .. ' ' .. secondary)
+    else
+        SKIN:Bang('!CommandMeasure', 'MeasureNetworkBridge', 'setdns ' .. primary)
+    end
+end
+
+function SelectDnsPreset(index)
+    local p = DNS_PRESETS[tonumber(index) or 0]
+    if not p then return end
+    if p.mode == 'auto' then
+        applyDnsSetting('auto')
+    else
+        applyDnsSetting(p.primary, p.secondary)
+    end
+end
+
+function SelectCustomDns(index)
+    local custom = parseCustomDns(SKIN:GetVariable('NetCustomDns', ''))
+    local c = custom[tonumber(index) or 0]
+    if not c then return end
+    applyDnsSetting(c.primary, c.secondary)
+end
+
+function PromptAddCustomDns()
+    set('NetDnsInput', '')
+    SKIN:Bang('!SetOption', 'MeasureDnsInput', 'DefaultValue', '')
+    SKIN:Bang('!UpdateMeasure', 'MeasureDnsInput')
+    SKIN:Bang('!CommandMeasure', 'MeasureDnsInput', 'ExecuteBatch 1')
+end
+
+function SaveCustomDns()
+    local raw = trim(SKIN:GetVariable('NetDnsInput', ''))
+    set('NetDnsInput', '')
+    if raw == '' then return end
+
+    local labelPart, ipPart = raw:match('^(.-)=(.+)$')
+    local label, ipsText
+    if labelPart and ipPart then
+        label = sanitizeDnsLabel(labelPart)
+        ipsText = trim(ipPart)
+    else
+        label = ''
+        ipsText = raw
+    end
+
+    local ipTokens = {}
+    for token in ipsText:gmatch('[^,%s]+') do
+        ipTokens[#ipTokens + 1] = trim(token)
+    end
+    if #ipTokens < 1 or #ipTokens > 2 then return end
+    local primary = ipTokens[1]
+    local secondary = ipTokens[2] or ''
+    if not validDnsIp(primary) then return end
+    if secondary ~= '' and (not validDnsIp(secondary) or validIPv4(primary) ~= validIPv4(secondary)) then
+        return
+    end
+    if label == '' then
+        label = sanitizeDnsLabel(primary)
+    end
+    if label == '' then return end
+
+    local custom = parseCustomDns(SKIN:GetVariable('NetCustomDns', ''))
+    local updated = false
+    for i = 1, #custom do
+        if custom[i].name:lower() == label:lower() or custom[i].primary:lower() == primary:lower() then
+            custom[i] = {name = label, primary = primary, secondary = secondary}
+            updated = true
+            break
+        end
+    end
+    if not updated then
+        if #custom >= MAX_CUSTOM_DNS then return end
+        custom[#custom + 1] = {name = label, primary = primary, secondary = secondary}
+    end
+
+    local serialized = serializeCustomDns(custom)
+    SKIN:Bang('!WriteKeyValue', 'Variables', 'NetCustomDns', serialized, userSettingsPath())
+    set('NetCustomDns', serialized)
+    applyDnsSetting(primary, secondary)
+end
+
+function OpenRemoveDnsPicker()
+    local cm = contextMenu()
+    if not cm or not cm.openCustom then return end
+    local custom = parseCustomDns(SKIN:GetVariable('NetCustomDns', ''))
+    local items = {}
+    for i = 1, #custom do
+        items[#items + 1] = {
+            menuTitle('Remove: ' .. custom[i].name, false),
+            '[!CommandMeasure measureNetwork "RemoveCustomDns(' .. i .. ')"]'
+        }
+    end
+    items[#items + 1] = {'---', '[]'}
+    items[#items + 1] = {'Cancel', '[]'}
+    cm.openCustom(SKIN, items)
+end
+
+function RemoveCustomDns(index)
+    local idx = tonumber(index) or 0
+    local custom = parseCustomDns(SKIN:GetVariable('NetCustomDns', ''))
+    if idx < 1 or idx > #custom then return end
+    table.remove(custom, idx)
+    local serialized = serializeCustomDns(custom)
+    SKIN:Bang('!WriteKeyValue', 'Variables', 'NetCustomDns', serialized, userSettingsPath())
+    set('NetCustomDns', serialized)
 end
 
 function UpdateTrafficPeak(currentBytes, prevPeak, fixedLimit, autoScale, floorBytes)
@@ -209,18 +565,24 @@ local function syncTrafficScale(updateBars)
 
     local downStr = string.format('%.0f', downPeak)
     local upStr = string.format('%.0f', upPeak)
-    if lastDownPeak ~= downStr then
-        lastDownPeak = downStr
+    local downChanged = updateBars or not lastDownPeakNum or downPeak == 10240 or
+        math.abs(downPeak - lastDownPeakNum) >= lastDownPeakNum * 0.02
+    local upChanged = updateBars or not lastUpPeakNum or upPeak == 10240 or
+        math.abs(upPeak - lastUpPeakNum) >= lastUpPeakNum * 0.02
+    if downChanged and lastDownPeak ~= downStr then
+        lastDownPeak, lastDownPeakNum = downStr, downPeak
         set('NetDownPeak', downStr)
     end
-    if lastUpPeak ~= upStr then
-        lastUpPeak = upStr
+    if upChanged and lastUpPeak ~= upStr then
+        lastUpPeak, lastUpPeakNum = upStr, upPeak
         set('NetUpPeak', upStr)
     end
-    local ceilings = 'Down ' .. formatRate(downPeak) .. ' / Up ' .. formatRate(upPeak)
-    if lastCeilings ~= ceilings then
-        lastCeilings = ceilings
-        set('NetScaleCeilings', ceilings)
+    if downChanged or upChanged or not lastCeilings then
+        local ceilings = 'Down ' .. formatRate(lastDownPeakNum or downPeak) .. ' / Up ' .. formatRate(lastUpPeakNum or upPeak)
+        if lastCeilings ~= ceilings then
+            lastCeilings = ceilings
+            set('NetScaleCeilings', ceilings)
+        end
     end
     if updateBars then
         SKIN:Bang('!UpdateMeasure', 'measureNetInBar')
@@ -238,12 +600,15 @@ function Initialize()
         }
         selected[family], attempted[family] = 1, 0
     end
-    identity, pingReady, lastRefresh = nil, false, nil
-    downPeak, upPeak, lastDownPeak, lastUpPeak, lastCeilings, copyFlash = 10240, 10240, nil, nil, nil, {}
+    identity, pingReady, lastRefresh, lastIdentityAt = nil, false, nil, nil
+    downPeak, upPeak, lastDownPeak, lastUpPeak, lastDownPeakNum, lastUpPeakNum, lastCeilings, copyFlash = 10240, 10240, nil, nil, nil, nil, nil, {}
     pingSamples, lastJitterSuffix, lastPingTooltip = {}, '', nil
-    resolvedUsagePath, legacyUsagePath = nil, nil
-    sessionRx, sessionTx, lastUsageSave, lastDataText, lastDataTooltip = 0, 0, os.time(), nil, nil
+    resolvedUsagePath, legacyUsagePath, resolvedHistoryPath = nil, nil, nil
+    sessionRx, sessionTx, lastUsageSave, lastDataText, lastDataTooltip, lastDataTooltipAt = 0, 0, os.time(), nil, nil, nil
     lastVpnDnsLabel, lastVpnDnsText, lastVpnDnsTooltip, lastVpnActive = nil, nil, nil, nil
+    lastNetRaw, lastNetCustomDns, cachedVars = nil, nil, {}
+    cachedUsageDay, cachedUsageHour, nextUsageDayCheck = nil, nil, 0
+    activeDnsRaw, activeDnsMode = '', ''
     loadDailyUsage()
     pingEnabled = SKIN:GetVariable('NetPingEnabled', '1') == '1'
     pingStarted = pingEnabled and os.time() or nil
@@ -328,10 +693,6 @@ function RefreshAll(networkChanged)
         SKIN:Bang('!UpdateMeasure', 'measurePing')
     end
     render()
-end
-
-local function userSettingsPath()
-    return contextMenu().ensureUserSettings(SKIN)
 end
 
 function ToggleScale()
@@ -421,6 +782,31 @@ function CyclePingHost()
     render()
 end
 
+function OpenUsageResetMenu()
+    local cm = contextMenu()
+    if not cm or not cm.openCustom then return end
+    cm.openCustom(SKIN, {
+        {'Reset session data', '[!CommandMeasure measureNetwork "ResetSessionData()"]'},
+        {"Reset today's data", '[!CommandMeasure measureNetwork "ResetDailyData()"]'},
+        {'Open data usage log', '[!CommandMeasure measureNetwork "OpenUsageLog()"]'},
+        {'---', '[]'},
+        {'Cancel', '[]'}
+    })
+end
+
+function OpenUsageLog()
+    if not usageDate then loadDailyUsage() end
+    local path = historyFilePath()
+    local dateStr = usageDate or currentUsageDay()
+    if not store().read(path) or
+        math.floor(dailyRx or 0) ~= math.floor(savedDailyRx or 0) or
+        math.floor(dailyTx or 0) ~= math.floor(savedDailyTx or 0) then
+        historyEntries[dateStr] = {a = dailyRx or 0, b = dailyTx or 0}
+        historyMod().save(path, CSV_HEADER, historyEntries, store())
+    end
+    SKIN:Bang('["' .. path .. '"]')
+end
+
 function ResetSessionData()
     sessionRx, sessionTx = 0, 0
     local sessStr = formatBytes(0)
@@ -428,7 +814,23 @@ function ResetSessionData()
     local text = sessStr .. ' / ' .. dayStr
     lastDataText = text
     set('NetDataText', text)
-    local tip = 'Session: ' .. sessStr .. ' | Today: ' .. dayStr .. ' | Click to reset session'
+    local tip = buildDataTooltip()
+    lastDataTooltip = tip
+    set('NetDataTooltip', tip)
+    render()
+end
+
+function ResetDailyData()
+    usageDate = currentUsageDay()
+    sessionRx, sessionTx, dailyRx, dailyTx = 0, 0, 0, 0
+    historyEntries[usageDate] = {a = 0, b = 0}
+    pastSums = historyMod().pastTotals(historyEntries, usageDate)
+    saveDailyUsage(os.time())
+    local zeroStr = formatBytes(0)
+    local text = zeroStr .. ' / ' .. zeroStr
+    lastDataText = text
+    set('NetDataText', text)
+    local tip = buildDataTooltip()
     lastDataTooltip = tip
     set('NetDataTooltip', tip)
     render()
@@ -440,10 +842,14 @@ local function updateDataUsage(now)
     local rx = math.max(0, netInMeasure and netInMeasure:GetValue() or 0)
     local tx = math.max(0, netOutMeasure and netOutMeasure:GetValue() or 0)
 
-    local today = os.date('%Y-%m-%d')
+    local today = currentUsageDay()
     if usageDate ~= today then
+        if usageDate and ((dailyRx or 0) > 0 or (dailyTx or 0) > 0 or historyEntries[usageDate]) then
+            historyEntries[usageDate] = {a = dailyRx or 0, b = dailyTx or 0}
+        end
         usageDate = today
         dailyRx, dailyTx = 0, 0
+        pastSums = historyMod().pastTotals(historyEntries, today)
         saveDailyUsage(now)
     end
 
@@ -467,12 +873,13 @@ local function updateDataUsage(now)
         lastDataText = text
         set('NetDataText', text)
     end
-    local tip = 'Session: ' .. formatBytes(sessionRx) .. ' down / ' .. formatBytes(sessionTx) ..
-        ' up#CRLF#Today: ' .. formatBytes(dailyRx) .. ' down / ' .. formatBytes(dailyTx) ..
-        ' up#CRLF#Click to reset session'
-    if lastDataTooltip ~= tip then
-        lastDataTooltip = tip
-        set('NetDataTooltip', tip)
+    if not lastDataTooltipAt or now - lastDataTooltipAt >= 15 or now < lastDataTooltipAt then
+        lastDataTooltipAt = now
+        local tip = buildDataTooltip()
+        if lastDataTooltip ~= tip then
+            lastDataTooltip = tip
+            set('NetDataTooltip', tip)
+        end
     end
 end
 
@@ -513,10 +920,26 @@ local function updateVpnDns()
         end
         return
     end
+    local customDnsRaw = SKIN:GetVariable('NetCustomDns', '')
+    if raw == lastNetRaw and customDnsRaw == lastNetCustomDns then return end
+    lastNetRaw, lastNetCustomDns = raw, customDnsRaw
     local vpn = raw:match('VPN=([^\r\n]+)') == '1'
     local vpnName = raw:match('VPNNAME=([^\r\n]*)') or ''
     local dns = raw:match('DNS=([^\r\n]*)') or ''
     local dnsRaw = raw:match('DNSRAW=([^\r\n]*)') or ''
+    local dnsMode = raw:match('DNSMODE=([^\r\n]*)') or ''
+    activeDnsRaw = dnsRaw:match('^([^,%s]+)') or ''
+    activeDnsMode = dnsMode
+
+    if activeDnsRaw ~= '' and (dns == '' or dns == activeDnsRaw) then
+        local custom = parseCustomDns(customDnsRaw)
+        for i = 1, #custom do
+            if dnsMatchesEntry(activeDnsRaw, custom[i]) then
+                dns = custom[i].name
+                break
+            end
+        end
+    end
 
     local label = vpn and 'VPN / DNS' or 'DNS'
     local text
@@ -603,9 +1026,12 @@ function Update()
         end
         if restored then SKIN:Bang('!Redraw') end
     end
-    local current = networkIdentity()
-    if identity and current ~= identity then RefreshAll(true) end
-    identity = current
+    if not lastIdentityAt or now - lastIdentityAt >= 5 or now < lastIdentityAt then
+        lastIdentityAt = now
+        local current = networkIdentity()
+        if identity and current ~= identity then RefreshAll(true) end
+        identity = current
+    end
     for _, family in ipairs({4, 6}) do
         if pending[family] then
             pending[family] = nil

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cwctype>
+#include <deque>
 #include <memory>
 #include <string>
 
@@ -25,7 +26,8 @@ HANDLE g_PluginActiveEvent = nullptr;
 
 void AcquirePluginActiveMarker() {
     AcquireSRWLockExclusive(&g_PluginActiveLock);
-    if (++g_ActiveMeasureCount == 1 && !g_PluginActiveEvent) {
+    ++g_ActiveMeasureCount;
+    if (!g_PluginActiveEvent) {
         g_PluginActiveEvent = CreateEventW(nullptr, TRUE, TRUE, kPluginActiveEventName);
     }
     ReleaseSRWLockExclusive(&g_PluginActiveLock);
@@ -91,6 +93,71 @@ struct MeasureHandle {
     std::wstring finishAction;
 };
 
+SRWLOCK g_SharedLock = SRWLOCK_INIT;
+int g_SharedRefCount = 0;
+HANDLE g_SharedMap = nullptr;
+const uint8_t* g_SharedView = nullptr;
+ULONGLONG g_SharedNextOpenRetryTick = 0;
+
+void AcquireSharedRef() {
+    AcquireSRWLockExclusive(&g_SharedLock);
+    ++g_SharedRefCount;
+    ReleaseSRWLockExclusive(&g_SharedLock);
+}
+
+void ReleaseSharedRef() {
+    AcquireSRWLockExclusive(&g_SharedLock);
+    if (g_SharedRefCount > 0 && --g_SharedRefCount == 0) {
+        if (g_SharedView) {
+            UnmapViewOfFile(g_SharedView);
+            g_SharedView = nullptr;
+        }
+        if (g_SharedMap) {
+            CloseHandle(g_SharedMap);
+            g_SharedMap = nullptr;
+        }
+        g_SharedNextOpenRetryTick = 0;
+    }
+    ReleaseSRWLockExclusive(&g_SharedLock);
+}
+
+const uint8_t* GetOrOpenSharedView(ULONGLONG nowTick) {
+    AcquireSRWLockShared(&g_SharedLock);
+    if (g_SharedView) {
+        const uint8_t* view = g_SharedView;
+        ReleaseSRWLockShared(&g_SharedLock);
+        return view;
+    }
+    if (nowTick < g_SharedNextOpenRetryTick) {
+        ReleaseSRWLockShared(&g_SharedLock);
+        return nullptr;
+    }
+    ReleaseSRWLockShared(&g_SharedLock);
+
+    AcquireSRWLockExclusive(&g_SharedLock);
+    if (!g_SharedView && nowTick >= g_SharedNextOpenRetryTick) {
+        HANDLE hMap = g_SharedMap ? g_SharedMap : OpenFileMappingW(FILE_MAP_READ, FALSE, kSharedMemoryName);
+        if (!hMap) {
+            g_SharedNextOpenRetryTick = nowTick + 500;
+        } else {
+            const uint8_t* pView = reinterpret_cast<const uint8_t*>(
+                MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, kSharedTotalBytes));
+            if (!pView) {
+                CloseHandle(hMap);
+                g_SharedMap = nullptr;
+                g_SharedNextOpenRetryTick = nowTick + 500;
+            } else {
+                g_SharedMap = hMap;
+                g_SharedView = pView;
+                g_SharedNextOpenRetryTick = 0;
+            }
+        }
+    }
+    const uint8_t* view = g_SharedView;
+    ReleaseSRWLockExclusive(&g_SharedLock);
+    return view;
+}
+
 struct MeasureData {
     void* rm = nullptr;
     int slotIndex = -1;
@@ -98,23 +165,20 @@ struct MeasureData {
     bool hasSharedSeq = false;
     uint32_t lastSeq = 0u;
     uint32_t lastWriterGen = 0u;
-    HANDLE hMap = nullptr;
-    const uint8_t* pView = nullptr;
+    ULONGLONG nextShmRetryTick = 0;
+    ULONGLONG nextFallbackRetryTick = 0;
+    bool hasDiskMeta = false;
+    std::wstring lastDiskPath;
+    DWORD lastDiskVolume = 0;
+    DWORD lastDiskIndexHigh = 0;
+    DWORD lastDiskIndexLow = 0;
+    FILETIME lastDiskWriteTime{};
+    DWORD lastDiskSizeHigh = 0;
+    DWORD lastDiskSizeLow = 0;
     std::wstring localFallbackPath;
     std::wstring fallbackPath;
     std::wstring cachedText;
     std::shared_ptr<MeasureHandle> handle;
-
-    ~MeasureData() {
-        if (pView) {
-            UnmapViewOfFile(pView);
-            pView = nullptr;
-        }
-        if (hMap) {
-            CloseHandle(hMap);
-            hMap = nullptr;
-        }
-    }
 };
 
 std::wstring TrimWide(const std::wstring& s) {
@@ -174,12 +238,31 @@ std::wstring ResolveLocalAppDataFallback(int slotIndex) {
     return localApp + L"SlateHUD\\Cache\\" + fileName;
 }
 
+void AssignUtf8ToWide(const char* data, size_t size, std::wstring& dest) {
+    if (!data || size == 0) {
+        dest.clear();
+        return;
+    }
+    if (size <= static_cast<size_t>(kSharedMaxPayloadBytes)) {
+        wchar_t wideBuf[kSharedMaxPayloadBytes];
+        int written = MultiByteToWideChar(CP_UTF8, 0, data, static_cast<int>(size), wideBuf, kSharedMaxPayloadBytes);
+        if (written > 0) {
+            dest.assign(wideBuf, static_cast<size_t>(written));
+            return;
+        }
+    }
+    int len = MultiByteToWideChar(CP_UTF8, 0, data, static_cast<int>(size), nullptr, 0);
+    if (len <= 0) {
+        dest.clear();
+        return;
+    }
+    dest.resize(static_cast<size_t>(len));
+    MultiByteToWideChar(CP_UTF8, 0, data, static_cast<int>(size), &dest[0], len);
+}
+
 std::wstring Utf8ToWide(const std::string& utf8) {
-    if (utf8.empty()) return std::wstring();
-    int len = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
-    if (len <= 0) return std::wstring();
-    std::wstring out(static_cast<size_t>(len), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), &out[0], len);
+    std::wstring out;
+    AssignUtf8ToWide(utf8.data(), utf8.size(), out);
     return out;
 }
 
@@ -192,98 +275,96 @@ std::string WideToUtf8(const std::wstring& wide) {
     return out;
 }
 
-bool TryReadSharedMemory(MeasureData* m, std::string& outUtf8, bool& unchanged) {
-    unchanged = false;
+enum ShmReadResult {
+    ShmUnavailable = 0,
+    ShmUnchanged = 1,
+    ShmUpdated = 2,
+    ShmContended = 3
+};
+
+ShmReadResult TryReadSharedMemory(MeasureData* m, ULONGLONG nowTick) {
     if (!m || m->slotIndex < 0 || m->slotIndex >= kSharedSlotCount) {
         if (m) {
             m->hasSharedSeq = false;
             m->lastSeq = 0u;
             m->lastWriterGen = 0u;
         }
-        return false;
+        return ShmUnavailable;
+    }
+    if (nowTick < m->nextShmRetryTick) {
+        return ShmUnavailable;
     }
 
-    if (!m->pView) {
-        if (!m->hMap) {
-            m->hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, kSharedMemoryName);
-            if (!m->hMap) {
-                m->hasSharedSeq = false;
-                m->lastSeq = 0u;
-                m->lastWriterGen = 0u;
-                return false;
-            }
-        }
-        m->pView = reinterpret_cast<const uint8_t*>(
-            MapViewOfFile(m->hMap, FILE_MAP_READ, 0, 0, kSharedTotalBytes));
-        if (!m->pView) {
-            CloseHandle(m->hMap);
-            m->hMap = nullptr;
-            m->hasSharedSeq = false;
-            m->lastSeq = 0u;
-            m->lastWriterGen = 0u;
-            return false;
-        }
+    const uint8_t* pView = GetOrOpenSharedView(nowTick);
+    if (!pView) {
+        m->hasSharedSeq = false;
+        m->lastSeq = 0u;
+        m->lastWriterGen = 0u;
+        return ShmUnavailable;
     }
 
-    const volatile uint32_t* header = reinterpret_cast<const volatile uint32_t*>(m->pView);
+    const volatile uint32_t* header = reinterpret_cast<const volatile uint32_t*>(pView);
     if (header[0] != kSharedMagic || header[1] != kSharedVersion ||
         static_cast<int32_t>(header[2]) < kSharedSlotCount ||
         static_cast<size_t>(header[3]) != kSharedSlotStride) {
         m->hasSharedSeq = false;
         m->lastSeq = 0u;
         m->lastWriterGen = 0u;
-        return false;
+        m->nextShmRetryTick = nowTick + 500;
+        return ShmUnavailable;
     }
 
     uint32_t writerGen = header[4];
     const size_t slotOffset = kSharedHeaderBytes + static_cast<size_t>(m->slotIndex) * kSharedSlotStride;
-    const volatile uint32_t* pSeq = reinterpret_cast<const volatile uint32_t*>(m->pView + slotOffset);
-    const volatile int32_t* pLen = reinterpret_cast<const volatile int32_t*>(m->pView + slotOffset + 4);
-    const char* pPayload = reinterpret_cast<const char*>(m->pView + slotOffset + 8);
+    const volatile uint32_t* pSeq = reinterpret_cast<const volatile uint32_t*>(pView + slotOffset);
+    const volatile int32_t* pLen = reinterpret_cast<const volatile int32_t*>(pView + slotOffset + 4);
+    const char* pPayload = reinterpret_cast<const char*>(pView + slotOffset + 8);
+    char rawBuf[kSharedMaxPayloadBytes];
 
     for (int attempt = 0; attempt < 8; attempt++) {
         uint32_t seq1 = *pSeq;
-        MemoryBarrier();
+        std::atomic_thread_fence(std::memory_order_acquire);
         if (seq1 == 0u) {
             m->hasSharedSeq = false;
             m->lastSeq = 0u;
             m->lastWriterGen = 0u;
-            return false;
+            m->nextShmRetryTick = nowTick + 500;
+            return ShmUnavailable;
         }
         if (attempt == 0 && m->hasSharedSeq && writerGen != 0u && writerGen == m->lastWriterGen &&
             (seq1 & 1u) == 0u && seq1 == m->lastSeq && header[4] == writerGen) {
-            unchanged = true;
-            return true;
+            return ShmUnchanged;
         }
         if ((seq1 & 1u) != 0u) {
-            Sleep(0);
+            if (attempt < 4) YieldProcessor();
+            else Sleep(0);
             continue;
         }
         int32_t len = *pLen;
         if (len < 0 || len > kSharedMaxPayloadBytes) {
-            Sleep(0);
+            if (attempt < 4) YieldProcessor();
+            else Sleep(0);
             continue;
         }
-        std::string buf(static_cast<size_t>(len), '\0');
-        if (len > 0) std::memcpy(&buf[0], pPayload, static_cast<size_t>(len));
-        MemoryBarrier();
+        if (len > 0) std::memcpy(rawBuf, pPayload, static_cast<size_t>(len));
+        std::atomic_thread_fence(std::memory_order_acquire);
         uint32_t seq2 = *pSeq;
         if (seq1 == seq2) {
-            outUtf8.swap(buf);
+            AssignUtf8ToWide(rawBuf, static_cast<size_t>(len), m->cachedText);
             m->lastSeq = seq1;
             m->lastWriterGen = writerGen;
             m->hasSharedSeq = (writerGen != 0u);
-            return true;
+            m->nextShmRetryTick = 0;
+            m->hasDiskMeta = false;
+            return ShmUpdated;
         }
     }
-    m->hasSharedSeq = false;
-    m->lastSeq = 0u;
-    m->lastWriterGen = 0u;
-    return false;
+    return ShmContended;
 }
 
-bool TryReadDiskFallback(const std::wstring& path, std::string& outUtf8) {
-    if (path.empty()) return false;
+bool TryReadDiskFallback(MeasureData* m, const std::wstring& path, bool& unchanged) {
+    unchanged = false;
+    if (!m || path.empty()) return false;
     HANDLE hFile = CreateFileW(
         path.c_str(),
         GENERIC_READ,
@@ -294,6 +375,22 @@ bool TryReadDiskFallback(const std::wstring& path, std::string& outUtf8) {
         nullptr);
     if (hFile == INVALID_HANDLE_VALUE) return false;
 
+    BY_HANDLE_FILE_INFORMATION info{};
+    bool haveInfo = GetFileInformationByHandle(hFile, &info) != FALSE;
+    if (haveInfo && m->hasDiskMeta &&
+        m->lastDiskPath == path &&
+        m->lastDiskVolume == info.dwVolumeSerialNumber &&
+        m->lastDiskIndexHigh == info.nFileIndexHigh &&
+        m->lastDiskIndexLow == info.nFileIndexLow &&
+        m->lastDiskWriteTime.dwLowDateTime == info.ftLastWriteTime.dwLowDateTime &&
+        m->lastDiskWriteTime.dwHighDateTime == info.ftLastWriteTime.dwHighDateTime &&
+        m->lastDiskSizeHigh == info.nFileSizeHigh &&
+        m->lastDiskSizeLow == info.nFileSizeLow) {
+        CloseHandle(hFile);
+        unchanged = true;
+        return true;
+    }
+
     LARGE_INTEGER fileSize{};
     if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart < 0 || fileSize.QuadPart > 262144) {
         CloseHandle(hFile);
@@ -301,7 +398,8 @@ bool TryReadDiskFallback(const std::wstring& path, std::string& outUtf8) {
     }
 
     size_t toRead = static_cast<size_t>(fileSize.QuadPart);
-    std::string data(toRead, '\0');
+    std::string data;
+    data.resize(toRead);
     size_t totalRead = 0;
     while (totalRead < toRead) {
         DWORD chunk = 0;
@@ -311,35 +409,82 @@ bool TryReadDiskFallback(const std::wstring& path, std::string& outUtf8) {
         totalRead += chunk;
     }
     CloseHandle(hFile);
-    data.resize(totalRead);
-    if (data.size() >= 3 &&
+
+    size_t offset = 0;
+    if (totalRead >= 3 &&
         static_cast<unsigned char>(data[0]) == 0xEF &&
         static_cast<unsigned char>(data[1]) == 0xBB &&
         static_cast<unsigned char>(data[2]) == 0xBF) {
-        data.erase(0, 3);
+        offset = 3;
     }
-    outUtf8.swap(data);
+    AssignUtf8ToWide(data.data() + offset, totalRead - offset, m->cachedText);
+    if (haveInfo) {
+        m->hasDiskMeta = true;
+        m->lastDiskPath = path;
+        m->lastDiskVolume = info.dwVolumeSerialNumber;
+        m->lastDiskIndexHigh = info.nFileIndexHigh;
+        m->lastDiskIndexLow = info.nFileIndexLow;
+        m->lastDiskWriteTime = info.ftLastWriteTime;
+        m->lastDiskSizeHigh = info.nFileSizeHigh;
+        m->lastDiskSizeLow = info.nFileSizeLow;
+    } else {
+        m->hasDiskMeta = false;
+    }
+    return true;
+}
+
+bool OverlappedTransfer(HANDLE hPipe, HANDLE hEvent, void* buf, DWORD len, bool isWrite, DWORD timeoutMs, DWORD& transferred) {
+    transferred = 0;
+    ResetEvent(hEvent);
+    OVERLAPPED ov{};
+    ov.hEvent = hEvent;
+    BOOL ok = isWrite
+        ? WriteFile(hPipe, buf, len, &transferred, &ov)
+        : ReadFile(hPipe, buf, len, &transferred, &ov);
+    if (!ok) {
+        DWORD err = GetLastError();
+        if (err != ERROR_IO_PENDING) return false;
+        DWORD wait = WaitForSingleObject(hEvent, timeoutMs);
+        if (wait != WAIT_OBJECT_0) {
+            CancelIoEx(hPipe, &ov);
+            GetOverlappedResult(hPipe, &ov, &transferred, TRUE);
+            return false;
+        }
+        if (!GetOverlappedResult(hPipe, &ov, &transferred, FALSE)) return false;
+    }
     return true;
 }
 
 bool TrySendPipeCommand(const std::string& cmdUtf8, std::string& replyUtf8) {
     replyUtf8.clear();
-    if (!WaitNamedPipeW(kPipeName, 150)) return false;
-
-    HANDLE hPipe = CreateFileW(
-        kPipeName,
-        GENERIC_READ | GENERIC_WRITE,
-        0,
-        nullptr,
-        OPEN_EXISTING,
-        0,
-        nullptr);
+    HANDLE hPipe = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        hPipe = CreateFileW(
+            kPipeName,
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED,
+            nullptr);
+        if (hPipe != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_PIPE_BUSY || attempt == 1 || !WaitNamedPipeW(kPipeName, 150)) {
+            return false;
+        }
+    }
     if (hPipe == INVALID_HANDLE_VALUE) return false;
+
+    HANDLE hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!hEvent) {
+        CloseHandle(hPipe);
+        return false;
+    }
 
     std::string line = cmdUtf8 + "\n";
     DWORD written = 0;
-    BOOL writeOk = WriteFile(hPipe, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+    bool writeOk = OverlappedTransfer(hPipe, hEvent, &line[0], static_cast<DWORD>(line.size()), true, 2000, written);
     if (!writeOk || written != line.size()) {
+        CloseHandle(hEvent);
         CloseHandle(hPipe);
         return false;
     }
@@ -347,10 +492,18 @@ bool TrySendPipeCommand(const std::string& cmdUtf8, std::string& replyUtf8) {
     char buf[512];
     DWORD read = 0;
     std::string reply;
-    while (ReadFile(hPipe, buf, sizeof(buf), &read, nullptr) && read > 0) {
+    ULONGLONG deadline = GetTickCount64() + 2000;
+    for (;;) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) break;
+        DWORD remaining = static_cast<DWORD>(deadline - now);
+        if (!OverlappedTransfer(hPipe, hEvent, buf, sizeof(buf), false, remaining, read) || read == 0) {
+            break;
+        }
         reply.append(buf, read);
         if (reply.find('\n') != std::string::npos || reply.size() > 2048) break;
     }
+    CloseHandle(hEvent);
     CloseHandle(hPipe);
     replyUtf8 = TrimAscii(reply);
     return !replyUtf8.empty();
@@ -403,14 +556,14 @@ std::wstring EscapeLuaSingleQuoted(const std::wstring& s) {
 struct BangJob {
     std::shared_ptr<MeasureHandle> handle;
     std::wstring args;
+    bool isSeek = false;
 };
 
-DWORD WINAPI BangWorkerProc(LPVOID param) {
-    std::unique_ptr<BangJob> job(static_cast<BangJob*>(param));
-    if (!job || !job->handle || !job->handle->alive.load()) return 0;
+void ExecuteBangJob(BangJob* job) {
+    if (!job || !job->handle || !job->handle->alive.load()) return;
 
     std::wstring trimmed = TrimWide(job->args);
-    if (trimmed.empty()) return 0;
+    if (trimmed.empty()) return;
 
     std::wstring firstToken;
     for (size_t i = 0; i < trimmed.size(); i++) {
@@ -453,7 +606,81 @@ DWORD WINAPI BangWorkerProc(LPVOID param) {
         }
         ReleaseSRWLockShared(&job->handle->lifeLock);
     }
-    return 0;
+}
+
+SRWLOCK g_QueueLock = SRWLOCK_INIT;
+std::deque<std::unique_ptr<BangJob>> g_BangQueue;
+bool g_QueueWorkerRunning = false;
+
+VOID CALLBACK QueueWorkerCallback(PTP_CALLBACK_INSTANCE instance, PVOID context) {
+    HMODULE pinned = static_cast<HMODULE>(context);
+    for (;;) {
+        std::unique_ptr<BangJob> job;
+        AcquireSRWLockExclusive(&g_QueueLock);
+        if (g_BangQueue.empty()) {
+            g_QueueWorkerRunning = false;
+            ReleaseSRWLockExclusive(&g_QueueLock);
+            break;
+        }
+        job = std::move(g_BangQueue.front());
+        g_BangQueue.pop_front();
+        ReleaseSRWLockExclusive(&g_QueueLock);
+
+        ExecuteBangJob(job.get());
+    }
+    if (pinned) {
+        FreeLibraryWhenCallbackReturns(instance, pinned);
+    }
+}
+
+bool IsSeekCommand(const std::wstring& args) {
+    std::wstring trimmed = TrimWide(args);
+    if (trimmed.size() < 4) return false;
+    for (size_t i = 0; i < 4; i++) {
+        if (std::towlower(trimmed[i]) != L"seek"[i]) return false;
+    }
+    return trimmed.size() == 4 || std::iswspace(trimmed[4]);
+}
+
+void EnqueueBangJob(std::unique_ptr<BangJob> job) {
+    bool startWorker = false;
+    AcquireSRWLockExclusive(&g_QueueLock);
+    if (job->isSeek) {
+        for (size_t i = g_BangQueue.size(); i > 0; i--) {
+            auto& existing = g_BangQueue[i - 1];
+            if (existing->isSeek && existing->handle == job->handle) {
+                existing->args = std::move(job->args);
+                ReleaseSRWLockExclusive(&g_QueueLock);
+                return;
+            }
+        }
+    }
+    g_BangQueue.push_back(std::move(job));
+    if (!g_QueueWorkerRunning) {
+        g_QueueWorkerRunning = true;
+        startWorker = true;
+    }
+    ReleaseSRWLockExclusive(&g_QueueLock);
+
+    if (startWorker) {
+        HMODULE selfModule = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            reinterpret_cast<LPCWSTR>(&QueueWorkerCallback),
+            &selfModule);
+        if (!TrySubmitThreadpoolCallback(QueueWorkerCallback, selfModule, nullptr)) {
+            std::unique_ptr<BangJob> fallbackJob;
+            AcquireSRWLockExclusive(&g_QueueLock);
+            if (!g_BangQueue.empty()) {
+                fallbackJob = std::move(g_BangQueue.front());
+                g_BangQueue.pop_front();
+            }
+            g_QueueWorkerRunning = false;
+            ReleaseSRWLockExclusive(&g_QueueLock);
+            if (selfModule) FreeLibrary(selfModule);
+            if (fallbackJob) ExecuteBangJob(fallbackJob.get());
+        }
+    }
 }
 
 } // namespace
@@ -463,6 +690,7 @@ extern "C" {
 __declspec(dllexport) void Initialize(void** data, void* rm) {
     EnsureApiResolved();
     AcquirePluginActiveMarker();
+    AcquireSharedRef();
     auto* measure = new MeasureData();
     measure->rm = rm;
     measure->handle = std::make_shared<MeasureHandle>();
@@ -511,6 +739,10 @@ __declspec(dllexport) void Reload(void* data, void* rm, double* /*maxValue*/) {
     measure->hasSharedSeq = false;
     measure->lastSeq = 0u;
     measure->lastWriterGen = 0u;
+    measure->nextShmRetryTick = 0;
+    measure->nextFallbackRetryTick = 0;
+    measure->hasDiskMeta = false;
+    measure->lastDiskPath.clear();
 }
 
 __declspec(dllexport) double Update(void* data) {
@@ -518,20 +750,23 @@ __declspec(dllexport) double Update(void* data) {
     if (!measure) return 0.0;
     measure->hasUpdated = true;
 
-    std::string utf8;
-    bool unchanged = false;
-    if (TryReadSharedMemory(measure, utf8, unchanged)) {
-        if (!unchanged) {
-            measure->cachedText = Utf8ToWide(utf8);
-        }
+    ULONGLONG nowTick = GetTickCount64();
+    ShmReadResult shm = TryReadSharedMemory(measure, nowTick);
+    if (shm == ShmUnchanged || shm == ShmUpdated || shm == ShmContended) {
         return measure->cachedText.empty() ? 0.0 : 1.0;
     }
-    if (!TryReadDiskFallback(measure->localFallbackPath, utf8) &&
-        !TryReadDiskFallback(measure->fallbackPath, utf8)) {
+    if (nowTick < measure->nextFallbackRetryTick) {
+        return measure->cachedText.empty() ? 0.0 : 1.0;
+    }
+    bool unchanged = false;
+    if (!TryReadDiskFallback(measure, measure->localFallbackPath, unchanged) &&
+        !TryReadDiskFallback(measure, measure->fallbackPath, unchanged)) {
         measure->cachedText.clear();
+        measure->hasDiskMeta = false;
+        measure->nextFallbackRetryTick = nowTick + 1000;
         return 0.0;
     }
-    measure->cachedText = Utf8ToWide(utf8);
+    measure->nextFallbackRetryTick = 0;
     return measure->cachedText.empty() ? 0.0 : 1.0;
 }
 
@@ -548,17 +783,16 @@ __declspec(dllexport) void ExecuteBang(void* data, LPCWSTR args) {
     auto* measure = static_cast<MeasureData*>(data);
     if (!measure || !measure->handle || !args || !*args) return;
 
-    auto* job = new BangJob();
-    job->handle = measure->handle;
-    job->args = args;
+    LPCWSTR finalArgs = args;
     if (g_RmReplaceVariables && measure->rm) {
         LPCWSTR expanded = g_RmReplaceVariables(measure->rm, args);
-        if (expanded) job->args = expanded;
+        if (expanded) finalArgs = expanded;
     }
-
-    if (!QueueUserWorkItem(BangWorkerProc, job, WT_EXECUTEDEFAULT)) {
-        BangWorkerProc(job);
-    }
+    std::unique_ptr<BangJob> job(new BangJob());
+    job->handle = measure->handle;
+    job->args = finalArgs;
+    job->isSeek = IsSeekCommand(job->args);
+    EnqueueBangJob(std::move(job));
 }
 
 __declspec(dllexport) void Finalize(void* data) {
@@ -571,6 +805,7 @@ __declspec(dllexport) void Finalize(void* data) {
         ReleaseSRWLockExclusive(&measure->handle->lifeLock);
     }
     delete measure;
+    ReleaseSharedRef();
     ReleasePluginActiveMarker();
 }
 

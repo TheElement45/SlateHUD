@@ -77,6 +77,7 @@ disk3=E:
 NetPingEnabled=0
 NetPingHost=1.1.1.1
 NetPingCustomHost=
+NetCustomDns=
 ; WAN IPv4 shown on the desktop: measureIPMasked = hidden (hover to reveal), measureIP = always visible
 NetIPDisplay=measureIPMasked
 ; 1 = bars scale to observed peak traffic; 0 = use the fixed limits below.
@@ -153,6 +154,8 @@ DiskDisplayMode=both
 DiskBinaryUnits=1
 ; 1 = logarithmic Read/Write bar scale (16 KiB/s to DiskActivityMax), 0 = linear.
 DiskLogScale=1
+; Local hour (0-23) when Disks and Network daily usage counters roll over (matches Notes).
+DailyResetHour=4
 ; Optional network and system history strips (0=compact, 1=show).
 NetHistory=0
 SysHistory=0

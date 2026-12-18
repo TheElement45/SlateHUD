@@ -35,9 +35,10 @@ SlateHUD/
 ├── NowPlaying.ini                # Windows SMTC media player card & audio output switcher
 ├── Apps/                         # Searchable 6-category application launcher
 │   ├── Apps.ini
+│   ├── Tiles.inc                 # Reusable 16-slot 4-column tile meter pool
 │   ├── README.md                 # Apps launcher setup, categorization & verification notes
 │   ├── Shortcuts.csv             # Default shortcut order, labels, categories, favorites, secondary link
-│   ├── Catalog.inc               # Generated local app catalog & meters (git-ignored)
+│   ├── Catalog.inc               # Generated data-only [Variables] app catalog (git-ignored)
 │   ├── Preferences.txt           # Personal pin/order/hide/category overrides (git-ignored)
 │   └── View.inc                  # Saved expanded category & per-category pages (git-ignored)
 ├── Games/                        # Steam, Epic, HoYoPlay, Desktop Games & standalone game hub
@@ -90,6 +91,7 @@ SlateHUD/
 │   ├── DisplayState.lua          # monitors.txt parser, role fallback & fullscreen stabilization
 │   ├── HelperWatchdog.lua        # Restarts SlateHUDHelper.exe when helper-health.txt is missing/stale
 │   ├── FileStore.lua             # Binary-safe atomic .tmp/.bak file write & recovery
+│   ├── UsageHistory.lua          # Daily CSV usage history helper (net-history.csv, disk-history.csv)
 │   ├── Notes.lua / NotesData.lua # Daily 4AM rollover, escaping, per-page undo & encoding-safe INI edit
 │   ├── Apps.lua                  # 6-category launcher UI, favorites, search, viewport fit & hover hints
 │   ├── GameHub.lua / GameHubData.lua / GameHubLayout.lua # Game Hub controller, data & layout
@@ -135,12 +137,12 @@ Save time by using these exact mappings rather than grepping across skins, C#, C
 - `Local\SlateHUDHelper.SharedState` — 64 KiB seqlock memory-mapped section.
 - `Local\SlateHUDHelper.PluginActive.v2` — manual-reset event held by `SlateHUD.dll`.
 - `Local\SlateHUDHelper.MediaWake` / `Local\SlateHUDHelper.CoverRefresh` — auto-reset wake & artwork refresh events.
-- `\\.\pipe\SlateHUDHelper.Pipe` — current-user ACL pipe; fixed command allowlist: `ping`, `playpause`, `next`, `prev`, `seek`, `shuffle`, `repeat`, `nextplayer`, `lockplayer`, `resetplayer`, `refetchcover`, `selectplayer`, `focusplayer`, `powermode`.
+- `\\.\pipe\SlateHUDHelper.Pipe` — current-user ACL pipe; fixed command allowlist: `ping`, `playpause`, `next`, `prev`, `seek`, `shuffle`, `repeat`, `nextplayer`, `lockplayer`, `resetplayer`, `refetchcover`, `selectplayer`, `focusplayer`, `powermode`, `setdns`.
 
 ### C. Storage Split (`%LOCALAPPDATA%\SlateHUD\Cache\` vs `@Resources\Cache\`)
 - **`%LOCALAPPDATA%\SlateHUD\Cache\`** (local, never cloud-synced):
   - Live fallback `.txt` snapshots when `PluginActive.v2` is unsignaled (0 files on disk when `SlateHUD.dll` is active).
-  - `Covers\` (`cover_<hash>.png`), `AppIcons\`, `GameIcons\`, `net-usage.txt`, `disk-usage.txt`.
+  - `Covers\` (`cover_<hash>.png`), `AppIcons\`, `GameIcons\`, `net-usage.txt`, `net-history.csv`, `disk-usage.txt`, `disk-history.csv`.
 - **`@Resources\Cache\`** (inside `Documents\Rainmeter\Skins\SlateHUD\` — **never add polled writes here**):
   - ONLY Rainmeter `@Include` files (`Display.inc`, `WindowsAccent.inc`, `GameIcons.inc`), manual scan caches/locks (`game_library.json`, `game_scan_status.txt`, `steam_genres.json`, `AppScan.lock`, `game_scan.lock`), and low-churn state (`VisualizerMode.txt`, `media_player.txt`).
 
@@ -177,7 +179,7 @@ Save time by using these exact mappings rather than grepping across skins, C#, C
 ### B. Context Menu Slot Contract (`1–18` vs `19–25`)
 - Rainmeter enforces a **25-slot limit** (`ContextTitle` / `ContextTitle2..25`).
 - Slots **1–18** belong to the shared suite menu. [`@Resources/Context.inc`](@Resources/Context.inc) and `SUITE_ITEMS` in [`@Resources/ContextMenu.lua`](@Resources/ContextMenu.lua) **must stay strictly identical**.
-- Skin-specific menu extensions (`System/System.ini` slots `19–23`, `Network/Network.ini` slots `19–24`, `Disks/Disks.ini` slots `19–23`, and `ContextMenu.openSuite(SKIN, extraItems)`) **must use slots 19–25**.
+- Skin-specific menu extensions (`System/System.ini` slots `19–23`, `Network/Network.ini` slots `19–25`, `Disks/Disks.ini` slots `19–25`, and `ContextMenu.openSuite(SKIN, extraItems)`) **must use slots 19–25**.
 - Contextual item menus (`ContextMenu.openCustom(SKIN, items)`) write from slot `1` and clear the trailing slot (`N + 1`).
 - `Context.inc` sets `DefaultDraggable=0` and `OnRefreshAction=[!Draggable 0]`. Skins defining their own `OnRefreshAction` must retain the leading `[!Draggable 0]`.
 
@@ -193,12 +195,13 @@ Save time by using these exact mappings rather than grepping across skins, C#, C
 - **Low Wakeup & Throttled I/O**: Keep `Apps` event-driven (`Update=-1`), `Notes` on `Update=30000`, and helper snapshots throttled via `SnapshotPublisher` (immediate publish on content change; 2s heartbeat for `monitors.txt` and `media-health.txt`, 5s for `helper-health.txt`, 2s GPU polling, 1s media/display polling).
 - **Helper Bounds & Locks**: Keep WinRT SMTC async calls bounded (`1.5s`), artwork HTTP fetches TLS 1.2+ only with `4s` timeouts, and cover state transitions guarded by `artworkLock` + `artworkGeneration` (`ArtworkHelper.cs`).
 - **Fullscreen Audio Suspension**: `Visualizer/Suspended.ini` (`VisualMode=3`) must contain **zero `AudioLevel` measures** so fullscreen suspension actually unloads audio capture; `Visualizer/Idle.ini` (`VisualMode=1`) uses peak detection only (no FFT bands).
+- **`UsageMonitor` & `DockNotes()` Gotchas**: In `Disks/Disks.ini`, keep `Calc` wrappers `measureDiskReadBytes`/`measureDiskWriteBytes` for `Text=%1B/s` (direct `UsageMonitor` string values emit `_Total`). In `GameHub.lua`, only internal callers passing `explicitHeight ~= nil` may skip `!Move` via `lastDock`; external `DockNotes()` (`Notes.ini`) and `PlaceNotes()` (`Layout.lua`) must always re-dock.
 
 ### F. Atomic Persistence, Locks & Data-Only Game Catalog
 - Lua runtime writes (`Notes` pages + `.undo`, `Display.inc`, `VisualizerMode.txt`, `Games` favorites/preferences/recent) must go through [`@Resources/FileStore.lua`](@Resources/FileStore.lua) (`.tmp` + `.bak` recovery). Notes page edits use [`@Resources/NotesData.lua`](@Resources/NotesData.lua) to preserve UTF-8/UTF-16 encoding and unrelated INI sections/comments.
 - C# snapshots use `WriteFast` (`MoveFileEx` with `REPLACE_EXISTING | WRITE_THROUGH`).
 - Scanners acquire exclusive locks (`@Resources/Cache/AppScan.lock`, `@Resources/Cache/game_scan.lock`) and publish atomically so interrupted/failed scans preserve the prior catalog and icon generation.
-- `ScanGames.ps1` emits data-only `[Variables]` (`Game<N>*`, `Platform<N>*`, `Utility<N>*`, `GameLibraryRevision`) in `Games/GameList.inc`; keep legacy `[Meter...]` fallback intact in `GameHubData.lua` unless intentionally deprecating it.
+- `ScanGames.ps1` emits data-only `[Variables]` (`Game<N>*`, `Platform<N>*`, `Utility<N>*`, `GameLibraryRevision`) in `Games/GameList.inc`; keep legacy `[Meter...]` fallback intact in `GameHubData.lua` unless intentionally deprecating it. `ScanApps.ps1` emits data-only `[Variables]` (`AppCatalogPool=1`, `App<NN>Icon`, `App<NN>Action`) in `Apps/Catalog.inc`, bound by `Apps.lua` to the fixed 16-slot pool in `Apps/Tiles.inc`.
 
 ### G. Git Hygiene & Privacy
 Never commit compiled binaries, personal files, or generated runtime artifacts (all listed in [`.gitignore`](.gitignore)):

@@ -15,6 +15,34 @@ function RunAppsTests(root,scratch)
     vars.App01SecondaryAction='["C:/Fixtures/Personal - Brave.lnk"]'
     local options,visible,meters,calls={},{},{},{}
     local output,query,acPower='','',1
+    local function visibleSlotFor(label)
+        for slot=1,16 do
+            local prefix='AppTile'..slot
+            if visible[prefix] and options[prefix..'Label'] and options[prefix..'Label'].Text==label then
+                return slot
+            end
+        end
+        return nil
+    end
+    local function isAppVisible(label)
+        return visibleSlotFor(label)~=nil
+    end
+    local function visibleCount()
+        local count=0
+        for slot=1,16 do if visible['AppTile'..slot] then count=count+1 end end
+        return count
+    end
+    local function slotHit(label)
+        local slot=assert(visibleSlotFor(label),'App not visible: '..label)
+        return options['AppTile'..slot..'Hit']
+    end
+    local function slotLabel(label)
+        local slot=assert(visibleSlotFor(label),'App not visible: '..label)
+        return options['AppTile'..slot..'Label']
+    end
+    local function hasTint(hit, rgba)
+        return hit and hit.Shape and hit.Shape:find('Fill Color '..rgba,1,true)~=nil
+    end
     SKIN={}
     function SKIN:GetVariable(name,fallback) return vars[name] or fallback end
     function SKIN:ReplaceVariables(value) return value end
@@ -37,7 +65,7 @@ function RunAppsTests(root,scratch)
         dofile(root..'/@Resources/Apps.lua'); Setup()
     end
     load()
-    local count=0; for _,v in pairs(visible) do if v then count=count+1 end end
+    local count=visibleCount()
     check(count==8,'Default view should show eight favorites')
     local compactHeight=vars.AppCardH
     check(compactHeight<=400,'Collapsed launcher is no longer compact')
@@ -47,22 +75,24 @@ function RunAppsTests(root,scratch)
         tonumber(options.MeterCategory5.Y)>tonumber(options.MeterCategory3.Y),'Six categories did not use three rows')
     Toggle('Utilities')
     check(vars.AppCardH==compactHeight+152,'Eight utility apps should use two extra rows')
-    check(visible.App15 and visible.App22,'Expanded utility apps missing')
+    check(isAppVisible('App 15') and isAppVisible('App 22'),'Expanded utility apps missing')
     Toggle('Development')
-    check(not visible.App15 and visible.App10,'Switching groups did not hide previous apps')
-    check(tonumber(options.App15Hit.Y)==102*1.125,'Hidden meters retain expanded bounds')
+    check(not isAppVisible('App 15') and isAppVisible('App 10'),'Switching groups did not hide previous apps')
+    check(tonumber(options.AppTile16Hit.Y)==102*1.125,'Hidden meters retain expanded bounds')
     Toggle('Development'); check(vars.AppCardH==compactHeight,'Collapsed card did not shrink')
 
     OpenMenu('App09'); ToggleFavorite()
     check(options.MeterHint.Text:find('full',1,true),'Ninth favorite was not refused')
     check(options.MeterFavorites.Text=='FAVORITES  8 / 8','Pin limit was exceeded')
-    OpenMenu('App01')
+    OpenTileMenu(visibleSlotFor('App 1'))
     check(options.Rainmeter.ContextTitle=='Unpin from favorites','Pinned app menu is incorrect')
     check(options.Rainmeter.ContextTitle9=='Open Personal profile','Profile action missing or overlaps new category actions')
     check(options.Rainmeter.ContextTitle7=='Move to System' and options.Rainmeter.ContextTitle8=='Move to Productivity','New categories missing from app menu')
     check(options.Rainmeter.ContextTitle12=='Hide app' and options.Rainmeter.ContextTitle13=='Show hidden apps','Hide/Show hidden actions misplaced in app menu')
-    LaunchSecondary()
+    LaunchSecondaryTile(visibleSlotFor('App 1'))
     check(calls[#calls][1]==vars.App01SecondaryAction,'Profile shortcut arguments were lost')
+    LaunchTile(visibleSlotFor('App 1'))
+    check(calls[#calls][1]=='["C:/Fixtures/Apps/Application 1.lnk"]','LaunchTile did not launch mapped app')
     ToggleFavorite()
     check(options.MeterFavorites.Text=='FAVORITES  7 / 8','Unpin did not update favorites')
     OpenMenu('App09'); ToggleFavorite(); MoveTo('Creative')
@@ -100,11 +130,11 @@ function RunAppsTests(root,scratch)
     vars.AppsOpenCategory='Utilities'; vars.AppsPageUtilities='1'
     load()
     local expanded,footer=vars.AppCardH,options.MeterPrev.Y
-    check(visible.App15 and not visible.App23 and options.MeterPage.Text=='1 / 3','Large category was not paged')
+    check(isAppVisible('App 15') and not isAppVisible('App 23') and options.MeterPage.Text=='1 / 3','Large category was not paged')
     ChangePage(1)
-    check(not visible.App15 and visible.App23 and visible.App30 and not visible.App31,'Second page has wrong apps')
+    check(not isAppVisible('App 15') and isAppVisible('App 23') and isAppVisible('App 30') and not isAppVisible('App 31'),'Second page has wrong apps')
     ChangePage(1)
-    check(visible.App31 and visible.App32 and not visible.App23,'Last page is missing apps')
+    check(isAppVisible('App 31') and isAppVisible('App 32') and not isAppVisible('App 23'),'Last page is missing apps')
     check(vars.AppCardH==expanded and options.MeterPrev.Y==footer,'Last page moved the card or navigation controls')
     ChangePage(1); check(options.MeterPage.Text=='3 / 3','Paging exceeded the last page')
     Toggle('Development'); Toggle('Utilities')
@@ -112,12 +142,12 @@ function RunAppsTests(root,scratch)
     load(); check(options.MeterPage.Text=='3 / 3','Page was lost after skin reload')
 
     query='  APPLICATION 31  '; Filter()
-    check(visible.App31 and not visible.App32 and options.MeterFavorites.Text=='RESULTS  1','Case-insensitive search failed')
+    check(isAppVisible('App 31') and not isAppVisible('App 32') and options.MeterFavorites.Text=='RESULTS  1','Case-insensitive search failed')
     check(options.MeterSearch.FontColor=='255,255,255,255','Active search did not use primary color')
     check(tonumber(options.MeterSearch.W)==264*1.125 and meters.MeterClearSearch,'Active search did not shrink width for clear button')
     check(meters.MeterCategory1==false,'Search results retained category controls')
     query='Application 1'; Filter()
-    check(visible.App01,'Search omitted a favorite or used the category filter')
+    check(isAppVisible('App 1'),'Search omitted a favorite or used the category filter')
     query='['; Filter()
     check(options.MeterFavorites.Text=='RESULTS  0' and meters.MeterEmpty,'Search interpreted a Lua pattern or omitted empty feedback')
     query='#ColorAccent#'; Filter(); EditSearch()
@@ -126,15 +156,13 @@ function RunAppsTests(root,scratch)
     check(options.MeterSearch.FontColor=='muted' and tonumber(options.MeterSearch.W)==288*1.125,'Cleared search did not restore placeholder color and full width')
 
     local hoverStart=#calls+1
-    Hover('App01')
-    check(options.App01Label.FontColor=='10,120,240,255' and options.App01Hit.SolidColor=='10,120,240,20','Hover ignores configured accent')
-    Hover('App02'); Leave('App01')
-    check(options.App01Label.FontColor=='white' and options.App02Label.FontColor=='10,120,240,255','Fast hover left the previous tile highlighted')
-    check(options.MeterHint.Text:find('Application 2',1,true),'Delayed leave cleared the current app hint')
+    Hover('App02')
+    check(slotLabel('App 2').FontColor=='10,120,240,255' and hasTint(slotHit('App 2'),'10,120,240,20'),'Hover ignores configured accent')
+    Hover('App03'); Leave('App02')
+    check(slotLabel('App 2').FontColor=='white' and slotLabel('App 3').FontColor=='10,120,240,255','Fast hover left the previous tile highlighted')
+    check(options.MeterHint.Text:find('Application 3',1,true),'Delayed leave cleared the current app hint')
     for i=1,100 do
-        local current=string.format('App%02d',i%8+1)
-        local previous=string.format('App%02d',(i+7)%8+1)
-        Hover(current); Leave(previous)
+        HoverTile(i%8+1); LeaveTile((i+7)%8+1)
     end
     HoverControl('MeterCategory5'); HoverControl('MeterCategory6'); LeaveControl('MeterCategory5')
     check(options.MeterHint.Text:find('Productivity',1,true),'Stale control leave cleared the latest hint')
@@ -150,12 +178,14 @@ function RunAppsTests(root,scratch)
         check(not (call[1]=='!UpdateMeter' and call[2]=='*'),'Hover updates the entire widget')
         check(not (call[1]=='!SetOption' and (call[3]=='X' or call[3]=='Y' or call[3]=='ToolTipText')),'Hover repositions meters or recreates popup tooltips')
     end
-    Hover('App01')
-    Leave('App01'); check(options.App01Label.FontColor=='white','Hover accent not cleared')
+    HoverTile(1)
+    LeaveTile(1); check(options.AppTile1Label.FontColor=='white','Hover accent not cleared')
+    local realTime, clock = os.time, 1000
+    os.time = function() return clock end
     vars.UiAnimations='1'; vars.UiAnimationsBatterySaver='1'; acPower=1
     local animStart=#calls+1
-    Hover('App01')
-    check(options.App01Hit.SolidColor=='10,120,240,4','Animated hover did not start from soft tint alpha')
+    HoverTile(1)
+    check(hasTint(options.AppTile1Hit,'10,120,240,4'),'Animated hover did not start from soft tint alpha')
     local firedTimer=false
     for i=animStart,#calls do
         if calls[i][1]=='!CommandMeasure' and calls[i][2]=='MeasureHoverAnim' and calls[i][3]=='Execute 1' then firedTimer=true end
@@ -163,16 +193,17 @@ function RunAppsTests(root,scratch)
     check(firedTimer,'Animated hover did not start ActionTimer')
     for _,expectedAlpha in ipairs({8,12,16,20}) do
         AnimStep()
-        check(options.App01Hit.SolidColor=='10,120,240,'..expectedAlpha,'Hover animation step did not ramp alpha to '..expectedAlpha)
+        check(hasTint(options.AppTile1Hit,'10,120,240,'..expectedAlpha),'Hover animation step did not ramp alpha to '..expectedAlpha)
     end
     for i=animStart,#calls do
         check(not (calls[i][1]=='!UpdateMeter' and calls[i][2]=='*'),'Animated hover triggered full skin meter update')
     end
-    Leave('App01')
-    acPower=0
-    Hover('App02')
-    check(options.App02Hit.SolidColor=='10,120,240,20','Battery saver did not bypass animated hover timer')
-    Leave('App02')
+    LeaveTile(1)
+    acPower=0; clock=clock+10
+    HoverTile(2)
+    check(hasTint(options.AppTile2Hit,'10,120,240,20'),'Battery saver did not bypass animated hover timer')
+    LeaveTile(2)
+    os.time = realTime
     vars.UiAnimations='0'; acPower=1
     OpenFolder(); check(calls[#calls][1]=='["C:/Fixtures/Apps"]','Shortcut folder link did not open')
     local savedFolder=vars.AppShortcutFolder; vars.AppShortcutFolder=''
@@ -190,7 +221,7 @@ function RunAppsTests(root,scratch)
     vars.AppCount='32'; vars.AppPreferencesFile=scratch..'/NoPreferences.txt'
     for i=1,32 do vars[string.format('App%02dFavorite',i)]='1' end
     vars.AppsOpenCategory=''
-    load(); count=0; for _,v in pairs(visible) do if v then count=count+1 end end
+    load(); count=visibleCount()
     check(count==8 and vars.AppCardH==compactHeight,'Configured favorite overflow escaped the eight-slot cap')
 
     vars.AppCount='34'
@@ -200,11 +231,11 @@ function RunAppsTests(root,scratch)
         vars[id..'Favorite']='0'; vars[id..'Category']=category
     end
     load(); Toggle('System')
-    check(visible.App33 and not visible.App34 and tonumber(options.App33Hit.Y)>tonumber(options.MeterCategory6.Y),'System group overlaps the third category row')
-    Toggle('Productivity'); check(visible.App34 and not visible.App33,'Productivity group did not switch exclusively')
+    check(isAppVisible('System') and not isAppVisible('Productivity') and tonumber(slotHit('System').Y)>tonumber(options.MeterCategory6.Y),'System group overlaps the third category row')
+    Toggle('Productivity'); check(isAppVisible('Productivity') and not isAppVisible('System'),'Productivity group did not switch exclusively')
     OpenMenu('App34'); MoveTo('System')
     load(); Toggle('System')
-    check(visible.App33 and visible.App34,'New category overrides did not persist')
+    check(isAppVisible('System') and isAppVisible('Productivity'),'New category overrides did not persist')
 
     dofile(root..'/@Resources/Layout.lua')
     for _,case in ipairs({{1920,1080},{1536,864},{1280,720}}) do
@@ -220,33 +251,33 @@ function RunAppsTests(root,scratch)
     SKIN.GetY=function() return 256 end
     Toggle('Utilities')
     check((tonumber(vars.AppCardH)+24)*1.125<=820-256,'Viewport fitting did not clamp Apps card height inside work area')
-    check(visible.App01 and visible.App15 and not visible.App19,'Constrained viewport did not reduce category page size while keeping favorites')
+    check(isAppVisible('App 1') and isAppVisible('App 15') and not isAppVisible('App 19'),'Constrained viewport did not reduce category page size while keeping favorites')
     vars.LayoutWorkHeight='720'
     Render()
     check((tonumber(vars.AppCardH)+24)*1.125<=720-256,'Compact-favorites viewport fitting exceeded work area')
-    check(not visible.App01 and options.MeterFavorites.Text:find('COLLAPSE GROUP',1,true),'Tight viewport did not reclaim favorites shelf')
+    check(not isAppVisible('App 1') and options.MeterFavorites.Text:find('COLLAPSE GROUP',1,true),'Tight viewport did not reclaim favorites shelf')
     vars.LayoutWorkHeight='560'
     Render()
-    check(not visible.App01 and visible.App15 and not visible.App19,'Sub-314px viewport did not keep single compact category row without favorites')
+    check(not isAppVisible('App 1') and isAppVisible('App 15') and not isAppVisible('App 19'),'Sub-314px viewport did not keep single compact category row without favorites')
     vars.LayoutWorkHeight=nil; vars.LayoutWorkY=nil; SKIN.GetY=nil; Toggle('Utilities')
     for i=9,32 do vars[string.format('App%02dFavorite',i)]='0' end
     load()
-    local left = tonumber(options.App02Hit.X)
+    local left = tonumber(slotHit('App 2').X)
     OpenMenu('App02'); MoveFavorite(1)
-    check(tonumber(options.App02Hit.X)>left,'Favorite move did not change displayed order')
+    check(tonumber(slotHit('App 2').X)>left,'Favorite move did not change displayed order')
     load()
-    check(tonumber(options.App02Hit.X)>left,'Favorite order was lost on refresh')
+    check(tonumber(slotHit('App 2').X)>left,'Favorite order was lost on refresh')
     OpenMenu('App02'); ToggleAppHidden()
-    check(not visible.App02,'Hidden favorite remained visible')
+    check(not isAppVisible('App 2'),'Hidden favorite remained visible')
     query='Application 2'; Filter()
-    check(not visible.App02,'Hidden app leaked into search results')
+    check(not isAppVisible('App 2'),'Hidden app leaked into search results')
     load(); ToggleHidden()
-    check(visible.App02,'Hidden app was not available to restore after refresh')
+    check(isAppVisible('App 2'),'Hidden app was not available to restore after refresh')
     OpenMenu('App02'); ToggleAppHidden(); ToggleHidden()
-    check(visible.App02,'Restored favorite was not visible')
-    local normalX=tonumber(options.App01Hit.X)
+    check(isAppVisible('App 2'),'Restored favorite was not visible')
+    local normalX=tonumber(slotHit('App 1').X)
     vars.BlurTightFrame='1'; Render()
-    check(math.abs(tonumber(options.App01Hit.X)-(normalX-8*1.125))<0.01,'Tight blur frame did not shift App tile coordinates')
+    check(math.abs(tonumber(slotHit('App 1').X)-(normalX-8*1.125))<0.01,'Tight blur frame did not shift App tile coordinates')
     vars.BlurTightFrame='0'; Render()
 
     -- Empty favorites + empty category must not overwrite each other.
@@ -260,14 +291,15 @@ function RunAppsTests(root,scratch)
 
     -- Shape hit hover + dynamic SecondaryLabel + Refit() + hidden search placeholder.
     vars.App01Favorite='1'; vars.App01SecondaryLabel='Work - Brave'
-    vars.AppCatalogShapeHit='1'; vars.AppsOpenCategory=''
+    vars.AppsOpenCategory=''
     load()
-    check(options.App01Hit.Shape and options.App01Hit.Shape:find('Fill Color 0,0,0,1',1,true),'Shape hit meter was not initialized')
-    Hover('App01')
-    check(options.App01Hit.Shape:find('Fill Color 10,120,240,20',1,true),'Shape hit hover did not tint fill')
-    HoverSecondary('App01')
+    local app1Slot=assert(visibleSlotFor('App 1'),'App 1 not visible')
+    check(hasTint(options['AppTile'..app1Slot..'Hit'],'0,0,0,1'),'Shape hit meter was not initialized')
+    HoverTile(app1Slot)
+    check(hasTint(options['AppTile'..app1Slot..'Hit'],'10,120,240,20'),'Shape hit hover did not tint fill')
+    HoverSecondaryTile(app1Slot)
     check(options.MeterHint.Text:find('Open Work - Brave',1,true),'HoverSecondary did not display custom secondary label')
-    Leave('App01')
+    LeaveTile(app1Slot)
     OpenMenu('App01')
     check(options.Rainmeter.ContextTitle9=='Open Work - Brave','App menu did not use custom SecondaryLabel')
     ToggleHidden()

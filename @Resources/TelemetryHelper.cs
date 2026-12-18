@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Management;
@@ -7,10 +9,12 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using Microsoft.Win32;
 
 partial class SlateHUDHelper
 {
@@ -136,7 +140,8 @@ partial class SlateHUDHelper
 
     internal static string GpuSnapshot(string values, DateTimeOffset now, string pageFile, string cpuTempLine, string extGpuLine, string cpuPowerLine, string gpuPausedReason)
     {
-        var sb = new StringBuilder(GpuSnapshot(values, now));
+        var sb = new StringBuilder(values != null ? values.Length + 96 : 96);
+        sb.Append(values).Append("\nUPDATED=").Append(UnixSeconds(now).ToString(CultureInfo.InvariantCulture));
         if (!string.IsNullOrEmpty(pageFile)) sb.Append("\nPAGEFILE=").Append(pageFile);
         if (!string.IsNullOrEmpty(cpuTempLine)) sb.Append("\nCPUTEMP=").Append(cpuTempLine);
         if (!string.IsNullOrEmpty(extGpuLine)) sb.Append("\nEXTGPU=").Append(extGpuLine);
@@ -243,14 +248,14 @@ partial class SlateHUDHelper
         string userPath = Path.Combine(baseDir, "UserSettings.inc");
         DateTime varTime = DateTime.MinValue;
         DateTime userTime = DateTime.MinValue;
-        try { if (File.Exists(varPath)) varTime = File.GetLastWriteTimeUtc(varPath); } catch { }
-        try { if (File.Exists(userPath)) userTime = File.GetLastWriteTimeUtc(userPath); } catch { }
+        try { varTime = File.GetLastWriteTimeUtc(varPath); } catch { }
+        try { userTime = File.GetLastWriteTimeUtc(userPath); } catch { }
 
         if (!hasCachedConfig || varTime != lastVariablesWriteUtc || userTime != lastUserSettingsWriteUtc)
         {
             changed = hasCachedConfig;
-            string varText = File.Exists(varPath) ? ReadTextSafe(varPath) : "";
-            string userText = File.Exists(userPath) ? ReadTextSafe(userPath) : "";
+            string varText = ReadTextSafe(varPath) ?? "";
+            string userText = ReadTextSafe(userPath) ?? "";
             cachedTelemetryConfig = ParseTelemetryConfig(varText, userText);
             lastVariablesWriteUtc = varTime;
             lastUserSettingsWriteUtc = userTime;
@@ -840,41 +845,76 @@ partial class SlateHUDHelper
         });
     }
 
+    static readonly object lhmJsonLock = new object();
+    static readonly JavaScriptSerializer lhmJsonSerializer = new JavaScriptSerializer();
+    static Dictionary<string, string> cachedLhmHwTypes = null;
+    static DateTime lhmHwTypesExpireUtc = DateTime.MinValue;
+    static DateTime nextLhmWmiRetryUtc = DateTime.MinValue;
+    static DateTime nextLhmHttpRetryUtc = DateTime.MinValue;
+    static DateTime nextPartialLhmProbeUtc = DateTime.MinValue;
+    static int lhmWmiInFlight = 0;
+
+    internal static void ResetExternalTelemetryBackoff()
+    {
+        nextLhmWmiRetryUtc = DateTime.MinValue;
+        nextLhmHttpRetryUtc = DateTime.MinValue;
+        nextPartialLhmProbeUtc = DateTime.MinValue;
+        lhmHwTypesExpireUtc = DateTime.MinValue;
+        lock (extSharedBufLock)
+        {
+            hwinfoShm.Reset();
+            afterburnerShm.Reset();
+        }
+    }
+
     internal static List<LhmSensorSample> ParseLhmJson(string json)
     {
         var samples = new List<LhmSensorSample>();
         if (string.IsNullOrWhiteSpace(json)) return samples;
-        var root = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+        Dictionary<string, object> root;
+        lock (lhmJsonLock)
+        {
+            root = lhmJsonSerializer.DeserializeObject(json) as Dictionary<string, object>;
+        }
         if (root == null) return samples;
         WalkLhmJson(root, "", "", samples);
         return samples;
     }
 
-    static List<LhmSensorSample> ReadLhmWmi()
+    static List<LhmSensorSample> ReadLhmWmi(out bool reachable)
     {
+        reachable = false;
         var samples = new List<LhmSensorSample>();
         try
         {
             var scope = new ManagementScope(@"\\.\root\LibreHardwareMonitor");
             scope.Connect();
+            reachable = true;
 
-            var hwTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            using (var hwSearcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT Identifier, HardwareType FROM Hardware")))
-            using (var hwResults = hwSearcher.Get())
+            Dictionary<string, string> hwTypes = cachedLhmHwTypes;
+            if (hwTypes == null || DateTime.UtcNow >= lhmHwTypesExpireUtc)
             {
-                foreach (ManagementBaseObject hw in hwResults)
+                hwTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                using (var hwSearcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT Identifier, HardwareType FROM Hardware")))
+                using (var hwResults = hwSearcher.Get())
                 {
-                    using (hw)
+                    foreach (ManagementBaseObject hw in hwResults)
                     {
-                        string id = hw["Identifier"] as string;
-                        string hType = hw["HardwareType"] as string;
-                        if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(hType))
-                            hwTypes[id] = hType;
+                        using (hw)
+                        {
+                            string id = hw["Identifier"] as string;
+                            string hType = hw["HardwareType"] as string;
+                            if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(hType))
+                                hwTypes[id] = hType;
+                        }
                     }
                 }
+                cachedLhmHwTypes = hwTypes;
+                lhmHwTypesExpireUtc = DateTime.UtcNow.AddSeconds(60);
             }
 
-            using (var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT Name, SensorType, Value, Parent, Identifier FROM Sensor")))
+            const string sensorQuery = "SELECT Name, SensorType, Value, Parent, Identifier FROM Sensor WHERE SensorType = 'Temperature' OR SensorType = 'Load' OR SensorType = 'Control' OR SensorType = 'Data' OR SensorType = 'SmallData' OR SensorType = 'Power' OR SensorType = 'Fan'";
+            using (var searcher = new ManagementObjectSearcher(scope, new ObjectQuery(sensorQuery)))
             using (var results = searcher.Get())
             {
                 foreach (ManagementBaseObject obj in results)
@@ -937,11 +977,9 @@ partial class SlateHUDHelper
         {
             var req = (HttpWebRequest)WebRequest.Create(endpoint);
             req.Method = "GET";
-            req.Timeout = LhmHttpTimeoutMs;
-            req.ReadWriteTimeout = LhmHttpTimeoutMs;
             req.AllowAutoRedirect = false;
             req.Proxy = null;
-            req.UserAgent = "SlateHUD/2.4";
+            req.UserAgent = "SlateHUD/2.5";
             byte[] bytes = await FetchHttpBytesAsync(req, LhmHttpTimeoutMs);
             if (bytes == null || bytes.Length == 0) return new List<LhmSensorSample>();
             return ParseLhmJson(Encoding.UTF8.GetString(bytes));
@@ -955,13 +993,43 @@ partial class SlateHUDHelper
     static async Task<LhmTelemetryResult> ReadLhmTelemetryAsync(TelemetryConfig cfg)
     {
         List<LhmSensorSample> samples = null;
-        if (cfg.LhmSource == "auto" || cfg.LhmSource == "wmi")
+        DateTime nowUtc = DateTime.UtcNow;
+        if ((cfg.LhmSource == "auto" || cfg.LhmSource == "wmi") && nowUtc >= nextLhmWmiRetryUtc)
         {
-            try { samples = await Bounded(Task.Run(() => ReadLhmWmi()), 2000, () => { }); }
-            catch (TimeoutException) { samples = null; }
+            if (System.Threading.Interlocked.CompareExchange(ref lhmWmiInFlight, 1, 0) == 0)
+            {
+                try
+                {
+                    bool wmiOk = false;
+                    samples = await Bounded(Task.Run(delegate
+                    {
+                        try
+                        {
+                            bool ok;
+                            var list = ReadLhmWmi(out ok);
+                            wmiOk = ok;
+                            return list;
+                        }
+                        finally
+                        {
+                            System.Threading.Interlocked.Exchange(ref lhmWmiInFlight, 0);
+                        }
+                    }), 2000, delegate { });
+                    if (!wmiOk) nextLhmWmiRetryUtc = DateTime.UtcNow.AddSeconds(30);
+                }
+                catch (TimeoutException)
+                {
+                    samples = null;
+                    nextLhmWmiRetryUtc = DateTime.UtcNow.AddSeconds(30);
+                }
+            }
         }
-        if ((samples == null || samples.Count == 0) && (cfg.LhmSource == "auto" || cfg.LhmSource == "http"))
+        if ((samples == null || samples.Count == 0) && (cfg.LhmSource == "auto" || cfg.LhmSource == "http") && nowUtc >= nextLhmHttpRetryUtc)
+        {
             samples = await ReadLhmHttpAsync(cfg.LhmEndpoint);
+            if (samples == null || samples.Count == 0)
+                nextLhmHttpRetryUtc = DateTime.UtcNow.AddSeconds(30);
+        }
         return SelectLhmTelemetry(samples);
     }
 
@@ -1001,12 +1069,47 @@ partial class SlateHUDHelper
     static extern UIntPtr VirtualQuery(IntPtr lpAddress, out MemoryBasicInformation lpBuffer, UIntPtr dwLength);
 
     static readonly object extSharedBufLock = new object();
+    static readonly UIntPtr MbiSize = (UIntPtr)Marshal.SizeOf(typeof(MemoryBasicInformation));
+    static readonly string[] HwinfoMapNames = new[] { @"Global\HWiNFO_SENS_SM2", @"Local\HWiNFO_SENS_SM2", "HWiNFO_SENS_SM2" };
+    static readonly string[] AfterburnerMapNames = new[] { "MAHMSharedMemory", @"Global\MAHMSharedMemory" };
+    static readonly byte[] extHeaderBuf = new byte[44];
     static byte[] extSharedBuf = null;
+    static readonly Encoding Win1252 = InitWin1252();
 
-    static int ReadSharedMemoryIntoBuffer(string[] mapNames, int maxBytes, out byte[] buffer)
+    sealed class CachedExtShm
     {
-        buffer = null;
-        if (mapNames == null || maxBytes <= 0) return 0;
+        public IntPtr Map;
+        public IntPtr View;
+        public ulong RegionSize;
+        public DateTime NextRetryUtc;
+        public bool HasLastTime;
+        public long LastTime;
+        public LhmTelemetryResult CachedResult;
+
+        public void Unmap()
+        {
+            if (View != IntPtr.Zero) { try { UnmapViewOfFile(View); } catch { } View = IntPtr.Zero; }
+            if (Map != IntPtr.Zero) { try { CloseHandle(Map); } catch { } Map = IntPtr.Zero; }
+            RegionSize = 0;
+            HasLastTime = false;
+            LastTime = 0;
+        }
+
+        public void Reset()
+        {
+            Unmap();
+            NextRetryUtc = DateTime.MinValue;
+            CachedResult = EmptyTelemetryResult();
+        }
+    }
+
+    static readonly CachedExtShm hwinfoShm = new CachedExtShm();
+    static readonly CachedExtShm afterburnerShm = new CachedExtShm();
+
+    static bool EnsureExtShmOpen(CachedExtShm cache, string[] mapNames, DateTime nowUtc)
+    {
+        if (cache.View != IntPtr.Zero) return true;
+        if (nowUtc < cache.NextRetryUtc) return false;
         for (int i = 0; i < mapNames.Length; i++)
         {
             string name = mapNames[i];
@@ -1018,40 +1121,55 @@ partial class SlateHUDHelper
                 hMap = OpenFileMappingW(FILE_MAP_READ, false, name);
                 if (hMap == IntPtr.Zero) continue;
                 pView = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, UIntPtr.Zero);
-                if (pView == IntPtr.Zero) continue;
+                if (pView == IntPtr.Zero) { CloseHandle(hMap); continue; }
                 MemoryBasicInformation mbi;
-                if (VirtualQuery(pView, out mbi, (UIntPtr)Marshal.SizeOf(typeof(MemoryBasicInformation))) == UIntPtr.Zero)
-                    continue;
-                ulong regionSize = mbi.RegionSize.ToUInt64();
-                if (regionSize == 0) continue;
-                int len = (int)Math.Min((ulong)maxBytes, regionSize);
-                if (len <= 0) continue;
-                if (extSharedBuf == null || extSharedBuf.Length < len)
+                if (VirtualQuery(pView, out mbi, MbiSize) == UIntPtr.Zero || mbi.RegionSize.ToUInt64() == 0)
                 {
-                    int alloc = Math.Min(maxBytes, ((len + 65535) / 65536) * 65536);
-                    if (alloc < len) alloc = len;
-                    extSharedBuf = new byte[alloc];
+                    UnmapViewOfFile(pView);
+                    CloseHandle(hMap);
+                    continue;
                 }
-                Marshal.Copy(pView, extSharedBuf, 0, len);
-                buffer = extSharedBuf;
-                return len;
+                cache.Map = hMap;
+                cache.View = pView;
+                cache.RegionSize = mbi.RegionSize.ToUInt64();
+                cache.NextRetryUtc = DateTime.MinValue;
+                return true;
             }
             catch
-            {
-            }
-            finally
             {
                 if (pView != IntPtr.Zero) { try { UnmapViewOfFile(pView); } catch { } }
                 if (hMap != IntPtr.Zero) { try { CloseHandle(hMap); } catch { } }
             }
         }
-        return 0;
+        cache.NextRetryUtc = nowUtc.AddSeconds(15);
+        return false;
+    }
+
+    static int CopyExtShmSlice(IntPtr pView, ulong regionSize, int maxBytes, int neededBytes, out byte[] buffer)
+    {
+        buffer = null;
+        int len = (int)Math.Min((ulong)Math.Min(maxBytes, neededBytes), regionSize);
+        if (len <= 0) return 0;
+        if (extSharedBuf == null || extSharedBuf.Length < len)
+        {
+            int alloc = Math.Min(maxBytes, ((len + 65535) / 65536) * 65536);
+            if (alloc < len) alloc = len;
+            extSharedBuf = new byte[alloc];
+        }
+        Marshal.Copy(pView, extSharedBuf, 0, len);
+        buffer = extSharedBuf;
+        return len;
+    }
+
+    static Encoding InitWin1252()
+    {
+        try { return Encoding.GetEncoding(1252); }
+        catch { return Encoding.Default; }
     }
 
     static Encoding AnsiEncoding()
     {
-        try { return Encoding.GetEncoding(1252); }
-        catch { return Encoding.Default; }
+        return Win1252;
     }
 
     static string ReadAnsiZ(byte[] data, int offset, int maxLen)
@@ -1231,9 +1349,9 @@ partial class SlateHUDHelper
         for (uint s = 0; s < sensorCount; s++)
         {
             int sOff = (int)((long)sensorOffset + (long)s * (long)sensorSize);
-            string origName = ReadAnsiZ(data, dataLength, sOff + 8, 128);
-            string userName = ReadAnsiZ(data, dataLength, sOff + 136, 128);
-            string name = !string.IsNullOrWhiteSpace(origName) ? origName : userName;
+            string name = ReadAnsiZ(data, dataLength, sOff + 8, 128);
+            if (string.IsNullOrWhiteSpace(name))
+                name = ReadAnsiZ(data, dataLength, sOff + 136, 128);
             bool isGpu;
             bool isIntegrated;
             sensorTypes[s] = ClassifyHwinfoSensor(name, out isGpu, out isIntegrated);
@@ -1250,20 +1368,22 @@ partial class SlateHUDHelper
         {
             int rOff = (int)((long)readingOffset + (long)r * (long)readingSize);
             int tReading = BitConverter.ToInt32(data, rOff);
+            if (tReading != 1 && tReading != 3 && tReading != 5 && tReading != 7 && tReading != 8) continue;
             uint sensorIndex = BitConverter.ToUInt32(data, rOff + 4);
             if (sensorIndex >= sensorCount) continue;
 
             string hwType = sensorTypes[sensorIndex];
             if (string.IsNullOrEmpty(hwType)) continue;
 
-            string labelOrig = ReadAnsiZ(data, dataLength, rOff + 12, 128);
-            string labelUser = ReadAnsiZ(data, dataLength, rOff + 140, 128);
-            string label = !string.IsNullOrWhiteSpace(labelOrig) ? labelOrig : labelUser;
+            double val = BitConverter.ToDouble(data, rOff + 284);
+            if (!IsFiniteDouble(val)) continue;
+
+            string label = ReadAnsiZ(data, dataLength, rOff + 12, 128);
+            if (string.IsNullOrWhiteSpace(label))
+                label = ReadAnsiZ(data, dataLength, rOff + 140, 128);
             if (string.IsNullOrWhiteSpace(label)) continue;
 
             string unit = ReadAnsiZ(data, dataLength, rOff + 268, 16);
-            double val = BitConverter.ToDouble(data, rOff + 284);
-            if (!IsFiniteDouble(val)) continue;
 
             if (hwType == "Cpu")
             {
@@ -1471,11 +1591,54 @@ partial class SlateHUDHelper
 
     static LhmTelemetryResult ReadHWiNFOTelemetry(long nowUnixSeconds)
     {
+        const int maxBytes = 4 * 1024 * 1024;
+        DateTime nowUtc = DateTime.UtcNow;
         lock (extSharedBufLock)
         {
-            byte[] buf;
-            int len = ReadSharedMemoryIntoBuffer(new[] { @"Global\HWiNFO_SENS_SM2", @"Local\HWiNFO_SENS_SM2", "HWiNFO_SENS_SM2" }, 4 * 1024 * 1024, out buf);
-            return ParseHWiNFOBuffer(buf, len, nowUnixSeconds);
+            if (!EnsureExtShmOpen(hwinfoShm, HwinfoMapNames, nowUtc)) return EmptyTelemetryResult();
+            try
+            {
+                if (hwinfoShm.RegionSize < 44) { hwinfoShm.Unmap(); hwinfoShm.NextRetryUtc = nowUtc.AddSeconds(15); return EmptyTelemetryResult(); }
+                Marshal.Copy(hwinfoShm.View, extHeaderBuf, 0, 44);
+                uint signature = BitConverter.ToUInt32(extHeaderBuf, 0);
+                uint version = BitConverter.ToUInt32(extHeaderBuf, 4);
+                long pollTime = BitConverter.ToInt64(extHeaderBuf, 12);
+                if (signature != HwinfoSignature || version < 1u ||
+                    (nowUnixSeconds > 0 && pollTime > 0 && (nowUnixSeconds - pollTime > 15 || pollTime - nowUnixSeconds > 30)))
+                {
+                    hwinfoShm.Unmap();
+                    hwinfoShm.NextRetryUtc = nowUtc.AddSeconds(10);
+                    return EmptyTelemetryResult();
+                }
+                if (hwinfoShm.HasLastTime && pollTime != 0 && pollTime == hwinfoShm.LastTime)
+                    return hwinfoShm.CachedResult;
+
+                uint sensorOffset = BitConverter.ToUInt32(extHeaderBuf, 20);
+                uint sensorSize = BitConverter.ToUInt32(extHeaderBuf, 24);
+                uint sensorCount = BitConverter.ToUInt32(extHeaderBuf, 28);
+                uint readingOffset = BitConverter.ToUInt32(extHeaderBuf, 32);
+                uint readingSize = BitConverter.ToUInt32(extHeaderBuf, 36);
+                uint readingCount = BitConverter.ToUInt32(extHeaderBuf, 40);
+                long sensorEnd = (long)sensorOffset + (long)sensorCount * (long)sensorSize;
+                long readingEnd = (long)readingOffset + (long)readingCount * (long)readingSize;
+                long needed = Math.Max(44L, Math.Max(sensorEnd, readingEnd));
+                if (needed > maxBytes || (ulong)needed > hwinfoShm.RegionSize)
+                    return EmptyTelemetryResult();
+
+                byte[] buf;
+                int len = CopyExtShmSlice(hwinfoShm.View, hwinfoShm.RegionSize, maxBytes, (int)needed, out buf);
+                LhmTelemetryResult parsed = ParseHWiNFOBuffer(buf, len, nowUnixSeconds);
+                hwinfoShm.HasLastTime = pollTime != 0;
+                hwinfoShm.LastTime = pollTime;
+                hwinfoShm.CachedResult = parsed;
+                return parsed;
+            }
+            catch
+            {
+                hwinfoShm.Unmap();
+                hwinfoShm.NextRetryUtc = nowUtc.AddSeconds(15);
+                return EmptyTelemetryResult();
+            }
         }
     }
 
@@ -1647,7 +1810,7 @@ partial class SlateHUDHelper
                 gpuOrder.Add(dwGpu);
             }
 
-            string norm = Regex.Replace(lower, @"^gpu\d+\s+", "");
+            string norm = StripGpuPrefix(lower);
 
             if (unitTrim == "%" && fData >= 0.0f && fData <= 100.0f &&
                 !norm.Contains("fb") && !norm.Contains("vid") && !norm.Contains("bus") &&
@@ -1771,12 +1934,72 @@ partial class SlateHUDHelper
 
     static LhmTelemetryResult ReadAfterburnerTelemetry(long nowUnixSeconds)
     {
+        const int maxBytes = 4 * 1024 * 1024;
+        DateTime nowUtc = DateTime.UtcNow;
         lock (extSharedBufLock)
         {
-            byte[] buf;
-            int len = ReadSharedMemoryIntoBuffer(new[] { "MAHMSharedMemory", @"Global\MAHMSharedMemory" }, 4 * 1024 * 1024, out buf);
-            return ParseAfterburnerBuffer(buf, len, nowUnixSeconds);
+            if (!EnsureExtShmOpen(afterburnerShm, AfterburnerMapNames, nowUtc)) return EmptyTelemetryResult();
+            try
+            {
+                if (afterburnerShm.RegionSize < 32) { afterburnerShm.Unmap(); afterburnerShm.NextRetryUtc = nowUtc.AddSeconds(15); return EmptyTelemetryResult(); }
+                Marshal.Copy(afterburnerShm.View, extHeaderBuf, 0, 32);
+                uint signature = BitConverter.ToUInt32(extHeaderBuf, 0);
+                uint version = BitConverter.ToUInt32(extHeaderBuf, 4);
+                uint headerSize = BitConverter.ToUInt32(extHeaderBuf, 8);
+                uint numEntries = BitConverter.ToUInt32(extHeaderBuf, 12);
+                uint entrySize = BitConverter.ToUInt32(extHeaderBuf, 16);
+                uint time = BitConverter.ToUInt32(extHeaderBuf, 20);
+                if (signature != MahmSignature || headerSize < 24 || entrySize < 1316 || numEntries > 4096 ||
+                    (nowUnixSeconds > 0 && time > 0 && (nowUnixSeconds - (long)time > 15 || (long)time - nowUnixSeconds > 30)))
+                {
+                    afterburnerShm.Unmap();
+                    afterburnerShm.NextRetryUtc = nowUtc.AddSeconds(10);
+                    return EmptyTelemetryResult();
+                }
+                if (afterburnerShm.HasLastTime && time != 0 && (long)time == afterburnerShm.LastTime)
+                    return afterburnerShm.CachedResult;
+
+                long needed = (long)headerSize + (long)numEntries * (long)entrySize;
+                if (version >= 0x00020000u && headerSize >= 32)
+                {
+                    uint numGpuEntries = BitConverter.ToUInt32(extHeaderBuf, 24);
+                    uint gpuEntrySize = BitConverter.ToUInt32(extHeaderBuf, 28);
+                    if (numGpuEntries > 0 && numGpuEntries <= 64 && gpuEntrySize >= 1304)
+                        needed += (long)numGpuEntries * (long)gpuEntrySize;
+                }
+                if (needed > maxBytes || (ulong)needed > afterburnerShm.RegionSize)
+                    return EmptyTelemetryResult();
+
+                byte[] buf;
+                int len = CopyExtShmSlice(afterburnerShm.View, afterburnerShm.RegionSize, maxBytes, (int)needed, out buf);
+                LhmTelemetryResult parsed = ParseAfterburnerBuffer(buf, len, nowUnixSeconds);
+                afterburnerShm.HasLastTime = time != 0;
+                afterburnerShm.LastTime = time;
+                afterburnerShm.CachedResult = parsed;
+                return parsed;
+            }
+            catch
+            {
+                afterburnerShm.Unmap();
+                afterburnerShm.NextRetryUtc = nowUtc.AddSeconds(15);
+                return EmptyTelemetryResult();
+            }
         }
+    }
+
+    static string StripGpuPrefix(string lower)
+    {
+        if (lower.Length > 4 && lower[0] == 'g' && lower[1] == 'p' && lower[2] == 'u')
+        {
+            int i = 3;
+            while (i < lower.Length && lower[i] >= '0' && lower[i] <= '9') i++;
+            if (i > 3 && i < lower.Length && char.IsWhiteSpace(lower[i]))
+            {
+                while (i < lower.Length && char.IsWhiteSpace(lower[i])) i++;
+                return lower.Substring(i);
+            }
+        }
+        return lower;
     }
 
     static void MergeExternalTelemetry(ref LhmTelemetryResult combined, LhmTelemetryResult src, bool needGpu)
@@ -1859,12 +2082,17 @@ partial class SlateHUDHelper
             return outcome;
         }
 
-        if (allowLhmNow)
+        bool onlyMissingSecondary = combined.HasCpuTemp && (!needExternalGpu || combined.HasGpu) && !combined.HasCpuPower;
+        if (allowLhmNow && (!onlyMissingSecondary || DateTime.UtcNow >= nextPartialLhmProbeUtc))
         {
             outcome.LhmTried = true;
             LhmTelemetryResult lhm = await ReadLhmTelemetryAsync(cfg);
             outcome.LhmReachable = lhm.Reachable;
             MergeExternalTelemetry(ref combined, lhm, needExternalGpu);
+            if (onlyMissingSecondary && !combined.HasCpuPower)
+                nextPartialLhmProbeUtc = DateTime.UtcNow.AddSeconds(15);
+            else if (combined.HasCpuPower)
+                nextPartialLhmProbeUtc = DateTime.MinValue;
         }
 
         outcome.Telemetry = combined;
@@ -1893,30 +2121,44 @@ partial class SlateHUDHelper
     [DllImport("psapi.dll", SetLastError = true)] static extern bool GetPerformanceInfo(out PerformanceInformation info, uint size);
     [DllImport("psapi.dll", EntryPoint = "EnumPageFilesW", SetLastError = true)] static extern bool EnumPageFiles(EnumPageFilesProc callback, IntPtr context);
 
+    static readonly uint PerfInfoSize = (uint)Marshal.SizeOf(typeof(PerformanceInformation));
+    [ThreadStatic] static ulong pfPageSize;
+    [ThreadStatic] static ulong pfUsedBytes;
+    [ThreadStatic] static ulong pfTotalBytes;
+    static readonly EnumPageFilesProc PageFileCallback = OnEnumPageFile;
+
+    static bool OnEnumPageFile(IntPtr context, ref EnumPageFileInformation info, string file)
+    {
+        pfUsedBytes += info.TotalInUse.ToUInt64() * pfPageSize;
+        pfTotalBytes += info.TotalSize.ToUInt64() * pfPageSize;
+        return true;
+    }
+
     static string ReadPageFile()
     {
         try
         {
             PerformanceInformation perf = new PerformanceInformation();
-            perf.cb = (uint)Marshal.SizeOf(typeof(PerformanceInformation));
+            perf.cb = PerfInfoSize;
             if (!GetPerformanceInfo(out perf, perf.cb)) return null;
             ulong pageSize = perf.PageSize.ToUInt64();
             if (pageSize == 0) return null;
-            ulong usedBytes = 0, totalBytes = 0;
-            bool ok = EnumPageFiles((IntPtr context, ref EnumPageFileInformation info, string file) =>
-            {
-                usedBytes += info.TotalInUse.ToUInt64() * pageSize;
-                totalBytes += info.TotalSize.ToUInt64() * pageSize;
-                return true;
-            }, IntPtr.Zero);
-            if (!ok) return null;
-            return usedBytes.ToString(CultureInfo.InvariantCulture) + "," + totalBytes.ToString(CultureInfo.InvariantCulture);
+            pfPageSize = pageSize;
+            pfUsedBytes = 0;
+            pfTotalBytes = 0;
+            if (!EnumPageFiles(PageFileCallback, IntPtr.Zero)) return null;
+            return pfUsedBytes.ToString(CultureInfo.InvariantCulture) + "," + pfTotalBytes.ToString(CultureInfo.InvariantCulture);
         }
         catch { return null; }
     }
 
+    static bool nvmlMissing = false;
+    static bool nvmlPowerUnsupported = false;
+    static bool nvmlFanUnsupported = false;
+
     static bool NvmlInit()
     {
+        if (nvmlMissing) return false;
         try
         {
             if (!nvmlInitialized)
@@ -1924,7 +2166,18 @@ partial class SlateHUDHelper
                 if (nvmlInit_v2() != 0) return false;
                 nvmlInitialized = true;
             }
-            if (nvmlDeviceGetHandleByIndex_v2(0, out gpuDev) == 0) return true;
+            if (nvmlDeviceGetHandleByIndex_v2(0, out gpuDev) == 0)
+            {
+                nvmlPowerUnsupported = false;
+                nvmlFanUnsupported = false;
+                return true;
+            }
+            GpuFailed();
+            return false;
+        }
+        catch (DllNotFoundException)
+        {
+            nvmlMissing = true;
             GpuFailed();
             return false;
         }
@@ -1942,8 +2195,20 @@ partial class SlateHUDHelper
                 nvmlDeviceGetMemoryInfo(gpuDev, out m) != 0 || m.total == 0)
                 return GpuFailed();
             bool hasTemp = nvmlDeviceGetTemperature(gpuDev, 0, out temp) == 0;
-            bool hasPower = nvmlDeviceGetPowerUsage(gpuDev, out mw) == 0;
-            bool hasFan = nvmlDeviceGetFanSpeed(gpuDev, out fan) == 0;
+            bool hasPower = false;
+            if (!nvmlPowerUnsupported)
+            {
+                int rc = nvmlDeviceGetPowerUsage(gpuDev, out mw);
+                if (rc == 0) hasPower = true;
+                else if (rc == 3) nvmlPowerUnsupported = true;
+            }
+            bool hasFan = false;
+            if (!nvmlFanUnsupported)
+            {
+                int rc = nvmlDeviceGetFanSpeed(gpuDev, out fan);
+                if (rc == 0) hasFan = true;
+                else if (rc == 3) nvmlFanUnsupported = true;
+            }
             return string.Format(CultureInfo.InvariantCulture, "{0}, {1}, {2}, {3}, {4}, {5}",
                 u.gpu, m.used / 1048576UL, m.total / 1048576UL, hasTemp ? (int)temp : -1,
                 hasPower ? (int)Math.Round(mw / 1000.0) : -1, hasFan ? (int)fan : -1);
@@ -2018,10 +2283,31 @@ partial class SlateHUDHelper
         return "";
     }
 
+    static string ReadInterfaceDnsMode(string nicId, bool isIpv6)
+    {
+        if (string.IsNullOrWhiteSpace(nicId)) return "dhcp";
+        try
+        {
+            string subKey = isIpv6
+                ? @"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\" + nicId
+                : @"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\" + nicId;
+            using (RegistryKey key = Registry.LocalMachine.OpenSubKey(subKey, false))
+            {
+                if (key == null) return "dhcp";
+                string ns = key.GetValue("NameServer") as string;
+                if (!string.IsNullOrWhiteSpace(ns)) return "static";
+            }
+        }
+        catch { }
+        return "dhcp";
+    }
+
     internal static string ReadNetworkSnapshotBody()
     {
         string vpnName = "";
         string primaryDns = "";
+        string primaryNicId = "";
+        bool primaryIsIpv6 = false;
         var allDns = new List<string>();
         var seenDns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -2069,6 +2355,8 @@ partial class SlateHUDHelper
                 {
                     bestScore = score;
                     primaryDns = chosen;
+                    primaryNicId = nic.Id;
+                    primaryIsIpv6 = (candidateV4 == null && candidateV6 != null);
                 }
                 for (int j = 0; j < nicDns.Count; j++)
                     allDns.Add(nicDns[j]);
@@ -2077,10 +2365,249 @@ partial class SlateHUDHelper
         catch { }
 
         string friendlyDns = ClassifyDnsServer(primaryDns);
+        string dnsMode = ReadInterfaceDnsMode(primaryNicId, primaryIsIpv6);
         return "VPN=" + (!string.IsNullOrEmpty(vpnName) ? "1" : "0") +
                "\nVPNNAME=" + vpnName +
                "\nDNS=" + friendlyDns +
-               "\nDNSRAW=" + string.Join(",", allDns.ToArray());
+               "\nDNSRAW=" + string.Join(",", allDns.ToArray()) +
+               "\nDNSMODE=" + dnsMode;
+    }
+
+    internal static bool ParseDnsCommandArgs(string[] args, out bool isAuto, out string primaryIp, out string secondaryIp, out bool isIpv6)
+    {
+        isAuto = false;
+        primaryIp = "";
+        secondaryIp = "";
+        isIpv6 = false;
+        if (args == null || args.Length < 2 || args.Length > 3) return false;
+
+        string cmd = (args[0] ?? "").Trim().ToLowerInvariant();
+        if (cmd != "setdns" && cmd != "applydns") return false;
+
+        string arg1 = (args[1] ?? "").Trim();
+        if (string.Equals(arg1, "auto", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(arg1, "dhcp", StringComparison.OrdinalIgnoreCase))
+        {
+            if (args.Length != 2) return false;
+            isAuto = true;
+            return true;
+        }
+
+        if (arg1.IndexOf('%') >= 0) return false;
+        IPAddress ip1;
+        if (!IPAddress.TryParse(arg1, out ip1)) return false;
+        if (ip1.AddressFamily != AddressFamily.InterNetwork && ip1.AddressFamily != AddressFamily.InterNetworkV6)
+            return false;
+
+        primaryIp = ip1.ToString();
+        isIpv6 = (ip1.AddressFamily == AddressFamily.InterNetworkV6);
+
+        if (args.Length == 3)
+        {
+            string arg2 = (args[2] ?? "").Trim();
+            if (string.IsNullOrEmpty(arg2) || arg2.IndexOf('%') >= 0) return false;
+            IPAddress ip2;
+            if (!IPAddress.TryParse(arg2, out ip2)) return false;
+            if (ip2.AddressFamily != ip1.AddressFamily) return false;
+            secondaryIp = ip2.ToString();
+        }
+        return true;
+    }
+
+    static string FindActiveDnsAdapterName()
+    {
+        string bestName = "";
+        int bestScore = -1;
+        try
+        {
+            NetworkInterface[] nics = NetworkInterface.GetAllNetworkInterfaces();
+            for (int i = 0; i < nics.Length; i++)
+            {
+                NetworkInterface nic = nics[i];
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                if (string.IsNullOrWhiteSpace(nic.Name) || nic.Name.IndexOf('"') >= 0) continue;
+
+                IPInterfaceProperties props;
+                try { props = nic.GetIPProperties(); }
+                catch { continue; }
+                if (props == null) continue;
+
+                bool hasGateway = props.GatewayAddresses != null && props.GatewayAddresses.Count > 0;
+                string vpnLabel = DetectVpnLabel(nic.Name, nic.Description, nic.NetworkInterfaceType);
+                int score = (hasGateway ? 10 : 0) + (string.IsNullOrEmpty(vpnLabel) ? 2 : 0);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestName = nic.Name;
+                }
+            }
+        }
+        catch { }
+        return bestName;
+    }
+
+    static bool IsProcessElevated()
+    {
+        try
+        {
+            using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+            {
+                if (id == null) return false;
+                var principal = new WindowsPrincipal(id);
+                return principal.IsInRole(WindowsBuiltInRole.Administrator);
+            }
+        }
+        catch { return false; }
+    }
+
+    static bool RunSystemToolHidden(string exePath, string arguments, int timeoutMs, out string stdErr)
+    {
+        stdErr = "";
+        try
+        {
+            var psi = new ProcessStartInfo(exePath, arguments);
+            psi.CreateNoWindow = true;
+            psi.UseShellExecute = false;
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            using (Process p = Process.Start(psi))
+            {
+                if (p == null) return false;
+                var outSb = new StringBuilder();
+                var errSb = new StringBuilder();
+                p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+                {
+                    if (e.Data != null) lock (outSb) { if (outSb.Length > 0) outSb.AppendLine(); outSb.Append(e.Data); }
+                };
+                p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                {
+                    if (e.Data != null) lock (errSb) { if (errSb.Length > 0) errSb.AppendLine(); errSb.Append(e.Data); }
+                };
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                if (!p.WaitForExit(timeoutMs))
+                {
+                    try { p.Kill(); } catch { }
+                    stdErr = "Timed out";
+                    return false;
+                }
+                p.WaitForExit();
+                string errText, outText;
+                lock (errSb) { errText = errSb.ToString().Trim(); }
+                lock (outSb) { outText = outSb.ToString().Trim(); }
+                stdErr = errText.Length > 0 ? errText : outText;
+                return p.ExitCode == 0;
+            }
+        }
+        catch (Exception ex)
+        {
+            stdErr = ex.Message;
+            return false;
+        }
+    }
+
+    internal static bool ApplyDnsDirect(bool isAuto, string primaryIp, string secondaryIp, bool isIpv6, out string error)
+    {
+        error = "";
+        string adapter = FindActiveDnsAdapterName();
+        if (string.IsNullOrEmpty(adapter))
+        {
+            error = "No active network adapter found";
+            return false;
+        }
+
+        string netshPath = Path.Combine(Environment.SystemDirectory, "netsh.exe");
+        string ipconfigPath = Path.Combine(Environment.SystemDirectory, "ipconfig.exe");
+        string toolErr;
+
+        if (isAuto)
+        {
+            if (!RunSystemToolHidden(netshPath, "interface ipv4 set dnsservers name=\"" + adapter + "\" source=dhcp", 8000, out toolErr))
+            {
+                error = string.IsNullOrEmpty(toolErr) ? "Failed to reset IPv4 DNS to DHCP" : toolErr;
+                return false;
+            }
+            string ignored;
+            RunSystemToolHidden(netshPath, "interface ipv6 set dnsservers name=\"" + adapter + "\" source=dhcp", 5000, out ignored);
+        }
+        else
+        {
+            string family = isIpv6 ? "ipv6" : "ipv4";
+            if (!RunSystemToolHidden(netshPath, "interface " + family + " set dnsservers name=\"" + adapter + "\" source=static address=" + primaryIp + " validate=no", 8000, out toolErr))
+            {
+                error = string.IsNullOrEmpty(toolErr) ? "Failed to set primary DNS" : toolErr;
+                return false;
+            }
+            if (!string.IsNullOrEmpty(secondaryIp))
+            {
+                if (!RunSystemToolHidden(netshPath, "interface " + family + " add dnsservers name=\"" + adapter + "\" address=" + secondaryIp + " index=2 validate=no", 8000, out toolErr))
+                {
+                    error = string.IsNullOrEmpty(toolErr) ? "Failed to set secondary DNS" : toolErr;
+                    return false;
+                }
+            }
+        }
+
+        string flushIgnored;
+        RunSystemToolHidden(ipconfigPath, "/flushdns", 5000, out flushIgnored);
+        return true;
+    }
+
+    internal static bool ApplyDnsCommand(string[] args, out string error)
+    {
+        error = "";
+        bool isAuto, isIpv6;
+        string primaryIp, secondaryIp;
+        if (!ParseDnsCommandArgs(args, out isAuto, out primaryIp, out secondaryIp, out isIpv6))
+        {
+            error = "Invalid DNS arguments";
+            return false;
+        }
+        if (IsProcessElevated())
+        {
+            return ApplyDnsDirect(isAuto, primaryIp, secondaryIp, isIpv6, out error);
+        }
+
+        try
+        {
+            string exePath = Process.GetCurrentProcess().MainModule.FileName;
+            string applyArgs = "applydns " + (isAuto ? "auto" : (primaryIp + (string.IsNullOrEmpty(secondaryIp) ? "" : " " + secondaryIp)));
+            var psi = new ProcessStartInfo(exePath, applyArgs);
+            psi.UseShellExecute = true;
+            psi.Verb = "runas";
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            using (Process p = Process.Start(psi))
+            {
+                if (p == null)
+                {
+                    error = "Could not start elevated DNS helper";
+                    return false;
+                }
+                if (!p.WaitForExit(15000))
+                {
+                    error = "DNS update timed out";
+                    return false;
+                }
+                if (p.ExitCode != 0)
+                {
+                    error = "DNS update failed";
+                    return false;
+                }
+                return true;
+            }
+        }
+        catch (Win32Exception ex)
+        {
+            error = ex.NativeErrorCode == 1223 ? "DNS change cancelled" : ex.Message;
+            return false;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------ Battery Health, Wattage & Power Mode
@@ -2356,7 +2883,11 @@ partial class SlateHUDHelper
     }
 
     static readonly object batteryCacheLock = new object();
-    static List<string> cachedBatteryPaths = null;
+    static readonly int BatteryQueryInfoSize = Marshal.SizeOf(typeof(BatteryQueryInformation));
+    static readonly int BatteryInfoSize = Marshal.SizeOf(typeof(BatteryInformation));
+    static readonly int BatteryWaitStatusSize = Marshal.SizeOf(typeof(BatteryWaitStatus));
+    static readonly int BatteryStatusSize = Marshal.SizeOf(typeof(BatteryStatus));
+    static string[] cachedBatteryPaths = null;
     static DateTime batteryPathsExpireUtc = DateTime.MinValue;
     static readonly Dictionary<string, CachedBatteryStatic> cachedBatteryStatic = new Dictionary<string, CachedBatteryStatic>(StringComparer.OrdinalIgnoreCase);
 
@@ -2425,18 +2956,19 @@ partial class SlateHUDHelper
         bool foundAny = false;
         DateTime nowUtc = DateTime.UtcNow;
 
-        List<string> paths;
+        string[] paths;
         lock (batteryCacheLock)
         {
             if (cachedBatteryPaths == null || nowUtc >= batteryPathsExpireUtc)
             {
-                cachedBatteryPaths = EnumerateBatteryDevicePaths();
-                batteryPathsExpireUtc = nowUtc.AddSeconds(cachedBatteryPaths.Count == 0 ? 30 : 60);
+                var found = EnumerateBatteryDevicePaths();
+                cachedBatteryPaths = found.ToArray();
+                batteryPathsExpireUtc = nowUtc.AddSeconds(cachedBatteryPaths.Length == 0 ? 30 : 60);
             }
-            paths = new List<string>(cachedBatteryPaths);
+            paths = cachedBatteryPaths;
         }
 
-        for (int i = 0; i < paths.Count; i++)
+        for (int i = 0; i < paths.Length; i++)
         {
             string devicePath = paths[i];
             IntPtr hBatt = CreateFile(devicePath, GenericReadWrite, FileShareReadWrite, IntPtr.Zero, OpenExisting, FileAttributeNormal, IntPtr.Zero);
@@ -2472,8 +3004,8 @@ partial class SlateHUDHelper
                     qInfo.InformationLevel = 0;
                     qInfo.AtRate = 0;
                     BatteryInformation bInfo;
-                    if (DeviceIoControl(hBatt, IoctlBatteryQueryInformation, ref qInfo, Marshal.SizeOf(typeof(BatteryQueryInformation)),
-                        out bInfo, Marshal.SizeOf(typeof(BatteryInformation)), out returned, IntPtr.Zero))
+                    if (DeviceIoControl(hBatt, IoctlBatteryQueryInformation, ref qInfo, BatteryQueryInfoSize,
+                        out bInfo, BatteryInfoSize, out returned, IntPtr.Zero))
                     {
                         cachedStatic = new CachedBatteryStatic
                         {
@@ -2504,8 +3036,8 @@ partial class SlateHUDHelper
                 var wait = new BatteryWaitStatus();
                 wait.BatteryTag = tag;
                 BatteryStatus bStatus;
-                if (DeviceIoControl(hBatt, IoctlBatteryQueryStatus, ref wait, Marshal.SizeOf(typeof(BatteryWaitStatus)),
-                    out bStatus, Marshal.SizeOf(typeof(BatteryStatus)), out returned, IntPtr.Zero))
+                if (DeviceIoControl(hBatt, IoctlBatteryQueryStatus, ref wait, BatteryWaitStatusSize,
+                    out bStatus, BatteryStatusSize, out returned, IntPtr.Zero))
                 {
                     if (bStatus.Rate != BatteryUnknownRate)
                     {

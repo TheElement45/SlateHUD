@@ -146,6 +146,15 @@ static class DisplayProbe
         return new Path[0];
     }
 
+    static readonly int MonitorInfoSize = Marshal.SizeOf(typeof(MonitorInfo));
+    static readonly uint SourceNameSize = (uint)Marshal.SizeOf(typeof(SourceName));
+    static readonly uint TargetNameSize = (uint)Marshal.SizeOf(typeof(TargetName));
+
+    static bool IsShellClass(string cls)
+    {
+        return cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd";
+    }
+
     static Dictionary<string, TargetName> Targets()
     {
         int version = Interlocked.CompareExchange(ref topologyVersion, 0, 0);
@@ -155,8 +164,8 @@ static class DisplayProbe
         foreach (var path in ActivePaths())
         {
             if (path.TargetAvailable == 0) continue;
-            var source = new SourceName { Header = new Request { Type = 1, Size = (uint)Marshal.SizeOf(typeof(SourceName)), Endpoint = path.Source } };
-            var target = new TargetName { Header = new Request { Type = 2, Size = (uint)Marshal.SizeOf(typeof(TargetName)), Endpoint = path.Target } };
+            var source = new SourceName { Header = new Request { Type = 1, Size = SourceNameSize, Endpoint = path.Source } };
+            var target = new TargetName { Header = new Request { Type = 2, Size = TargetNameSize, Endpoint = path.Target } };
             if (DisplayConfigGetDeviceInfo(ref source) != 0 || DisplayConfigGetDeviceInfo(ref target) != 0) continue;
             TargetName existing;
             // Cloned targets share one desktop rectangle. Prefer the built-in panel.
@@ -194,24 +203,25 @@ static class DisplayProbe
             Math.Abs(frame.Bottom - monitor.Bottom) <= edgeTolerance;
     }
 
-    static bool Fullscreen(IntPtr window, Rect monitor, string cls)
+    static bool Fullscreen(IntPtr window, Rect monitor, string cls, bool hasWindowRect, Rect windowRect, bool cloakedKnown, bool isCloaked)
     {
-        Rect frame;
-        if (DwmGetWindowAttribute(window, 9, out frame, 16) != 0 && !GetWindowRect(window, out frame)) return false;
-        if (!CoversMonitor(frame, monitor)) return false;
-        uint cloaked;
-        if (DwmGetWindowAttribute(window, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
-        switch (cls)
-        {
-            case "Progman": case "WorkerW": case "Shell_TrayWnd": case "Shell_SecondaryTrayWnd":
-            case "RainmeterMeterWindow":
-                return false;
-        }
-        // An ordinary maximized window can cover the monitor when the taskbar
-        // auto-hides. Its caption or resizing frame distinguishes that case.
+        if (cls == "RainmeterMeterWindow" || IsShellClass(cls)) return false;
         const uint framed = 0x00c40000; // WS_CAPTION | WS_THICKFRAME
         if (IsZoomed(window) && (GetWindowStyle(window, -16) & framed) != 0) return false;
-        return true;
+        if (hasWindowRect && !CaptureCoversMonitor(windowRect, monitor)) return false;
+        Rect frame;
+        if (DwmGetWindowAttribute(window, 9, out frame, 16) != 0)
+        {
+            if (hasWindowRect) frame = windowRect;
+            else if (!GetWindowRect(window, out frame)) return false;
+        }
+        if (!CoversMonitor(frame, monitor)) return false;
+        if (!cloakedKnown)
+        {
+            uint cloaked;
+            isCloaked = DwmGetWindowAttribute(window, 14, out cloaked, 4) == 0 && cloaked != 0;
+        }
+        return !isCloaked;
     }
 
     internal static bool IsCaptureOverlay(string cls, string processName)
@@ -227,16 +237,26 @@ static class DisplayProbe
             frame.Right >= bounds.Right - 2 && frame.Bottom >= bounds.Bottom - 2;
     }
 
-    static bool CaptureOverlay(IntPtr window, string cls, Rect bounds)
+    static bool CaptureOverlay(IntPtr window, string cls, Rect bounds, bool hasWindowRect, Rect windowRect,
+        out bool cloakedKnown, out bool isCloaked, Dictionary<uint, string> procNames)
     {
-        Rect frame;
-        if (!GetWindowRect(window, out frame) || !CaptureCoversMonitor(frame, bounds)) return false;
+        cloakedKnown = false;
+        isCloaked = false;
+        if (!hasWindowRect || !CaptureCoversMonitor(windowRect, bounds)) return false;
         uint cloaked;
-        if (DwmGetWindowAttribute(window, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
+        isCloaked = DwmGetWindowAttribute(window, 14, out cloaked, 4) == 0 && cloaked != 0;
+        cloakedKnown = true;
+        if (isCloaked) return false;
         if (IsCaptureOverlay(cls, "")) return true;
         uint pid;
         GetWindowThreadProcessId(window, out pid);
-        return IsCaptureOverlay(cls, QueryProcessBaseName(pid));
+        string procName;
+        if (!procNames.TryGetValue(pid, out procName))
+        {
+            procName = QueryProcessBaseName(pid);
+            procNames[pid] = procName;
+        }
+        return IsCaptureOverlay(cls, procName);
     }
 
     internal static bool InspectWindow(IntPtr window, IntPtr shell, bool visible, string cls, uint rainmeterPid,
@@ -251,8 +271,9 @@ static class DisplayProbe
                 if (title != null && title.StartsWith(suitePath, StringComparison.OrdinalIgnoreCase) &&
                     title.EndsWith(".ini", StringComparison.OrdinalIgnoreCase))
                 {
-                    string config = System.IO.Path.GetDirectoryName(title.Substring(suitePath.Length));
-                    if (string.IsNullOrEmpty(config)) config = "Root";
+                    string rel = title.Substring(suitePath.Length);
+                    int slash = rel.LastIndexOf('\\');
+                    string config = slash > 0 ? rel.Substring(0, slash) : "Root";
                     bool prior;
                     skins.TryGetValue(config, out prior);
                     skins[config] = prior || visible;
@@ -277,7 +298,11 @@ static class DisplayProbe
                     if (!GetMonitorInfo(handle, ref info) || info.Work.Width <= 0 || info.Work.Height <= 0) return true;
                     TargetName target;
                     bool known = targets.TryGetValue(info.Device, out target);
-                    if (!known) targetsExpire = DateTime.MinValue;
+                    if (!known)
+                    {
+                        DateTime soon = DateTime.UtcNow.AddSeconds(5);
+                        if (targetsExpire > soon) targetsExpire = soon;
+                    }
                     int scale;
                     if (GetScaleFactorForMonitor(handle, out scale) != 0) scale = 100;
                     displays[handle] = new Display
@@ -293,11 +318,17 @@ static class DisplayProbe
             var className = new StringBuilder(128);
             var windowTitle = new StringBuilder(1024);
             var skins = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            var procNames = new Dictionary<uint, string>();
             IntPtr shell = GetShellWindow();
+            uint lastWindowOwner = 0;
+            bool lastOwnerKnown = false;
             Func<IntPtr, uint> getOwnerPid = delegate(IntPtr w)
             {
+                if (lastOwnerKnown) return lastWindowOwner;
                 uint owner;
                 GetWindowThreadProcessId(w, out owner);
+                lastWindowOwner = owner;
+                lastOwnerKnown = true;
                 return owner;
             };
             Func<IntPtr, string> getTitle = delegate(IntPtr w)
@@ -310,6 +341,7 @@ static class DisplayProbe
             bool valid = EnumWindows(delegate(IntPtr window, IntPtr data)
             {
                 if (window == shell) return true;
+                lastOwnerKnown = false;
                 bool visible = IsWindowVisible(window);
                 if (!visible && (rainmeterPid == 0 || getOwnerPid(window) != rainmeterPid)) return true;
                 className.Clear();
@@ -317,11 +349,17 @@ static class DisplayProbe
                 string cls = className.ToString();
                 if (!InspectWindow(window, shell, visible, cls, rainmeterPid, suitePath, getOwnerPid, getTitle, skins))
                     return true;
-                if (IsIconic(window)) return true;
+                if (capturing || IsShellClass(cls) || IsIconic(window)) return true;
                 Display display;
-                if (displays.TryGetValue(MonitorFromWindow(window, 0), out display)) {
-                    if (CaptureOverlay(window, cls, display.Info.Bounds)) capturing = true;
-                    else if (!display.Occupied) display.Occupied = Fullscreen(window, display.Info.Bounds, cls);
+                if (displays.TryGetValue(MonitorFromWindow(window, 0), out display))
+                {
+                    Rect winRect;
+                    bool hasWinRect = GetWindowRect(window, out winRect);
+                    bool cloakedKnown, isCloaked;
+                    if (CaptureOverlay(window, cls, display.Info.Bounds, hasWinRect, winRect, out cloakedKnown, out isCloaked, procNames))
+                        capturing = true;
+                    else if (!display.Occupied)
+                        display.Occupied = Fullscreen(window, display.Info.Bounds, cls, hasWinRect, winRect, cloakedKnown, isCloaked);
                 }
                 return true;
             }, IntPtr.Zero);

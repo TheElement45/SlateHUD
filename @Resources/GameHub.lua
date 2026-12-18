@@ -7,6 +7,11 @@ local groups, pages, pageNumber, pageCount = {}, {}, 1, 1
 local openCategory, tiles, hovered, visibleCategories = nil, {}, nil, {}
 local hoverStep, hoveredControl = 0, nil
 local tileHeights = {}
+local lastUsedSlots, lastRenderScale, lastMaxLimit, lastScaleVal, lastSx, lastSy = {}, nil, nil, nil, nil, nil
+local animPowerOk, animPowerCheckedAt = nil, -100
+local TILE_PARTS = {'Hit', 'Back', 'Icon', 'Initial', 'Label'}
+local cachedRenderScale, cachedAccentRgb, cachedColorPill = nil, nil, nil
+local statusSummary, statusWarn = 'Game library', false
 local layout, viewFile, layoutSignature
 local search, recentIds, recentFile, store, data = '', {}, nil, nil, nil
 local pendingLaunch
@@ -40,8 +45,13 @@ local function cardShift()
 end
 
 local function option(meter, key, value)
-    if (key == 'X' or key == 'Y' or key == 'W' or key == 'H') and tonumber(value) then value = tonumber(value) * scale() end
-    if key == 'Padding' then value = tostring(value):gsub('%d+',function(n) return tostring(tonumber(n)*scale()) end) end
+    local s = cachedRenderScale or scale()
+    if key == 'X' or key == 'Y' or key == 'W' or key == 'H' then
+        local n = tonumber(value)
+        if n then value = n * s end
+    elseif key == 'Padding' then
+        value = tostring(value):gsub('%d+', function(n) return tostring(tonumber(n) * s) end)
+    end
     SKIN:Bang('!SetOption', meter, key, tostring(value))
 end
 local function display(text)
@@ -52,9 +62,12 @@ function SetHint(text)
     option('MeterHint', 'Text', display(text))
     SKIN:Bang('!UpdateMeter', 'MeterHint'); SKIN:Bang('!Redraw')
 end
+local function defaultHintText()
+    if showingHidden then return 'Right-click a game to restore it.' end
+    return 'Right-click a tile for options (' .. #favorites .. '/' .. limit .. ' pinned)'
+end
 function ClearHint()
-    if showingHidden then SetHint('Right-click a game to restore it.')
-    else SetHint('Right-click a tile for options (' .. #favorites .. '/' .. limit .. ' pinned)') end
+    SetHint(defaultHintText())
 end
 local function entryHint(entry)
     SetHint(entry.title .. (entry.available == false and ' - unavailable; scan to retry' or
@@ -137,9 +150,12 @@ local function readStatus()
     local summary = status.Summary or 'Game library'
     summary = summary:gsub(' %- updated .*$','')
     if status.State == 'Running' then summary = 'Previous scan interrupted - scan to retry' end
-    option('MeterSubtitle', 'Text', display(summary))
-    local warn = status.State and status.State ~= 'Success' and not summary:match('^%d+ games?$')
-    option('MeterSubtitle', 'FontColor', warn and '#ColorWarn#' or '#ColorSecondary#')
+    statusSummary = display(summary)
+    statusWarn = not not (status.State and status.State ~= 'Success' and not summary:match('^%d+ games?$'))
+end
+local function applyStatusSubtitle()
+    option('MeterSubtitle', 'Text', statusSummary)
+    option('MeterSubtitle', 'FontColor', statusWarn and '#ColorWarn#' or '#ColorSecondary#')
 end
 function ScanHint()
     local text = status.Detail
@@ -183,20 +199,23 @@ function Initialize()
     baseHeight = tonumber(SKIN:GetVariable('GameCardH')) or 324
     readLibrary(libraryPath)
     buildGroups()
+    readStatus()
     openCategory, pages = data.readView(store, viewFile)
     limit = math.max(1, math.min(12, math.floor(num('GameFavoriteLimit', 8))))
     favorites, migration = data.readFavorites(store, favoriteFile, limit, games, paths)
 end
 
-function DockNotes()
+function DockNotes(explicitHeight)
     if not ready then return end
     local x, y = SKIN:GetX(), SKIN:GetY()
-    local height = tonumber(SKIN:GetVariable('GameCardH')) or baseHeight
+    local height = explicitHeight or tonumber(SKIN:GetVariable('GameCardH')) or baseHeight
+    local s = cachedRenderScale or scale()
+    if explicitHeight ~= nil and lastDock and lastDock[1] == x and lastDock[2] == y and lastDock[3] == height and lastDock[4] == s then return end
     local width = tonumber(SKIN:GetVariable('GameCardW')) or tonumber(SKIN:GetVariable('WideCardW')) or 320
     local notesWidth = tonumber(SKIN:GetVariable('StatCardW')) or 222
     local gap = tonumber(SKIN:GetVariable('NotesGap')) or 24
-    SKIN:Bang('!Move', x + (width - notesWidth) * scale(), y + (height + gap) * scale(), notesConfig)
-    lastDock = { x, y, height }
+    SKIN:Bang('!Move', x + (width - notesWidth) * s, y + (height + gap) * s, notesConfig)
+    lastDock = { x, y, height, s }
 end
 local function saveView()
     if not data.saveView(store, viewFile, openCategory, pages) then SetHint('Could not save category layout.') end
@@ -261,25 +280,33 @@ local function categoriesForView(pinned)
     return result
 end
 local function tint(alpha)
-    return (SKIN:GetVariable('ColorAccent','235,170,0'):match('(%d+,%s*%d+,%s*%d+)') or '235,170,0') .. ',' .. alpha
+    local base = cachedAccentRgb or (SKIN:GetVariable('ColorAccent','235,170,0'):match('(%d+,%s*%d+,%s*%d+)') or '235,170,0')
+    return base .. ',' .. alpha
 end
 local function hitShape(h, fill)
-    local s = scale()
+    local s = cachedRenderScale or scale()
     return ('Rectangle 0,0,%.2f,%.2f,%.2f | Fill Color %s | StrokeWidth 0'):format(70 * s, h * s, 8 * s, fill)
 end
 local function backShape(size, radius)
-    local s = scale()
+    local s = cachedRenderScale or scale()
     return ('Rectangle 0,0,%.2f,%.2f,%.2f | Fill Color #ColorPill# | StrokeWidth 1 | Stroke Color #ColorDivider#'):format(size * s, size * s, radius * s)
 end
 local function tileColor(entry) return entry.available==false and '#ColorMuted#' or '#ColorSecondary#' end
 local function canAnimate()
     if not SKIN or SKIN:GetVariable('UiAnimations', '0') ~= '1' then return false end
     if SKIN:GetVariable('UiAnimationsBatterySaver', '1') == '1' and SKIN.GetMeasure then
-        local power = SKIN:GetMeasure('MeasureAnimPower')
-        if power and power.GetValue then
-            SKIN:Bang('!UpdateMeasure', 'MeasureAnimPower')
-            if power:GetValue() == 0 then return false end
+        local now = os.time()
+        if animPowerOk == nil or now - animPowerCheckedAt >= 10 or now < animPowerCheckedAt then
+            animPowerCheckedAt = now
+            local power = SKIN:GetMeasure('MeasureAnimPower')
+            if power and power.GetValue then
+                SKIN:Bang('!UpdateMeasure', 'MeasureAnimPower')
+                animPowerOk = power:GetValue() ~= 0
+            else
+                animPowerOk = true
+            end
         end
+        if not animPowerOk then return false end
     end
     return true
 end
@@ -389,14 +416,14 @@ function LaunchTile(slot)
     elseif entry.game then Launch(entry.index)
     elseif entry.action then SKIN:Bang(entry.action); SetHint('Opening ' .. entry.title .. '...') end
 end
-local function positionTile(slot,entry,column,y,rowHeight)
+local function positionTile(slot,entry,column,y,rowHeight,sx,sy,nowUsed)
     local name='GameTile' .. slot
-    local sx, sy = cardShift()
     local x=24+column*72+sx
     local ty=y+sy
     local small=rowHeight<72
     tiles[slot]=entry
     tileHeights[slot]=rowHeight-2
+    nowUsed[slot]=true
     option(name .. 'Hit','X',x); option(name .. 'Hit','Y',ty)
     option(name .. 'Hit','Shape',hitShape(rowHeight-2,'0,0,0,1'))
     option(name .. 'Back','X',x+(small and 17 or 16)); option(name .. 'Back','Y',ty+2)
@@ -416,6 +443,12 @@ local function positionTile(slot,entry,column,y,rowHeight)
 end
 local function render()
     resetHighlight(); tiles={}; tileHeights={}
+    local s = scale()
+    cachedRenderScale = s
+    cachedAccentRgb = SKIN:GetVariable('ColorAccent','235,170,0'):match('(%d+,%s*%d+,%s*%d+)') or '235,170,0'
+    cachedColorPill = SKIN:GetVariable('ColorPill', '255,255,255,7')
+    local scaleChanged = lastRenderScale ~= s
+    lastRenderScale = s
     local maximum=layoutLimit()
     local pinned={}
     for _,favorite in ipairs(favorites) do pinned[favorite.id]=true end
@@ -433,10 +466,10 @@ local function render()
     local filtering = showingHidden or search~=''
     if filtering then
         active={}; selected=true
-        local seen={}
+        local seen, needle = {}, search:lower()
         for _,entry in ipairs(entries) do
             if entry.path and (not not isHidden(entry.id)) == showingHidden and not seen[entry.id or entry.name] and
-                (entry.title .. ' ' .. (entry.categoryTitle or '')):lower():find(search:lower(),1,true) then
+                (entry.title .. ' ' .. (entry.categoryTitle or '')):lower():find(needle,1,true) then
                 active[#active+1]=entry; seen[entry.id or entry.name]=true
             end
         end
@@ -467,13 +500,9 @@ local function render()
     end
     pageNumber,pageCount=plan.page,plan.pages
     local sx, sy = cardShift()
-    layoutSignature=maximum .. ':' .. scale() .. ':' .. sx .. ',' .. sy; visibleCategories=categories
-    for slot=1,maxTiles do
-        local name='GameTile' .. slot
-        SKIN:Bang('!HideMeterGroup',name)
-        for _,part in ipairs({'Hit','Back','Icon','Initial','Label'}) do option(name .. part,'Y',88+sy) end
-        option(name .. 'Hit','Shape',hitShape(70,'0,0,0,1'))
-    end
+    lastMaxLimit, lastScaleVal, lastSx, lastSy = maximum, s, sx, sy
+    layoutSignature=maximum .. ':' .. s .. ':' .. sx .. ',' .. sy; visibleCategories=categories
+    local nowUsed = {}
     SKIN:Bang((not filtering and plan.compact) and '!HideMeter' or '!ShowMeter','MeterFavoritesTitle')
     local hiddenPins = #favorites - #favoriteItems
     option('MeterFavoritesTitle','Text',showingHidden and ('HIDDEN  ' .. #active) or
@@ -483,13 +512,13 @@ local function render()
     if not plan.compact and not filtering then
         if #favoriteItems==0 then SKIN:Bang('!ShowMeter','MeterEmptyFavorites') end
         for slot,entry in ipairs(favoriteItems) do
-            positionTile(slot,entry,(slot-1)%4,108+math.floor((slot-1)/4)*72,72)
+            positionTile(slot,entry,(slot-1)%4,108+math.floor((slot-1)/4)*72,72,sx,sy,nowUsed)
         end
     end
     for index=1,8 do
         local name='MeterCategory' .. index
         local group=categories[index]
-        SKIN:Bang(group and '!ShowMeter' or '!HideMeter',name); option(name,'Y',88+sy)
+        SKIN:Bang(group and '!ShowMeter' or '!HideMeter',name)
         if group then
             local pos = plan.categoryPositions[index]
             option(name,'X',pos.x+sx)
@@ -497,12 +526,16 @@ local function render()
             -- Padding contributes to the meter bounds; retain the full pill width (140px or 288px).
             option(name,'W',(pos.w or 140)-10)
             option(name,'H',plan.categoryStep-12)
-            option(name,'Padding','5,4,5,4')
-            option(name,'FontSize',7.5*scale())
+            if scaleChanged then
+                option(name,'Padding','5,4,5,4')
+                option(name,'FontSize',7.5*s)
+            end
             local current=search=='' and group.key==openCategory
             option(name,'Text',(current and '- ' or '+ ') .. group.title .. ' ' .. #group.items)
             option(name,'FontColor',current and '#ColorAccent#' or '#ColorSecondary#')
-            option(name,'SolidColor',current and tint(18) or SKIN:GetVariable('ColorPill', '255,255,255,7'))
+            option(name,'SolidColor',current and tint(18) or cachedColorPill)
+        else
+            option(name,'Y',88+sy)
         end
     end
     SKIN:Bang('!HideMeter','MeterEmpty'); option('MeterEmpty','Y',88+sy)
@@ -516,12 +549,23 @@ local function render()
     else
         for index=plan.first,plan.last do
             local offset=index-plan.first
-            positionTile(limit+1+offset,active[index],offset%4,plan.gridY+math.floor(offset/4)*plan.rowHeight,plan.rowHeight)
+            positionTile(limit+1+offset,active[index],offset%4,plan.gridY+math.floor(offset/4)*plan.rowHeight,plan.rowHeight,sx,sy,nowUsed)
         end
     end
+    for slot=1,maxTiles do
+        if not nowUsed[slot] and (lastUsedSlots[slot] ~= false) then
+            local name='GameTile' .. slot
+            SKIN:Bang('!HideMeterGroup',name)
+            for p=1,#TILE_PARTS do option(name .. TILE_PARTS[p],'Y',88+sy) end
+            option(name .. 'Hit','Shape',hitShape(70,'0,0,0,1'))
+        end
+    end
+    lastUsedSlots = nowUsed
+    for slot=1,maxTiles do if lastUsedSlots[slot] == nil then lastUsedSlots[slot] = false end end
     SKIN:Bang('!SetVariable','GameCardH',plan.height)
     option('MeterSubtitle','Y',plan.footerY+sy); option('MeterSubtitle','W',pageCount>1 and 158 or 288)
     option('MeterHint','Y',plan.hintY+sy); option('MeterHint','H',plan.compact and 16 or 28)
+    option('MeterHint','Text',display(defaultHintText()))
     for _,name in ipairs({'MeterPagePrev','MeterPageNumber','MeterPageNext'}) do
         option(name,'Y',plan.footerY+sy); SKIN:Bang(pageCount>1 and '!ShowMeter' or '!HideMeter',name)
     end
@@ -530,12 +574,13 @@ local function render()
     option('MeterPageNext','FontColor',pageNumber<pageCount and '#ColorSecondary#' or '#ColorMuted#')
     option('MeterPagePrev','MouseActionCursor',pageNumber>1 and 1 or 0)
     option('MeterPageNext','MouseActionCursor',pageNumber<pageCount and 1 or 0)
-    readStatus()
     if showingHidden then option('MeterSubtitle','Text',#active .. ' hidden')
-    elseif search~='' then option('MeterSubtitle','Text',#active .. (#active==1 and ' match' or ' matches')) end
+    elseif search~='' then option('MeterSubtitle','Text',#active .. (#active==1 and ' match' or ' matches'))
+    else applyStatusSubtitle() end
     option('MeterSearch','Text',search=='' and '  Search games...' or '  ' .. display(search))
     SKIN:Bang(search=='' and '!HideMeter' or '!ShowMeter','MeterClearSearch')
-    SKIN:Bang('!UpdateMeter','*'); SKIN:Bang('!Redraw'); ClearHint(); DockNotes()
+    cachedRenderScale = nil
+    SKIN:Bang('!UpdateMeter','*'); SKIN:Bang('!Redraw'); DockNotes(plan.height)
 end
 local ctxMenu
 local function contextMenu()
@@ -734,8 +779,12 @@ end
 function PlaceNotes()
     if not ready then return end
     local sx, sy = cardShift()
-    if layoutSignature ~= layoutLimit() .. ':' .. scale() .. ':' .. sx .. ',' .. sy then render()
-    else DockNotes() end
+    if layoutSignature ~= layoutLimit() .. ':' .. scale() .. ':' .. sx .. ',' .. sy then
+        lastDock = nil
+        render()
+    else
+        DockNotes()
+    end
 end
 function RemoveFavorite(slot)
     slot = tonumber(slot)
@@ -784,6 +833,7 @@ function FinishLaunch()
         readLibrary(libraryPath)
         readIcons()
         buildGroups()
+        readStatus()
         render()
         SetHint('Library updated. Select the game again.')
     elseif output:find('GAMEHUB:FOLDER', 1, true) then
@@ -791,7 +841,8 @@ function FinishLaunch()
     elseif not output:find('GAMEHUB:LAUNCHED', 1, true) then
         SetHint(output:match('GAMEHUB:FAILED (.*)') or 'Could not launch game. Scan or check its override.')
     elseif pendingLaunch then
-        remember(pendingLaunch); render()
+        remember(pendingLaunch)
+        if SKIN:GetVariable('GameShowRecent','0')=='1' and openCategory=='Recent' then render() end
     end
     pendingLaunch = nil
 end
@@ -806,6 +857,7 @@ function FinishScan()
     local measure = SKIN:GetMeasure('MeasureScan')
     local output = measure and measure:GetStringValue() or ''
     if output:find('GAMEHUB:PUBLISHED', 1, true) then SKIN:Bang('!Refresh'); return end
+    readStatus()
     option('MeterBtnScan', 'Text', 'SCAN')
     local message = output:match('GAMEHUB:FAILED (.*)') or
         (output:find('GAMEHUB:BUSY', 1, true) and 'Another scan is already running.' or 'Scan interrupted or could not start. Previous library retained.')
@@ -816,10 +868,11 @@ function Update()
     if ready then
         local x, y = SKIN:GetX(), SKIN:GetY()
         local height = tonumber(SKIN:GetVariable('GameCardH')) or baseHeight
+        local s = scale()
         local maximum = layoutLimit()
         local sx, sy = cardShift()
-        if layoutSignature ~= maximum .. ':' .. scale() .. ':' .. sx .. ',' .. sy then render()
-        elseif not lastDock or lastDock[1] ~= x or lastDock[2] ~= y or lastDock[3] ~= height then DockNotes() end
+        if maximum ~= lastMaxLimit or s ~= lastScaleVal or sx ~= lastSx or sy ~= lastSy then render()
+        elseif not lastDock or lastDock[1] ~= x or lastDock[2] ~= y or lastDock[3] ~= height or lastDock[4] ~= s then DockNotes(height) end
         -- RunCommand can fail to start without invoking FinishAction.
         if scanning or launching or pickingTarget then
             local measure = SKIN:GetMeasure(scanning and 'MeasureScan' or (pickingTarget and 'MeasurePickTarget' or 'MeasureLaunch'))

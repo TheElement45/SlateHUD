@@ -227,6 +227,64 @@ function TestLayout(root, scratch)
         check(fullVis ~= nil and fullApps ~= nil and fullVis > compactVis and fullApps > compactApps,
             'SetMediaHeight(140) did not restore docked Visualizer and Apps Y positions')
     end
+    do
+        local driftCalls = {}
+        local driftVars = {
+            PWORKAREAX='0', PWORKAREAY='0', PWORKAREAWIDTH='1920', PWORKAREAHEIGHT='1040',
+            ['WORKAREAX@2']='0', ['WORKAREAY@2']='0', ['WORKAREAWIDTH@2']='1536', ['WORKAREAHEIGHT@2']='864',
+            PreferredUiScale='1.125', UiScale='1.125', LaptopUiScale='0.95',
+            LayoutPlacement='external', ['@']=root..'/@Resources/',
+            LayoutStateFile=scratch..'/drift-Display.inc',
+            MonitorSnapshotFile=scratch..'/drift-monitors.txt'
+        }
+        local prevSkin = SKIN
+        SKIN = {GetVariable=function(_, k, d) return driftVars[k] or d end}
+        function SKIN:Bang(...) driftCalls[#driftCalls+1] = {...} end
+        local t = 2000
+        os.time = function() return t end
+        local snap = ('UPDATED=%d\nAA\texternal\t1\t100\t0\t0\t1920\t1040\t0\nBB\tlaptop\t0\t125\t0\t0\t1536\t864\t0\nSKINS=1\nSKIN\tSystem\t1\nSKIN\tBattery\t1\nSKIN\tGames\t1\n'):format(t)
+        check(store.write(driftVars.MonitorSnapshotFile, snap), 'Drift monitor fixture failed')
+        dofile(root .. '/@Resources/Layout.lua')
+        Update()
+        local refreshOrder = {}
+        for _, c in ipairs(driftCalls) do
+            if c[1] == '!Refresh' then refreshOrder[#refreshOrder+1] = c[2] end
+        end
+        check(#refreshOrder == 3 and refreshOrder[3] == 'SlateHUD\\System',
+            'syncArea did not refresh SlateHUD\\System last among visible skins')
+
+        driftVars.LayoutPlacement = 'laptop'
+        Update()
+        local beforeDrift = #driftCalls
+        Update()
+        local movedSystem, refreshedSelf = false, 0
+        for i = beforeDrift + 1, #driftCalls do
+            local c = driftCalls[i]
+            if c[1] == '!Move' and c[4] == 'SlateHUD\\System' then movedSystem = true end
+            if c[1] == '!Refresh' and c[2] == 'SlateHUD\\System' then refreshedSelf = refreshedSelf + 1 end
+        end
+        check(movedSystem and refreshedSelf == 1,
+            'Self-scale drift recovery did not move skins and refresh SlateHUD\\System once')
+
+        local beforeNoLoop = #driftCalls
+        Update()
+        local loopRefreshes = 0
+        for i = beforeNoLoop + 1, #driftCalls do
+            if driftCalls[i][1] == '!Refresh' then loopRefreshes = loopRefreshes + 1 end
+        end
+        check(loopRefreshes == 0, 'Self-scale drift recovery looped when UiScale had not yet reloaded')
+
+        driftVars.UiScale = '0.95'
+        dofile(root .. '/@Resources/Layout.lua')
+        local beforeSettled = #driftCalls
+        Update()
+        local settledRefreshes = 0
+        for i = beforeSettled + 1, #driftCalls do
+            if driftCalls[i][1] == '!Refresh' then settledRefreshes = settledRefreshes + 1 end
+        end
+        check(settledRefreshes == 0, 'Settled laptop UiScale still triggered !Refresh')
+        SKIN = prevSkin
+    end
     os.time=realTime
     print('PASS: Fitted single-row laptop layouts, unchanged external size, monitor offsets, display-change refresh and no refresh loop')
 end
@@ -1251,23 +1309,42 @@ function TestDisks(root, scratch)
         'Disks toggles did not seed UserSettings.inc')
 
     -- Session / daily disk written accumulation and reset (DiskBinaryUnits is '0' after ToggleUnits)
+    check(UsageDay(4, {year=2026, month=12, day=15, hour=3}) == '2026-12-14', 'UsageDay before reset hour did not roll to previous day')
+    check(UsageDay(4, {year=2026, month=12, day=15, hour=4}) == '2026-12-15', 'UsageDay at reset hour did not stay on current day')
+    check(UsageDay(4, {year=2026, month=1, day=1, hour=2}) == '2025-12-31', 'UsageDay did not roll across year boundary')
+    check(UsageDay(4, {year=2024, month=3, day=1, hour=1}) == '2024-02-29', 'UsageDay did not handle leap-year Feb 29')
     check(FormatDiskIO(10485760, true) == '10.0 MB', 'Binary DiskIO MB formatting failed')
     check(FormatDiskIO(10000000, false) == '10.0 MB', 'Decimal DiskIO MB formatting failed')
     measures.measureDiskRead = {value = 5000000}
     measures.measureDiskWrite = {value = 10000000}
     Update()
     check(vars.DiskWrittenText == '10.0 MB / 10.0 MB', 'DiskWrittenText did not accumulate write bytes: ' .. tostring(vars.DiskWrittenText))
+    ToggleIoScale()
+    check(vars.DiskWrittenText == '10.0 MB / 10.0 MB', 'ToggleIoScale double-counted disk I/O: ' .. tostring(vars.DiskWrittenText))
+    ToggleIoScale()
+    check(vars.DiskWrittenText == '10.0 MB / 10.0 MB', 'Second ToggleIoScale double-counted disk I/O: ' .. tostring(vars.DiskWrittenText))
     check(vars.DiskWrittenTooltip:find('10.0 MB write', 1, true) and vars.DiskWrittenTooltip:find('5.0 MB read', 1, true),
         'DiskWrittenTooltip missing read/write breakdown: ' .. tostring(vars.DiskWrittenTooltip))
     check(options.Rainmeter.ContextTitle23 == 'Reset session disk I/O', 'Disks ContextTitle23 missing')
+    check(options.Rainmeter.ContextTitle24 == "Reset today's disk I/O", 'Disks ContextTitle24 missing')
     ResetSessionIO()
     check(vars.DiskWrittenText:find('^0%.0 MB / 10%.0 MB$'), 'ResetSessionIO did not zero session counter: ' .. tostring(vars.DiskWrittenText))
+    ResetDailyIO()
+    check(vars.DiskWrittenText == '0.0 MB / 0.0 MB', 'ResetDailyIO did not zero both counters: ' .. tostring(vars.DiskWrittenText))
+    local resetDiskRaw = store.read(diskUsageFile) or ''
+    check(resetDiskRaw:find('READ=0', 1, true) ~= nil and resetDiskRaw:find('WRITE=0', 1, true) ~= nil,
+        'ResetDailyIO did not persist READ=0 and WRITE=0')
 
     -- Dirty-gating: 0-byte idle ticks must not write disk-usage.txt; FlushUsage persists deltas immediately.
+    local diskHistoryFile = scratch .. '/disk-history.csv'
     os.remove(diskUsageFile)
+    os.remove(diskHistoryFile)
     local realDiskTime = os.time
     local diskClock = 20000
-    os.time = function() return diskClock end
+    os.time = function(tbl)
+        if tbl then return realDiskTime(tbl) end
+        return diskClock
+    end
     measures.measureDiskRead = {value = 0}
     measures.measureDiskWrite = {value = 0}
     Initialize()
@@ -1276,16 +1353,50 @@ function TestDisks(root, scratch)
         Update()
     end
     check(store.read(diskUsageFile) == nil, 'Idle 0-byte Disks ticks unexpectedly wrote disk-usage.txt')
+    check(store.read(diskHistoryFile) == nil, 'Idle 0-byte Disks ticks unexpectedly wrote disk-history.csv')
     measures.measureDiskRead = {value = 1024}
     measures.measureDiskWrite = {value = 1024}
     diskClock = 20361
     Update()
     check(store.read(diskUsageFile) ~= nil, 'Dirty Disks delta >= 1 KiB did not save after 300s')
+    check((store.read(diskHistoryFile) or ''):find('^Date,ReadBytes,WriteBytes\n') ~= nil,
+        'Dirty Disks flush did not write disk-history.csv with header')
     measures.measureDiskWrite = {value = 500}
     diskClock = 20362
     Update()
     FlushUsage()
     check((store.read(diskUsageFile) or ''):find('WRITE=1524', 1, true) ~= nil, 'FlushUsage did not persist pending Disks delta')
+
+    -- Multi-day CSV history: 7 days, 30 days, and all-time totals + ResetDailyIO preservation + OpenUsageLog
     os.time = realDiskTime
+    os.remove(diskUsageFile)
+    local d2 = os.date('%Y-%m-%d', os.time() - 2 * 86400)
+    local d15 = os.date('%Y-%m-%d', os.time() - 15 * 86400)
+    local d60 = os.date('%Y-%m-%d', os.time() - 60 * 86400)
+    local todayStr = UsageDay(4)
+    check(store.write(diskHistoryFile, string.format(
+        'Date,ReadBytes,WriteBytes\n%s,1000000,2000000\n%s,3000000,4000000\n%s,5000000,6000000\n',
+        d60, d15, d2)), 'Failed to seed disk-history.csv')
+    measures.measureDiskRead = {value = 1000000}
+    measures.measureDiskWrite = {value = 1000000}
+    Initialize()
+    Update()
+    -- DiskBinaryUnits is '0' (decimal): 7d=(7.0MB w / 6.0MB r), 30d=(11.0MB w / 9.0MB r), all=(13.0MB w / 10.0MB r)
+    check(vars.DiskWrittenTooltip:find('7 days: 7.0 MB write / 6.0 MB read', 1, true) ~= nil,
+        'DiskWrittenTooltip 7-day total incorrect: ' .. tostring(vars.DiskWrittenTooltip))
+    check(vars.DiskWrittenTooltip:find('30 days: 11.0 MB write / 9.0 MB read', 1, true) ~= nil,
+        'DiskWrittenTooltip 30-day total incorrect: ' .. tostring(vars.DiskWrittenTooltip))
+    check(vars.DiskWrittenTooltip:find('All time: 13.0 MB write / 10.0 MB read', 1, true) ~= nil,
+        'DiskWrittenTooltip all-time total incorrect: ' .. tostring(vars.DiskWrittenTooltip))
+    ResetDailyIO()
+    local afterResetCsv = store.read(diskHistoryFile) or ''
+    check(afterResetCsv:find(todayStr .. ',0,0', 1, true) ~= nil and
+        afterResetCsv:find(d60 .. ',1000000,2000000', 1, true) ~= nil,
+        'ResetDailyIO did not zero today while preserving past days in disk-history.csv: ' .. afterResetCsv)
+    check(vars.DiskWrittenTooltip:find('All time: 12.0 MB write / 9.0 MB read', 1, true) ~= nil,
+        'ResetDailyIO did not preserve all-time totals: ' .. tostring(vars.DiskWrittenTooltip))
+    check(options.Rainmeter.ContextTitle25 == 'Open disk usage log', 'Disks ContextTitle25 missing')
+    OpenUsageLog()
+    check(hasCall('["' .. diskHistoryFile .. '"]'), 'OpenUsageLog did not launch disk-history.csv')
     print('PASS: Decimal disk thresholds, highest severity, size/label formatting, menu sync and toggles')
 end
