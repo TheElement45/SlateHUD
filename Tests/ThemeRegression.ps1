@@ -6,7 +6,7 @@ function Assert-True($cond, [string]$msg) {
     if (-not $cond) { throw "FAIL: $msg" }
 }
 
-$themes = @('Default', 'Cyberpunk', 'NordFrost', 'TokyoNight', 'Monochrome', 'WindowsAccent')
+$themes = @('Default', 'Cyberpunk', 'NordFrost', 'TokyoNight', 'Monochrome', 'WindowsAccent', 'CatppuccinMocha', 'GruvboxDark', 'Daylight')
 $requiredKeys = @('ThemeName', 'ColorAccent', 'CardFill', 'CardStroke', 'BarBack', 'VisualizerGradient',
     'ColorHistory2', 'ColorDivider', 'ColorPill', 'ColorSwitchFill', 'ColorInputFill', 'ColorCoverFill', 'ColorCoverNote', 'ColorCheckboxEmpty')
 
@@ -22,7 +22,39 @@ foreach ($theme in $themes) {
 $monoText = [IO.File]::ReadAllText((Join-Path $root "@Resources\Themes\Monochrome.inc"))
 Assert-True ($monoText -match '(?m)^ColorAccent=([^\r\n]+)' -and ($monoAccent = $Matches[1].Trim()) -ne '' -and
     $monoText -match '(?m)^ColorPrimary=([^\r\n]+)' -and $Matches[1].Trim() -ne $monoAccent) "Monochrome.inc must keep ColorAccent distinct from ColorPrimary"
-Write-Output "PASS: All 6 themes defined with required palette keys"
+function Get-HueDeg([string]$rgba) {
+    $parts = $rgba.Split(',') | ForEach-Object { [double]$_.Trim() }
+    $r = $parts[0] / 255.0; $g = $parts[1] / 255.0; $b = $parts[2] / 255.0
+    $max = [Math]::Max($r, [Math]::Max($g, $b)); $min = [Math]::Min($r, [Math]::Min($g, $b))
+    $d = $max - $min
+    if ($d -lt 1e-9) { return 0.0 }
+    if ($max -eq $r) { $h = ($g - $b) / $d + $(if ($g -lt $b) { 6.0 } else { 0.0 }) }
+    elseif ($max -eq $g) { $h = ($b - $r) / $d + 2.0 }
+    else { $h = ($r - $g) / $d + 4.0 }
+    return $h * 60.0
+}
+function Get-HueGap([double]$h1, [double]$h2) {
+    $d = [Math]::Abs($h1 - $h2) % 360.0
+    if ($d -gt 180.0) { return 360.0 - $d }
+    return $d
+}
+$defaultText = [IO.File]::ReadAllText((Join-Path $root "@Resources\Themes\Default.inc"))
+Assert-True ($defaultText -match '(?m)^ColorWarn=([^\r\n]+)' -and ($defWarn = $Matches[1].Trim()) -ne '' -and
+    $defaultText -match '(?m)^ColorCrit=([^\r\n]+)' -and ($defCrit = $Matches[1].Trim()) -ne '' -and
+    (Get-HueGap (Get-HueDeg $defWarn) (Get-HueDeg $defCrit)) -ge 30.0) "Default.inc ColorWarn and ColorCrit must stay at least 30 degrees apart"
+$nordText = [IO.File]::ReadAllText((Join-Path $root "@Resources\Themes\NordFrost.inc"))
+Assert-True ($nordText -match '(?m)^ColorWarn=([^\r\n]+)' -and ($nordWarn = $Matches[1].Trim()) -ne '' -and
+    $nordText -match '(?m)^ColorHistory2=([^\r\n]+)' -and ($nordHist = $Matches[1].Trim()) -ne '' -and
+    ($nordWarn.Split(',')[0..2] -join ',') -ne ($nordHist.Split(',')[0..2] -join ',')) "NordFrost.inc must keep ColorHistory2 distinct from ColorWarn"
+$winThemeText = [IO.File]::ReadAllText((Join-Path $root "@Resources\Themes\WindowsAccent.inc"))
+foreach ($winKey in @('WindowsAccentWarn=', 'WindowsAccentCrit=', 'ColorWarn=#WindowsAccentWarn#', 'ColorCrit=#WindowsAccentCrit#')) {
+    Assert-True ($winThemeText -match ("(?m)^" + [regex]::Escape($winKey))) "WindowsAccent.inc missing $winKey"
+}
+Assert-True ($winThemeText -notmatch '(?m)^WindowsAccentHistory2=135,160,245,235\r?$') "WindowsAccent.inc retains stale blue-on-blue fallback WindowsAccentHistory2"
+$daylightText = [IO.File]::ReadAllText((Join-Path $root "@Resources\Themes\Daylight.inc"))
+Assert-True ($daylightText -match '(?m)^ColorTextShadow=255,255,255,0\r?$' -and $daylightText -match '(?m)^ColorTitleShadow=255,255,255,0\r?$') "Daylight.inc must clear dark text shadows"
+Assert-True ($daylightText -match '(?m)^ColorPrimary=(\d+),(\d+),(\d+),\d+\r?$' -and ([int]$Matches[1] + [int]$Matches[2] + [int]$Matches[3]) -lt 200) "Daylight.inc must use dark primary ink"
+Write-Output "PASS: All 9 themes defined with required palette keys and semantic separation"
 
 # Test Variables.inc theme inclusion and default visual settings
 $varFile = Join-Path $root "@Resources\Variables.inc"
@@ -31,10 +63,12 @@ Assert-True ($varText -match 'CurrentTheme=') "Variables.inc missing CurrentThem
 Assert-True ($varText -match '@IncludeTheme=#@#Themes\\#CurrentTheme#\.inc') "Variables.inc missing @IncludeTheme"
 Assert-True ($varText -match '@IncludeUserSettings=#@#UserSettings\.inc') "Variables.inc missing @IncludeUserSettings"
 $idxUser = $varText.IndexOf('@IncludeUserSettings=#@#UserSettings.inc')
-foreach ($derivedKey in @('ActiveFrameW=', 'ActiveFrameH=', 'CardPadX=', 'CardPadY=', 'CardShiftX=', 'CardShiftY=', 'LayoutRowWidth=', 'UiScale=', 'CardFill=', 'ColorCoverFill=', '@IncludeTheme=', '@IncludeBlur=')) {
+foreach ($derivedKey in @('ActiveFrameW=', 'ActiveFrameH=', 'CardPadX=', 'CardPadY=', 'CardShiftX=', 'CardShiftY=', 'LayoutRowWidth=', 'UiScale=', 'CardFill=', 'ColorCoverFill=', '@IncludeTheme=', '@IncludeThemeOverrides=', '@IncludeBlur=')) {
     $m = [regex]::Match($varText, "(?m)^" + [regex]::Escape($derivedKey))
     Assert-True ($idxUser -ge 0 -and $m.Success -and $m.Index -gt $idxUser) "Variables.inc must include UserSettings.inc before $derivedKey"
 }
+Assert-True ($varText.IndexOf('@IncludeThemeOverrides=') -gt $varText.IndexOf('@IncludeTheme=') -and
+    $varText.IndexOf('@IncludeBlur=') -gt $varText.IndexOf('@IncludeThemeOverrides=')) "Variables.inc must place @IncludeThemeOverrides between @IncludeTheme and @IncludeBlur"
 Assert-True ($varText -match '(?m)^UiScale=.*#LayoutRowWidth#' -and $varText -notmatch '(?m)^UiScale=.*\b1514\b') "Variables.inc UiScale must derive from #LayoutRowWidth# instead of hardcoded 1514"
 Assert-True ($varText -notmatch '(?im)^[^;\r\n]*C:\\Users\\') "Variables.inc still contains user-specific C:\Users path"
 Assert-True ($varText -notmatch '(?im)^GamesFolder=D:\\Games\r?$') "Variables.inc still hardcodes author GamesFolder=D:\Games"
@@ -90,11 +124,14 @@ foreach ($expectedLine in @(
     'DiskBinaryUnits=1',
     'DiskLogScale=1',
     'DailyResetHour=4',
-    'ColorHistory2=130,170,255,230',
-    'ColorDivider=255,255,255,20',
-    'ColorPill=255,255,255,7',
-    'ColorSwitchFill=255,255,255,14',
-    'ColorInputFill=25,25,32'
+    'ColorTextShadow=0,0,0,80',
+    'ColorTitleShadow=0,0,0,90',
+    'AlertSymbols=0',
+    'ColorHistory2=130,170,255,235',
+    'ColorDivider=255,235,180,24',
+    'ColorPill=255,245,220,12',
+    'ColorSwitchFill=255,240,200,16',
+    'ColorInputFill=24,22,19'
 )) {
     Assert-True ($varText -match ("(?m)^" + [regex]::Escape($expectedLine) + "\r?$")) "Variables.inc missing expected default/geometry key: $expectedLine"
 }
@@ -111,9 +148,10 @@ Assert-True (Test-Path $accentFile) "Cache\WindowsAccent.inc missing"
 $accentText = [IO.File]::ReadAllText($accentFile)
 Assert-True ($accentText -match 'WindowsAccentColor=\d+,\d+,\d+,255') "WindowsAccentColor format invalid"
 Assert-True ($accentText -match 'WindowsAccentGradient=270 \|') "WindowsAccentGradient format invalid"
-foreach ($accKey in @('WindowsAccentR=', 'WindowsAccentG=', 'WindowsAccentB=', 'WindowsAccentStroke=', 'WindowsAccentBarBack=', 'WindowsAccentCardFill=', 'WindowsAccentHistory2=')) {
+foreach ($accKey in @('WindowsAccentR=', 'WindowsAccentG=', 'WindowsAccentB=', 'WindowsAccentWarn=', 'WindowsAccentCrit=', 'WindowsAccentStroke=', 'WindowsAccentBarBack=', 'WindowsAccentCardFill=', 'WindowsAccentHistory2=')) {
     Assert-True ($accentText -match "(?m)^$accKey") "Cache\WindowsAccent.inc missing key $accKey"
 }
+Assert-True ($accentText -match '(?m)^WindowsAccentBarBack=\d+,\d+,\d+,48\r?$') "Cache\WindowsAccent.inc BarBack alpha must be 48"
 Write-Output "PASS: WindowsAccent.inc generated and correctly formatted"
 
 # Test Context.inc and skin-specific context slot boundaries
@@ -198,6 +236,9 @@ Assert-True ($economyText -match '(?m)^@Include=Visualizer\.ini\r?$') "Visualize
 $nowPlayingText = [IO.File]::ReadAllText((Join-Path $root "NowPlaying.ini"))
 Assert-True ($nowPlayingText -match '#WideCardW#' -and $nowPlayingText -match '#MediaCardH#') "NowPlaying.ini must reference #WideCardW# and #MediaCardH#"
 Assert-True ($nowPlayingText -match '(?m)^ToolTipHidden=1\r?$' -and $nowPlayingText -notmatch '(?m)^ToolTipText=') "NowPlaying.ini must set ToolTipHidden=1 and omit native ToolTipText"
+Assert-True ($nowPlayingText -notmatch 'Stroke Color 255,255,255,14') "NowPlaying.ini still hardcodes audio pill stroke color"
+$mediaLuaText = [IO.File]::ReadAllText((Join-Path $root "@Resources\Media.lua"))
+Assert-True ($mediaLuaText -notmatch 'Stroke Color 255,255,255,14' -and $mediaLuaText -notmatch 'Fill Color 255,255,255,24') "Media.lua still hardcodes audio pill stroke or hover fill color"
 $appsIniText = [IO.File]::ReadAllText((Join-Path $root "Apps\Apps.ini"))
 Assert-True ($appsIniText -match '#WideCardW#' -and $appsIniText -notmatch '\(320\*#UiScale#\)') "Apps\Apps.ini must reference #WideCardW#"
 $gamesIniText = [IO.File]::ReadAllText((Join-Path $root "Games\Games.ini"))
@@ -208,6 +249,8 @@ Assert-True (Test-Path -LiteralPath (Join-Path $root "@Resources\Plugins\SlateHU
 foreach ($bridgeCheck in @(
     @{ Rel = "NowPlaying.ini"; Sections = @("\[MeasureMediaBridge\]", "\[MeasureMediaHealthBridge\]", "\[MeasureHealthBridge\]") },
     @{ Rel = "System\System.ini"; Sections = @("\[MeasureGpuBridge\]", "\[MeasureMonitorsBridge\]", "\[MeasureHealthBridge\]") },
+    @{ Rel = "Disks\Disks.ini"; Sections = @("\[MeasureUsageBridge\]") },
+    @{ Rel = "Network\Network.ini"; Sections = @("\[MeasureNetworkBridge\]", "\[MeasureUsageBridge\]") },
     @{ Rel = "Visualizer\Visualizer.ini"; Sections = @("\[MeasureMonitorsBridge\]") },
     @{ Rel = "Visualizer\Idle.ini"; Sections = @("\[MeasureMonitorsBridge\]") },
     @{ Rel = "Visualizer\Suspended.ini"; Sections = @("\[MeasureMonitorsBridge\]") }

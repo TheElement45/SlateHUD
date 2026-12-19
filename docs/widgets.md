@@ -6,7 +6,7 @@ This guide covers configuration, interactive controls, multi-monitor adaptive la
 
 ## 🎨 Theme, Blur & Threshold Customization
 
-All skins share [`@Resources/Variables.inc`](../@Resources/Variables.inc). Personal overrides (selected theme, layout mode, scale, blur preset, network ping toggle, and machine-specific paths) are stored in git-ignored `@Resources\UserSettings.inc` (auto-seeded by `SlateHUDHelper.exe` and included after defaults in `Variables.inc`), keeping `Variables.inc` portable. Refresh the SlateHUD skins after manual edits.
+All skins share [`@Resources/Variables.inc`](../@Resources/Variables.inc). Personal overrides (selected theme, layout mode, scale, blur preset, network ping toggle, and machine-specific paths) are stored in git-ignored `@Resources\UserSettings.inc` (auto-seeded by `SlateHUDHelper.exe` and included after defaults in `Variables.inc`), keeping `Variables.inc` portable. Because `@IncludeTheme` loads *after* `UserSettings.inc`, theme presets override color variables; put optional personal color tweaks in git-ignored `@Resources\ThemeOverrides.inc` (included right after `@IncludeTheme`) or add a preset under `@Resources\Themes\`. Refresh the SlateHUD skins after manual edits.
 
 Every card's right-click context menu provides quick presets for:
 - **Themes:** Amber (Default), Cyberpunk, Nord Frost, Tokyo Night, Monochrome Stealth, and Windows Accent Sync (dynamically synced from Windows personalization via `@Resources\Cache\WindowsAccent.inc`).
@@ -18,21 +18,22 @@ Every card's right-click context menu provides quick presets for:
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `CurrentTheme` | `Default` | Active theme preset from `@Resources\Themes\` (`Default`, `Cyberpunk`, `NordFrost`, `TokyoNight`, `Monochrome`, `WindowsAccent`) |
+| `CurrentTheme` | `Default` | Active theme preset from `@Resources\Themes\`. Menu presets: `Default`, `Cyberpunk`, `NordFrost`, `TokyoNight`, `Monochrome`, `WindowsAccent`. Additional presets (set in `UserSettings.inc`): `CatppuccinMocha`, `GruvboxDark`, `Daylight` |
 | `AcrylicBlur` | `None` | DWM background blur mode (`Acrylic`, `Blur`, or `None`); uses optional unbundled `FrostBehind.dll` (or legacy `FrostedGlass.dll`) via [`@Resources/Blur.inc`](../@Resources/Blur.inc). Place the 64-bit `.dll` in `%APPDATA%\Rainmeter\Plugins\` (or `<RainmeterDirectory>\Plugins\` for portable installs) |
 | `BlurPlugin` / `BlurCorner` | `FrostBehind` / `Round` | Plugin name and corner mode (`Round`, `RoundSmall`, `DoNotRound`) passed to `[MeasureBlur]` in [`@Resources/Blur.inc`](../@Resources/Blur.inc); Windows 11 supports native `Round` DWM corners, while Windows 10 falls back to rectangular blur |
 | `BlurTightFrame` | `0` | Collapses transparent snap margins (`1` = tight framing when `Blur: DWM Acrylic` is enabled, `0` = standard `8,16` snap margins) while [`@Resources/Layout.lua`](../@Resources/Layout.lua) compensates window coordinates |
 | `UiAnimations` / `UiAnimationsBatterySaver` | `0` / `1` | Opt-in event-driven `ActionTimer` hover/seek/volume micro-animations in `Apps`, `Games`, and `NowPlaying`, auto-bypassed on battery via `PowerPlugin` when `UiAnimationsBatterySaver=1` |
 | `fontName` | `Segoe UI` | Primary UI font across all cards |
 | `iconFont` | `Segoe Fluent Icons` | Font used for media, battery, and volume icons |
-| `ColorAccent` | `235,170,0,255` | Highlight/accent color (bars, hover states, category headers; overridden by theme presets) |
-| `ColorHistory2` / `ColorDivider` / `ColorPill` / `ColorInputFill` / `ColorCoverFill` | Portable defaults | Secondary chart line, divider hairlines, control pills, `InputText` backgrounds, and `NowPlaying` cover placeholder (overridden by theme presets; `WindowsAccent` clamps accent luminance and auto-refreshes live on accent changes) |
+| `ColorAccent` | `245,190,45,255` (`Default.inc`) | Highlight/accent color (bars, hover states, category headers; set by active theme preset) |
+| `ColorHistory2` / `ColorDivider` / `ColorPill` / `ColorInputFill` / `ColorCoverFill` | Set by theme preset | Secondary chart line, divider hairlines, control pills, `InputText` backgrounds, and `NowPlaying` cover placeholder (`WindowsAccent` clamps luminance, lifts active accent above `ColorMuted`, rotates `History2` away from `Warn`/`Crit`, shifts `Warn`/`Crit` away from colliding OS accents, and auto-refreshes live on accent changes) |
+| `ColorTextShadow` / `ColorTitleShadow` | `0,0,0,80` / `0,0,0,90` | Drop shadow colors for text and card titles (set to transparent in `Daylight.inc`) |
 | `PreferredUiScale` | `1.125` | Preferred external-monitor size; use `1` for Compact. Automatic layout also applies the laptop cap and fits the top row beside the desktop icon rail |
 | `LaptopUiScale` | `0.95` | Compact size cap on laptop displays or below 1700 logical pixels of work-area width; external displays restore `PreferredUiScale` |
 | `UiScale` | Calculated | Effective size shared by text, cards, shapes, inputs, and click targets (derived from `LayoutRowWidth`) |
-| `CardOpacity` | `180` | Background alpha (`180` Dark, `110` Translucent, `85` Frosted Glass) |
-| `CardFill` | `14,14,18,#CardOpacity#` | Card background RGBA |
-| `CardStroke` | `255,255,255,30` | 1px rounded card border color |
+| `CardOpacity` | `180` | Background alpha (`180` Dark, `110` Translucent, `85` Frosted Glass — pair `85` with `Blur: DWM Acrylic` or dark wallpapers for crisp contrast) |
+| `CardFill` | `16,15,13,#CardOpacity#` (`Default.inc`) | Card background RGBA (set by active theme preset) |
+| `CardStroke` | `255,225,155,44` (`Default.inc`) | 1px rounded card border color (set by active theme preset) |
 | `CardRadius` | `10` | Corner radius (px) for all cards |
 | `VisualizerUpdate` | `40` | Visualizer frame interval on AC in ms (`40` = 25 fps, `33` = 30 fps, `50` = 20 fps) |
 | `VisualizerBatteryUpdate` | `66` | Visualizer frame interval on battery in ms (`66` ≈ 15 fps) |
@@ -49,6 +50,7 @@ Every card's right-click context menu provides quick presets for:
 | `SysGpuBatterySaver` | `1` | Pauses NVML GPU polling while on battery (`1`) so hybrid/Optimus laptop dGPUs can enter RTD3 sleep (`0` always polls) |
 | `LhmSource` / `LhmEndpoint` | `auto` / `http://127.0.0.1:8085/data.json` | LHM transport (`auto`, `wmi` via `root\LibreHardwareMonitor`, or `http`) and validated loopback endpoint (`127.0.0.1` / `localhost` only) |
 | `ColorWarn` / `ColorCrit` | Amber / Red | Colors applied automatically when metrics cross warning/critical thresholds |
+| `AlertSymbols` | `0` | Optional colorblind-friendly text markers (`1` appends ` !` for warning and ` !!` for critical on telemetry values) |
 | `WarnUsage` / `CritUsage` | `80` / `95` | CPU & GPU usage warning thresholds (%) |
 | `WarnTemp` / `CritTemp` | `75` / `85` | CPU (when external temp active) & GPU temperature warning thresholds (°C) |
 | `WarnMem` / `CritMem` | `80` / `92` | VRAM, RAM, and pagefile usage warning thresholds (%) |
@@ -59,7 +61,7 @@ Every card's right-click context menu provides quick presets for:
 | `disk1` / `disk2` / `disk3` | `C:` / `D:` / `E:` | Drive letters monitored by the Disks card |
 | `DiskDisplayMode` | `both` | Drive space text format (`both` shows `% used (free)`, `free` shows free space only) |
 | `DiskBinaryUnits` | `1` | Disk capacity unit base (`1` = binary GiB/TiB matching Windows Explorer & System, `0` = decimal GB/TB) |
-| `DiskLogScale` / `DiskActivityMax` | `1` / `1073741824` | Disk Read/Write bar scaling (`1` = logarithmic from 16 KiB/s to `DiskActivityMax`, `0` = linear) |
+| `DiskLogScale` / `DiskActivityMax` | `1` / `4294967296` | Disk Read/Write bar scaling (`1` = logarithmic from 16 KiB/s to `DiskActivityMax`, default `4 GiB/s`, `0` = linear) |
 | `DailyResetHour` | `4` | Local hour (`0–23`) when Disks and Network daily usage counters roll over (matches Notes) |
 | `LayoutPlacement` / `LayoutMode` | `auto` / `0` | Monitor routing (`auto`, `external`, `laptop`) and layout mode (`0` = fit one top row, `1` = manual shelf wrapping at `PreferredUiScale`) |
 | `GamesFolder` | `C:\Games` | Portable default folder scanned for standalone games (override locally in `UserSettings.inc`, e.g. `D:\Games`, which also holds `HoYoPlay\`) |
@@ -107,8 +109,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "@Resources\ScanApps.ps1"
 - Middle-click **WAN IPv4**, **LAN IP**, or **IPv6** values to copy the validated address to your clipboard (flashes the value briefly in accent color).
 - Right-click Network for **Toggle traffic history** (`NetHistory`), **Toggle ping monitoring** (`NetPingEnabled`), **Ping target**, **Data usage...** (reset session, reset today, or open `net-history.csv`), and **DNS server...**. When ping is enabled, it probes `NetPingHost` (default `1.1.1.1`, clickable to cycle `1.1.1.1` / `8.8.8.8` / `NetPingCustomHost`) every 5 seconds with a 2-second timeout (`WarnPing=80`, `CritPing=150` ms) and shows rolling jitter (`±ms`) and packet loss.
 - **DNS server...** opens a custom menu with **Automatic (DHCP)**, popular resolvers (**Cloudflare**, **Google**, **Quad9**, **AdGuard**, **OpenDNS**, **Control D**), and user-defined custom entries (**Add custom DNS...** accepts `Name=Primary,Secondary` or `Primary,Secondary` for IPv4 or IPv6 and saves to `NetCustomDns` in `UserSettings.inc`; **Remove custom DNS...** deletes saved entries). Changing Windows DNS prompts for UAC elevation via `SlateHUDHelper.exe applydns` when Rainmeter is not already elevated.
-- Network also displays **VPN / DNS** status (from `SlateHUDHelper` network interface inspection) and **Session / Daily Data Used** (persisted to `%LOCALAPPDATA%\SlateHUD\Cache\net-usage.txt` and rolling daily CSV `net-history.csv` via `FileStore.lua` and `UsageHistory.lua`, rolling over at `DailyResetHour` with 7-day / 30-day / all-time totals in the tooltip).
-- **Disks** provides right-click actions for display mode, binary/decimal units, Log/Linear I/O bar scale, **Reset session disk I/O**, **Reset today's disk I/O**, and **Open disk usage log** (`%LOCALAPPDATA%\SlateHUD\Cache\disk-history.csv` paired with `disk-usage.txt`, rolling over at `DailyResetHour`).
+- Network also displays **VPN / DNS** status (from `SlateHUDHelper` network interface inspection) and **Data (S/D)** (Session / Today data used, tracked cumulatively by `SlateHUDHelper` via physical NIC `GetIPStatistics()` so totals survive skin refreshes, boot windows, and VPN adapters; click for reset/log options; persisted to `%LOCALAPPDATA%\SlateHUD\Cache\usage-state.txt`, `net-usage.txt`, and `net-history.csv`, sharing `DiskBinaryUnits` with live rate meters).
+- **Disks** tracks cumulative fixed-volume disk R/W via `SlateHUDHelper` (`IOCTL_DISK_PERFORMANCE`), keeping **Written (S/D)** session totals intact across Size/Theme/Display refreshes and listing per-drive today's totals in the hover tooltip. Click **Written (S/D)** for reset/log options, or right-click Disks for display mode, binary/decimal units (synced to Network too), Log/Linear I/O bar scale, **Reset session disk I/O**, **Reset today's disk I/O**, and **Open disk usage log** (`%LOCALAPPDATA%\SlateHUD\Cache\disk-history.csv` paired with `disk-usage.txt`, rolling over at `DailyResetHour`).
 - **Battery** displays charge %, live charge/discharge wattage (`W`), Windows Power Mode (clickable to cycle `Efficiency` / `Balanced` / `Performance`), time remaining, and battery health / wear % (via Win32 battery IOCTL in `SlateHUDHelper`), and auto-hides on desktops without a battery.
 
 ### Refresh and Recovery

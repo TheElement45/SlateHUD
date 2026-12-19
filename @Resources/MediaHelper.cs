@@ -938,7 +938,8 @@ partial class SlateHUDHelper
                cmd == "shuffle" || cmd == "repeat" ||
                cmd == "nextplayer" || cmd == "lockplayer" || cmd == "resetplayer" ||
                cmd == "refetchcover" || cmd == "selectplayer" || cmd == "focusplayer" ||
-               cmd == "powermode" || cmd == "setdns";
+               cmd == "powermode" || cmd == "setdns" ||
+               cmd == "usageflush" || cmd == "usagereset" || cmd == "usageopen";
     }
 
     static async Task<ControlResult> ExecuteControlCoreAsync(string[] args)
@@ -963,6 +964,13 @@ partial class SlateHUDHelper
                         "UPDATED=" + UnixSeconds(DateTimeOffset.UtcNow).ToString(CultureInfo.InvariantCulture) + "\n" + battBody);
             }
             catch { }
+            return new ControlResult { Ok = true, Message = "OK" };
+        }
+        if (cmd == "usageflush" || cmd == "usagereset" || cmd == "usageopen")
+        {
+            string usageErr;
+            if (!HandleUsageCommand(args, out usageErr))
+                return new ControlResult { Ok = false, Message = "MEDIA:ERROR " + (string.IsNullOrEmpty(usageErr) ? "Usage command failed" : usageErr) };
             return new ControlResult { Ok = true, Message = "OK" };
         }
         if (cmd == "setdns")
@@ -1120,6 +1128,12 @@ partial class SlateHUDHelper
             tokens = trimmed.Split(PipeWhitespace, StringSplitOptions.RemoveEmptyEntries);
         if (tokens.Length == 0) return "MEDIA:ERROR Empty command";
 
+        if (cmd == "usageflush" || cmd == "usagereset" || cmd == "usageopen")
+        {
+            string usageErr = "";
+            bool ok = HandleUsageCommand(tokens, out usageErr);
+            return ok ? "OK" : "MEDIA:ERROR " + (string.IsNullOrEmpty(usageErr) ? "Usage command failed" : usageErr);
+        }
         if (cmd == "setdns")
         {
             await dnsControlGate.WaitAsync();

@@ -337,7 +337,7 @@ function TestGpu(root,scratch)
     check(vars.PagefilePct=='90.0','Active pagefile sample did not publish PagefilePct')
     check(options.meterValueSWAP.Text=='90% (1.8 / 2.0 GB)' and options.meterBarSWAP.BarColor=='#ColorWarn#','Pagefile used/total GB and severity did not update')
     check(vars.GpuUsage=='55' and options.meterHistory.MeasureName2=='measureGPU' and
-        options.meterHistory.LineColor2=='130,170,255,230' and
+        options.meterHistory.LineColor2=='130,170,255,235' and
         options.meterHistoryLabel.Text=='Recent load (CPU / GPU)',
         'Active GPU sample was not bound to history chart')
     check(store.write(gpuPath,('55, 2048, 8192, 55, 45, 30\nUPDATED=%d\nPAGEFILE=1932735283,2147483648'):format(now - 20)),'Expired GPU fixture failed')
@@ -352,7 +352,7 @@ function TestGpu(root,scratch)
     Update()
     check(options.meterValueGPU.Text=='0% (40[\\x00B0]C [\\x00B7] 15W)' and vars.GpuUsage=='0' and
         options.meterHistory.MeasureName2=='measureGPU' and
-        options.meterHistory.LineColor2=='130,170,255,230' and
+        options.meterHistory.LineColor2=='130,170,255,235' and
         options.meterHistoryLabel.Text=='Recent load (CPU / GPU)',
         'Genuine 0% idle GPU reading was not restored to history chart')
     vars.ColorHistory2='255,90,200,245'; Update()
@@ -408,6 +408,11 @@ function TestGpu(root,scratch)
         Update()
         check(options.meterValueCPU.Text == '30% (88[\\x00B0]C)' and options.meterBarCPU.BarColor == '#ColorCrit#',
             'LHM CPU temp display or WarnTemp/CritTemp severity failed')
+        vars.AlertSymbols = '1'
+        Update()
+        check(options.meterValueCPU.Text == '30% (88[\\x00B0]C) !!',
+            'AlertSymbols=1 did not append critical marker to CPU text')
+        vars.AlertSymbols = '0'
         check(options.meterValueCPU.ToolTipText == 'LHM: CPU Package (88[\\x00B0]C)', 'LHM CPU temp tooltip incorrect')
         check(options.meterValueGPU.Text == '10% (45[\\x00B0]C [\\x00B7] 25W)', 'Auto provider dropped healthy NVML GPU')
 
@@ -1055,6 +1060,11 @@ function TestBatteryUpdates(root)
     assert(options['meterValueBattPct:FontColor']=='#ColorCrit#' and vars.BatteryFillColor=='#ColorCrit#','Critical battery color did not update')
     values.measureBattAC=1; Update()
     assert(options['meterValueBattPct:FontColor']=='#colorText#' and vars.BatteryFillColor=='#colorBar#','Plugging in retained discharge warning')
+    vars.AlertSymbols='1'; values.measureBattAC=0; values.measureBattPct=20; Update()
+    assert(options['meterValueBattPct:Text']=='20% !','AlertSymbols=1 did not mark battery warning')
+    values.measureBattPct=10; Update()
+    assert(options['meterValueBattPct:Text']=='10% !!','AlertSymbols=1 did not mark battery critical')
+    vars.AlertSymbols='0'
     do
         local origVar,origMeasure,origBang=SKIN.GetVariable,SKIN.GetMeasure,SKIN.Bang
         local blurVars={BlurFile='#@#Blur.inc',AcrylicBlur='Acrylic'}
@@ -1315,6 +1325,7 @@ function TestDisks(root, scratch)
     check(UsageDay(4, {year=2024, month=3, day=1, hour=1}) == '2024-02-29', 'UsageDay did not handle leap-year Feb 29')
     check(FormatDiskIO(10485760, true) == '10.0 MB', 'Binary DiskIO MB formatting failed')
     check(FormatDiskIO(10000000, false) == '10.0 MB', 'Decimal DiskIO MB formatting failed')
+    check(FormatDiskIO(512, true) == '< 1 KB', 'Small non-zero DiskIO formatting failed')
     measures.measureDiskRead = {value = 5000000}
     measures.measureDiskWrite = {value = 10000000}
     Update()
@@ -1359,8 +1370,8 @@ function TestDisks(root, scratch)
     diskClock = 20361
     Update()
     check(store.read(diskUsageFile) ~= nil, 'Dirty Disks delta >= 1 KiB did not save after 300s')
-    check((store.read(diskHistoryFile) or ''):find('^Date,ReadBytes,WriteBytes\n') ~= nil,
-        'Dirty Disks flush did not write disk-history.csv with header')
+    check((store.read(diskHistoryFile) or ''):find('^Date,ReadBytes,WriteBytes,ReadGiB,WriteGiB\n') ~= nil,
+        'Dirty Disks flush did not write disk-history.csv with header and GiB columns')
     measures.measureDiskWrite = {value = 500}
     diskClock = 20362
     Update()
@@ -1398,5 +1409,45 @@ function TestDisks(root, scratch)
     check(options.Rainmeter.ContextTitle25 == 'Open disk usage log', 'Disks ContextTitle25 missing')
     OpenUsageLog()
     check(hasCall('["' .. diskHistoryFile .. '"]'), 'OpenUsageLog did not launch disk-history.csv')
+
+    -- Helper MeasureUsageBridge path: persistent session, per-drive tooltip, AutoScale sync, and pipe commands
+    local nowDisk = os.time()
+    measures.MeasureUsageBridge = {
+        value = 1,
+        text = string.format(
+            'UPDATED=%d\nDATE=%s\nSESS_DISK_R=1000000\nSESS_DISK_W=2000000\nDAY_DISK_R=5000000\nDAY_DISK_W=10000000\n' ..
+            'DRIVES=C:4000000,9000000;D:1000000,1000000\n' ..
+            'HIST_DISK_7R=1000000\nHIST_DISK_7W=2000000\nHIST_DISK_30R=3000000\nHIST_DISK_30W=4000000\nHIST_DISK_ALLR=5000000\nHIST_DISK_ALLW=6000000',
+            nowDisk, todayStr)
+    }
+    vars.DiskBinaryUnits = '0'
+    Initialize()
+    Update()
+    check(vars.DiskWrittenText == '2.0 MB / 10.0 MB', 'Helper MeasureUsageBridge DiskWrittenText mismatch: ' .. tostring(vars.DiskWrittenText))
+    check(vars.DiskWrittenTooltip:find('By drive: C: 9.0 MB w / 4.0 MB r | D: 1.0 MB w / 1.0 MB r', 1, true) ~= nil,
+        'Helper MeasureUsageBridge per-drive breakdown missing: ' .. tostring(vars.DiskWrittenTooltip))
+    check(options.meterValueRead.AutoScale == '1' and options.meterValueWrite.AutoScale == '1',
+        'Disks decimal mode did not set AutoScale=1')
+    ToggleUnits()
+    check(options.meterValueRead.AutoScale == '1k' and options.meterValueWrite.AutoScale == '1k',
+        'Disks binary mode did not set AutoScale=1k')
+    OpenUsageMenu()
+    check(options.Rainmeter.ContextTitle == 'Reset session disk I/O' and
+        options.Rainmeter.ContextTitle2 == "Reset today's disk I/O" and
+        options.Rainmeter.ContextTitle3 == 'Open disk usage log',
+        'Disks OpenUsageMenu items incorrect')
+    ResetSessionIO()
+    check(hasCall('!CommandMeasure', 'MeasureUsageBridge', 'usagereset disk session'),
+        'Disks ResetSessionIO did not dispatch usagereset disk session')
+    ResetDailyIO()
+    check(hasCall('!CommandMeasure', 'MeasureUsageBridge', 'usagereset disk daily'),
+        'Disks ResetDailyIO did not dispatch usagereset disk daily')
+    FlushUsage()
+    check(hasCall('!CommandMeasure', 'MeasureUsageBridge', 'usageflush'),
+        'Disks FlushUsage did not dispatch usageflush')
+    OpenUsageLog()
+    check(hasCall('!CommandMeasure', 'MeasureUsageBridge', 'usageopen disk'),
+        'Disks OpenUsageLog did not dispatch usageopen disk')
+    measures.MeasureUsageBridge = nil
     print('PASS: Decimal disk thresholds, highest severity, size/label formatting, menu sync and toggles')
 end

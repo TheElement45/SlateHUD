@@ -7,8 +7,9 @@ local pingSamples, lastJitterSuffix, lastPingTooltip
 local sessionRx, sessionTx, dailyRx, dailyTx, usageDate, lastUsageSave, lastDataText, lastDataTooltip, lastDataTooltipAt
 local savedDailyRx, savedDailyTx, savedUsageDate, resolvedUsagePath, legacyUsagePath, resolvedHistoryPath = 0, 0, nil, nil, nil, nil
 local historyEntries, pastSums = {}, {d7a = 0, d7b = 0, d30a = 0, d30b = 0, alla = 0, allb = 0}
+local helperUsageLive, lastUsageRaw, lastUsageSnap, cachedOpts = false, nil, nil, {}
 local USAGE_SAVE_INTERVAL, USAGE_DIRTY_BYTES = 300, 1024
-local CSV_HEADER = 'Date,DownBytes,UpBytes'
+local CSV_HEADER = 'Date,DownBytes,UpBytes,DownGiB,UpGiB'
 local lastVpnDnsLabel, lastVpnDnsText, lastVpnDnsTooltip, lastVpnActive
 local lastNetRaw, lastNetCustomDns, lastIdentityAt, cachedVars = nil, nil, nil, {}
 local cachedUsageDay, cachedUsageHour, nextUsageDayCheck = nil, nil, 0
@@ -31,6 +32,18 @@ local function set(name, value)
     if cachedVars[name] == value then return end
     cachedVars[name] = value
     SKIN:Bang('!SetVariable', name, value)
+end
+
+local function setOption(meter, key, value)
+    local id = meter .. ':' .. key
+    value = tostring(value)
+    if cachedOpts[id] == value then return end
+    cachedOpts[id] = value
+    SKIN:Bang('!SetOption', meter, key, value)
+end
+
+local function usesBinaryUnits()
+    return tostring(SKIN:GetVariable('DiskBinaryUnits', '1')) ~= '0'
 end
 
 local function render()
@@ -152,12 +165,18 @@ local function historyFilePath()
     return resolvedHistoryPath
 end
 
-local function formatBytes(bytes)
+local function formatBytes(bytes, binary)
+    if binary == nil then binary = usesBinaryUnits() end
     local b = math.max(0, tonumber(bytes) or 0)
-    if b >= 1099511627776 then return string.format('%.2f TB', b / 1099511627776) end
-    if b >= 1073741824 then return string.format('%.2f GB', b / 1073741824) end
-    if b >= 1048576 then return string.format('%.1f MB', b / 1048576) end
-    if b >= 1024 then return string.format('%.0f KB', b / 1024) end
+    local k = binary and 1024 or 1000
+    local m = k * k
+    local g = m * k
+    local t = g * k
+    if b >= t then return string.format('%.2f TB', b / t) end
+    if b >= g then return string.format('%.2f GB', b / g) end
+    if b >= m then return string.format('%.1f MB', b / m) end
+    if b >= k then return string.format('%.0f KB', b / k) end
+    if b > 0 then return '< 1 KB' end
     return '0.0 MB'
 end
 
@@ -244,21 +263,64 @@ local function saveDailyUsage(now)
     end
 end
 
-local function buildDataTooltip()
+local function parseUsageSnapshot(raw)
+    if not raw or raw == '' then return nil end
+    local updated = tonumber(raw:match('UPDATED=(%-?%d+)'))
+    if not updated then return nil end
+    return {
+        updated = updated,
+        date = raw:match('DATE=([^\r\n]+)') or '',
+        sessRx = tonumber(raw:match('SESS_NET_RX=(%d+)')) or 0,
+        sessTx = tonumber(raw:match('SESS_NET_TX=(%d+)')) or 0,
+        dayRx = tonumber(raw:match('DAY_NET_RX=(%d+)')) or 0,
+        dayTx = tonumber(raw:match('DAY_NET_TX=(%d+)')) or 0,
+        h7rx = tonumber(raw:match('HIST_NET_7RX=(%d+)')) or 0,
+        h7tx = tonumber(raw:match('HIST_NET_7TX=(%d+)')) or 0,
+        h30rx = tonumber(raw:match('HIST_NET_30RX=(%d+)')) or 0,
+        h30tx = tonumber(raw:match('HIST_NET_30TX=(%d+)')) or 0,
+        hallrx = tonumber(raw:match('HIST_NET_ALLRX=(%d+)')) or 0,
+        halltx = tonumber(raw:match('HIST_NET_ALLTX=(%d+)')) or 0
+    }
+end
+
+local function readHelperUsage(now)
+    local bridge = SKIN.GetMeasure and SKIN:GetMeasure('MeasureUsageBridge')
+    local raw = bridge and bridge.GetStringValue and bridge:GetStringValue() or ''
+    if raw == '' then
+        lastUsageRaw, lastUsageSnap = nil, nil
+        return nil
+    end
+    if raw ~= lastUsageRaw then
+        lastUsageRaw = raw
+        lastUsageSnap = parseUsageSnapshot(raw)
+    end
+    local snap = lastUsageSnap
+    if not snap then return nil end
+    local age = now - snap.updated
+    if age < -5 or age > 15 then return nil end
+    return snap
+end
+
+local function buildDataTooltip(binary)
+    if binary == nil then binary = usesBinaryUnits() end
     local ps = pastSums or {d7a = 0, d7b = 0, d30a = 0, d30b = 0, alla = 0, allb = 0}
     local drx, dtx = dailyRx or 0, dailyTx or 0
     local rx7, tx7 = ps.d7a + drx, ps.d7b + dtx
     local rx30, tx30 = ps.d30a + drx, ps.d30b + dtx
     local rxa, txa = ps.alla + drx, ps.allb + dtx
-    return 'Session: ' .. formatBytes(sessionRx or 0) .. ' down / ' .. formatBytes(sessionTx or 0) ..
-        ' up#CRLF#Today: ' .. formatBytes(drx) .. ' down / ' .. formatBytes(dtx) ..
-        ' up#CRLF#7 days: ' .. formatBytes(rx7 + tx7) .. ' (' .. formatBytes(rx7) .. ' down / ' .. formatBytes(tx7) ..
-        ' up)#CRLF#30 days: ' .. formatBytes(rx30 + tx30) .. ' (' .. formatBytes(rx30) .. ' down / ' .. formatBytes(tx30) ..
-        ' up)#CRLF#All time: ' .. formatBytes(rxa + txa) .. ' (' .. formatBytes(rxa) .. ' down / ' .. formatBytes(txa) ..
-        ' up)#CRLF#Click to reset session'
+    return 'Session: ' .. formatBytes(sessionRx or 0, binary) .. ' down / ' .. formatBytes(sessionTx or 0, binary) ..
+        ' up#CRLF#Today: ' .. formatBytes(drx, binary) .. ' down / ' .. formatBytes(dtx, binary) ..
+        ' up#CRLF#7 days: ' .. formatBytes(rx7 + tx7, binary) .. ' (' .. formatBytes(rx7, binary) .. ' down / ' .. formatBytes(tx7, binary) ..
+        ' up)#CRLF#30 days: ' .. formatBytes(rx30 + tx30, binary) .. ' (' .. formatBytes(rx30, binary) .. ' down / ' .. formatBytes(tx30, binary) ..
+        ' up)#CRLF#All time: ' .. formatBytes(rxa + txa, binary) .. ' (' .. formatBytes(rxa, binary) .. ' down / ' .. formatBytes(txa, binary) ..
+        ' up)#CRLF#Click for options'
 end
 
 function FlushUsage()
+    if helperUsageLive then
+        SKIN:Bang('!CommandMeasure', 'MeasureUsageBridge', 'usageflush')
+        return
+    end
     local dateStr = usageDate or currentUsageDay()
     if dateStr ~= savedUsageDate or
         math.floor(dailyRx or 0) ~= math.floor(savedDailyRx or 0) or
@@ -546,9 +608,12 @@ function UpdateTrafficPeak(currentBytes, prevPeak, fixedLimit, autoScale, floorB
     return math.max(currentBytes or 0, (prevPeak or 0) * 0.88, floorBytes)
 end
 
-local function formatRate(value)
-    if value >= 1048576 then return string.format('%.1f MB/s', value / 1048576) end
-    return string.format('%.1f kB/s', value / 1024)
+local function formatRate(value, binary)
+    if binary == nil then binary = usesBinaryUnits() end
+    local k = binary and 1024 or 1000
+    local m = k * k
+    if value >= m then return string.format('%.1f MB/s', value / m) end
+    return string.format('%.1f %s', value / k, binary and 'KB/s' or 'kB/s')
 end
 
 local function syncTrafficScale(updateBars)
@@ -606,7 +671,8 @@ function Initialize()
     resolvedUsagePath, legacyUsagePath, resolvedHistoryPath = nil, nil, nil
     sessionRx, sessionTx, lastUsageSave, lastDataText, lastDataTooltip, lastDataTooltipAt = 0, 0, os.time(), nil, nil, nil
     lastVpnDnsLabel, lastVpnDnsText, lastVpnDnsTooltip, lastVpnActive = nil, nil, nil, nil
-    lastNetRaw, lastNetCustomDns, cachedVars = nil, nil, {}
+    lastNetRaw, lastNetCustomDns, cachedVars, cachedOpts = nil, nil, {}, {}
+    helperUsageLive, lastUsageRaw, lastUsageSnap = false, nil, nil
     cachedUsageDay, cachedUsageHour, nextUsageDayCheck = nil, nil, 0
     activeDnsRaw, activeDnsMode = '', ''
     loadDailyUsage()
@@ -795,87 +861,121 @@ function OpenUsageResetMenu()
 end
 
 function OpenUsageLog()
+    if helperUsageLive then
+        SKIN:Bang('!CommandMeasure', 'MeasureUsageBridge', 'usageopen net')
+        return
+    end
     if not usageDate then loadDailyUsage() end
     local path = historyFilePath()
-    local dateStr = usageDate or currentUsageDay()
     if not store().read(path) or
         math.floor(dailyRx or 0) ~= math.floor(savedDailyRx or 0) or
         math.floor(dailyTx or 0) ~= math.floor(savedDailyTx or 0) then
-        historyEntries[dateStr] = {a = dailyRx or 0, b = dailyTx or 0}
-        historyMod().save(path, CSV_HEADER, historyEntries, store())
+        saveDailyUsage(os.time())
     end
     SKIN:Bang('["' .. path .. '"]')
 end
 
 function ResetSessionData()
+    if helperUsageLive then
+        SKIN:Bang('!CommandMeasure', 'MeasureUsageBridge', 'usagereset net session')
+    end
     sessionRx, sessionTx = 0, 0
-    local sessStr = formatBytes(0)
-    local dayStr = formatBytes((dailyRx or 0) + (dailyTx or 0))
+    local binary = usesBinaryUnits()
+    local sessStr = formatBytes(0, binary)
+    local dayStr = formatBytes((dailyRx or 0) + (dailyTx or 0), binary)
     local text = sessStr .. ' / ' .. dayStr
     lastDataText = text
     set('NetDataText', text)
-    local tip = buildDataTooltip()
+    local tip = buildDataTooltip(binary)
     lastDataTooltip = tip
     set('NetDataTooltip', tip)
     render()
 end
 
 function ResetDailyData()
-    usageDate = currentUsageDay()
-    sessionRx, sessionTx, dailyRx, dailyTx = 0, 0, 0, 0
-    historyEntries[usageDate] = {a = 0, b = 0}
-    pastSums = historyMod().pastTotals(historyEntries, usageDate)
-    saveDailyUsage(os.time())
-    local zeroStr = formatBytes(0)
+    if helperUsageLive then
+        SKIN:Bang('!CommandMeasure', 'MeasureUsageBridge', 'usagereset net daily')
+        sessionRx, sessionTx, dailyRx, dailyTx = 0, 0, 0, 0
+    else
+        usageDate = currentUsageDay()
+        sessionRx, sessionTx, dailyRx, dailyTx = 0, 0, 0, 0
+        historyEntries[usageDate] = {a = 0, b = 0}
+        pastSums = historyMod().pastTotals(historyEntries, usageDate)
+        saveDailyUsage(os.time())
+    end
+    local binary = usesBinaryUnits()
+    local zeroStr = formatBytes(0, binary)
     local text = zeroStr .. ' / ' .. zeroStr
     lastDataText = text
     set('NetDataText', text)
-    local tip = buildDataTooltip()
+    local tip = buildDataTooltip(binary)
     lastDataTooltip = tip
     set('NetDataTooltip', tip)
     render()
 end
 
 local function updateDataUsage(now)
-    local netInMeasure = SKIN:GetMeasure('measureNetIn')
-    local netOutMeasure = SKIN:GetMeasure('measureNetOut')
-    local rx = math.max(0, netInMeasure and netInMeasure:GetValue() or 0)
-    local tx = math.max(0, netOutMeasure and netOutMeasure:GetValue() or 0)
+    local binary = usesBinaryUnits()
+    local autoScaleMode = binary and '1k' or '1'
+    setOption('meterUploadValue', 'AutoScale', autoScaleMode)
+    setOption('meterDownloadValue', 'AutoScale', autoScaleMode)
 
-    local today = currentUsageDay()
-    if usageDate ~= today then
-        if usageDate and ((dailyRx or 0) > 0 or (dailyTx or 0) > 0 or historyEntries[usageDate]) then
-            historyEntries[usageDate] = {a = dailyRx or 0, b = dailyTx or 0}
+    local snap = readHelperUsage(now)
+    if snap then
+        helperUsageLive = true
+        sessionRx = snap.sessRx
+        sessionTx = snap.sessTx
+        dailyRx = snap.dayRx
+        dailyTx = snap.dayTx
+        if snap.date ~= '' then usageDate = snap.date end
+        pastSums = {
+            d7a = snap.h7rx, d7b = snap.h7tx,
+            d30a = snap.h30rx, d30b = snap.h30tx,
+            alla = snap.hallrx, allb = snap.halltx
+        }
+    else
+        helperUsageLive = false
+        local netInMeasure = SKIN:GetMeasure('measureNetIn')
+        local netOutMeasure = SKIN:GetMeasure('measureNetOut')
+        local rx = math.max(0, netInMeasure and netInMeasure:GetValue() or 0)
+        local tx = math.max(0, netOutMeasure and netOutMeasure:GetValue() or 0)
+
+        local today = currentUsageDay()
+        if usageDate ~= today then
+            if usageDate and ((dailyRx or 0) > 0 or (dailyTx or 0) > 0 or historyEntries[usageDate]) then
+                historyEntries[usageDate] = {a = dailyRx or 0, b = dailyTx or 0}
+            end
+            usageDate = today
+            dailyRx, dailyTx = 0, 0
+            pastSums = historyMod().pastTotals(historyEntries, today)
+            saveDailyUsage(now)
         end
-        usageDate = today
-        dailyRx, dailyTx = 0, 0
-        pastSums = historyMod().pastTotals(historyEntries, today)
-        saveDailyUsage(now)
-    end
 
-    sessionRx = (sessionRx or 0) + rx
-    sessionTx = (sessionTx or 0) + tx
-    dailyRx = (dailyRx or 0) + rx
-    dailyTx = (dailyTx or 0) + tx
+        sessionRx = (sessionRx or 0) + rx
+        sessionTx = (sessionTx or 0) + tx
+        dailyRx = (dailyRx or 0) + rx
+        dailyTx = (dailyTx or 0) + tx
 
-    local dirtyDelta = ((dailyRx or 0) - (savedDailyRx or 0)) + ((dailyTx or 0) - (savedDailyTx or 0))
-    if usageDate ~= savedUsageDate or
-        ((not lastUsageSave or now - lastUsageSave >= USAGE_SAVE_INTERVAL) and dirtyDelta >= USAGE_DIRTY_BYTES) then
-        saveDailyUsage(now)
+        local dirtyDelta = ((dailyRx or 0) - (savedDailyRx or 0)) + ((dailyTx or 0) - (savedDailyTx or 0))
+        if usageDate ~= savedUsageDate or
+            ((not lastUsageSave or now - lastUsageSave >= USAGE_SAVE_INTERVAL) and dirtyDelta >= USAGE_DIRTY_BYTES) then
+            saveDailyUsage(now)
+        end
     end
 
     local sessTotal = sessionRx + sessionTx
     local dayTotal = dailyRx + dailyTx
-    local sessStr = formatBytes(sessTotal)
-    local dayStr = formatBytes(dayTotal)
+    local sessStr = formatBytes(sessTotal, binary)
+    local dayStr = formatBytes(dayTotal, binary)
     local text = sessStr .. ' / ' .. dayStr
-    if lastDataText ~= text then
+    local textChanged = lastDataText ~= text
+    if textChanged then
         lastDataText = text
         set('NetDataText', text)
     end
-    if not lastDataTooltipAt or now - lastDataTooltipAt >= 15 or now < lastDataTooltipAt then
+    if textChanged or not lastDataTooltipAt or now - lastDataTooltipAt >= 15 or now < lastDataTooltipAt then
         lastDataTooltipAt = now
-        local tip = buildDataTooltip()
+        local tip = buildDataTooltip(binary)
         if lastDataTooltip ~= tip then
             lastDataTooltip = tip
             set('NetDataTooltip', tip)
@@ -1042,23 +1142,32 @@ function Update()
     end
     if pingEnabled and pingReady then
         local value = SKIN:GetMeasure('measurePing'):GetValue()
+        local alertSymbols = SKIN:GetVariable('AlertSymbols', '0') == '1'
         local color = 'colorText'
+        local pingText
         if value < 0 or value >= 2001 then
-            set('NetPingText', 'Timeout')
+            pingText = alertSymbols and 'Timeout !!' or 'Timeout'
             color = 'ColorCrit'
             recordPingSample(false, 0)
         else
-            set('NetPingText', string.format('%.0f ms', value))
-            if value >= tonumber(SKIN:GetVariable('CritPing', '150')) then color = 'ColorCrit'
-            elseif value >= tonumber(SKIN:GetVariable('WarnPing', '80')) then color = 'ColorWarn' end
+            pingText = string.format('%.0f ms', value)
+            if value >= tonumber(SKIN:GetVariable('CritPing', '150')) then
+                color = 'ColorCrit'
+                if alertSymbols then pingText = pingText .. ' !!' end
+            elseif value >= tonumber(SKIN:GetVariable('WarnPing', '80')) then
+                color = 'ColorWarn'
+                if alertSymbols then pingText = pingText .. ' !' end
+            end
             recordPingSample(true, value)
         end
+        set('NetPingText', pingText)
         SKIN:Bang('!SetOption', 'meterPingValue', 'FontColor', SKIN:GetVariable(color))
         SKIN:Bang('!SetOption', 'measurePing', 'UpdateRate', '5')
         pingReady, pingStarted = false, os.time()
     elseif pingStarted and os.time() - pingStarted >= 10 then
         -- DNS/plugin failures may not execute FinishAction.
-        set('NetPingText', 'Unavailable')
+        local alertSymbols = SKIN:GetVariable('AlertSymbols', '0') == '1'
+        set('NetPingText', alertSymbols and 'Unavailable !!' or 'Unavailable')
         SKIN:Bang('!SetOption', 'meterPingValue', 'FontColor', SKIN:GetVariable('ColorCrit'))
         SKIN:Bang('!SetOption', 'measurePing', 'UpdateRate', '5')
         recordPingSample(false, 0)

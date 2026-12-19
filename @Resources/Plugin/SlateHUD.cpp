@@ -16,7 +16,7 @@
 namespace {
 
 const wchar_t* kSharedMemoryName = L"Local\\SlateHUDHelper.SharedState";
-const wchar_t* kPluginActiveEventName = L"Local\\SlateHUDHelper.PluginActive.v2";
+const wchar_t* kPluginActiveEventName = L"Local\\SlateHUDHelper.PluginActive.v3";
 const wchar_t* kPipeName = L"\\\\.\\pipe\\SlateHUDHelper.Pipe";
 const wchar_t* kMediaWakeName = L"Local\\SlateHUDHelper.MediaWake";
 
@@ -43,12 +43,12 @@ void ReleasePluginActiveMarker() {
 }
 
 const uint32_t kSharedMagic = 0x53485544u; // "SHUD"
-const uint32_t kSharedVersion = 2u;
-const int32_t kSharedSlotCount = 7;
+const uint32_t kSharedVersion = 3u;
+const int32_t kSharedSlotCount = 8;
 const size_t kSharedHeaderBytes = 64;
 const size_t kSharedSlotStride = 8192;
 const int32_t kSharedMaxPayloadBytes = 8176;
-const size_t kSharedTotalBytes = 65536;
+const size_t kSharedTotalBytes = 73728;
 
 enum RmGetType {
     RMG_MEASURENAME = 0,
@@ -207,6 +207,7 @@ int ParseSlotIndex(const std::wstring& streamName) {
     if (s == L"helperhealth" || s == L"helper-health" || s == L"helper-health.txt") return 4;
     if (s == L"network" || s == L"network.txt") return 5;
     if (s == L"battery" || s == L"battery.txt") return 6;
+    if (s == L"usage" || s == L"usage.txt") return 7;
     return -1;
 }
 
@@ -219,6 +220,7 @@ const wchar_t* SlotFileName(int slotIndex) {
     case 4: return L"helper-health.txt";
     case 5: return L"network.txt";
     case 6: return L"battery.txt";
+    case 7: return L"usage.txt";
     default: return nullptr;
     }
 }

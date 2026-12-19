@@ -27,7 +27,7 @@ partial class SlateHUDHelper
 {
     const string MutexName = "Local\\SlateHUDHelper.Daemon";
     internal const string SharedMemoryName = "Local\\SlateHUDHelper.SharedState";
-    internal const string PluginActiveEventName = "Local\\SlateHUDHelper.PluginActive.v2";
+    internal const string PluginActiveEventName = "Local\\SlateHUDHelper.PluginActive.v3";
     internal const string PipeName = "SlateHUDHelper.Pipe";
     internal static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
     static readonly uint sharedWriterGen = CreateWriterGeneration();
@@ -39,14 +39,14 @@ partial class SlateHUDHelper
     }
 
     const uint SharedMagic = 0x53485544u; // "SHUD"
-    const uint SharedVersion = 2u;
-    const int SharedSlotCount = 7;
+    const uint SharedVersion = 3u;
+    const int SharedSlotCount = 8;
     const int SharedHeaderBytes = 64;
     const int SharedSlotStride = 8192;
     const int SharedMaxPayloadBytes = 8176;
-    const int SharedTotalBytes = 65536;
+    const int SharedTotalBytes = 73728;
 
-    internal static readonly string[] LiveSnapshotFiles = new[] { "media.txt", "media-health.txt", "gpu.txt", "monitors.txt", "helper-health.txt", "network.txt", "battery.txt" };
+    internal static readonly string[] LiveSnapshotFiles = new[] { "media.txt", "media-health.txt", "gpu.txt", "monitors.txt", "helper-health.txt", "network.txt", "battery.txt", "usage.txt" };
     static string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
     internal static string CacheDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Cache");
     internal static string CoverCacheDir = ResolveCoverCacheDir();
@@ -58,9 +58,13 @@ partial class SlateHUDHelper
     internal static volatile bool isDaemonProcess = false;
     static bool gpuNeeded = true;
     static bool netNeeded = true;
+    static bool disksNeeded = true;
     static bool battNeeded = true;
     internal static volatile bool batteryDirty = false;
     internal static volatile bool networkDirty = true;
+    internal static readonly object usageLock = new object();
+    internal static UsageTracker activeUsageTracker = null;
+    static string usageStreamPath = null;
 
     static int Main(string[] args)
     {
@@ -248,6 +252,18 @@ partial class SlateHUDHelper
 
     static Process rainmeterProc = null;
     static uint rainmeterPid = 0u;
+    static long rainmeterStartUnix = 0L;
+
+    static void ResetRainmeterProc()
+    {
+        if (rainmeterProc != null)
+        {
+            try { rainmeterProc.Dispose(); } catch { }
+            rainmeterProc = null;
+        }
+        rainmeterPid = 0u;
+        rainmeterStartUnix = 0L;
+    }
 
     static bool IsRainmeterRunning()
     {
@@ -256,15 +272,11 @@ partial class SlateHUDHelper
             try
             {
                 if (!rainmeterProc.HasExited) return true;
-                rainmeterProc.Dispose();
-                rainmeterProc = null;
-                rainmeterPid = 0u;
+                ResetRainmeterProc();
             }
             catch
             {
-                try { rainmeterProc.Dispose(); } catch { }
-                rainmeterProc = null;
-                rainmeterPid = 0u;
+                ResetRainmeterProc();
             }
         }
         var procs = Process.GetProcessesByName("Rainmeter");
@@ -272,6 +284,7 @@ partial class SlateHUDHelper
         {
             rainmeterProc = procs[0];
             try { rainmeterPid = (uint)rainmeterProc.Id; } catch { rainmeterPid = 0u; }
+            try { rainmeterStartUnix = UnixSeconds(new DateTimeOffset(rainmeterProc.StartTime.ToUniversalTime(), TimeSpan.Zero)); } catch { rainmeterStartUnix = 0L; }
             for (int i = 1; i < procs.Length; i++) procs[i].Dispose();
             return true;
         }
@@ -285,18 +298,20 @@ partial class SlateHUDHelper
             try
             {
                 if (!rainmeterProc.HasExited) return rainmeterPid;
-                rainmeterProc.Dispose();
-                rainmeterProc = null;
-                rainmeterPid = 0u;
+                ResetRainmeterProc();
             }
             catch
             {
-                try { rainmeterProc.Dispose(); } catch { }
-                rainmeterProc = null;
-                rainmeterPid = 0u;
+                ResetRainmeterProc();
             }
         }
         return IsRainmeterRunning() ? rainmeterPid : 0u;
+    }
+
+    internal static void GetActiveRainmeterInfo(out uint pid, out long startUnix)
+    {
+        pid = GetActiveRainmeterPid();
+        startUnix = pid != 0u ? rainmeterStartUnix : 0L;
     }
 
     // Keep freshness timestamps without replacing unchanged files on every poll.
@@ -338,7 +353,24 @@ partial class SlateHUDHelper
         string networkPath = Path.Combine(SnapshotCacheDir, "network.txt");
         string batteryPath = Path.Combine(SnapshotCacheDir, "battery.txt");
         string healthPath = Path.Combine(SnapshotCacheDir, "helper-health.txt");
+        usageStreamPath = Path.Combine(SnapshotCacheDir, "usage.txt");
+        var usageTracker = new UsageTracker(SnapshotCacheDir, CacheDir, GetDailyResetHour(BaseDir));
+        lock (usageLock)
+        {
+            activeUsageTracker = usageTracker;
+            try
+            {
+                uint initRmPid; long initRmStart;
+                GetActiveRainmeterInfo(out initRmPid, out initRmStart);
+                string initUsage = PollUsageSnapshot(usageTracker, initRmPid, initRmStart, 1.0);
+                if (!string.IsNullOrEmpty(initUsage)) WriteFast(usageStreamPath, initUsage);
+            }
+            catch { }
+        }
+        long lastUsageStamp = Stopwatch.GetTimestamp();
 
+        try
+        {
         while (true)
         {
             long startTicks = Stopwatch.GetTimestamp();
@@ -367,6 +399,7 @@ partial class SlateHUDHelper
             mediaNeeded = ConsumerNeeded(state, "Root");
             if (mediaNeeded && !prevMediaNeeded) SignalMediaWake(MediaWakeName);
             netNeeded = ConsumerNeeded(state, "Network");
+            disksNeeded = ConsumerNeeded(state, "Disks");
             battNeeded = ConsumerNeeded(state, "Battery");
             bool needed = ConsumerNeeded(state, "System");
             if (needed != gpuNeeded)
@@ -488,6 +521,28 @@ partial class SlateHUDHelper
                 catch { }
             }
 
+            // --- cumulative disk/network usage snapshot (1s when Disks/Network loaded, 10s otherwise) ---
+            if (disksNeeded || netNeeded || tick % 10 == 0)
+            {
+                try
+                {
+                    long nowStamp = Stopwatch.GetTimestamp();
+                    double elapsedSec = (double)(nowStamp - lastUsageStamp) / Stopwatch.Frequency;
+                    lastUsageStamp = nowStamp;
+                    uint rmPid; long rmStart;
+                    GetActiveRainmeterInfo(out rmPid, out rmStart);
+                    string usageBody;
+                    lock (usageLock)
+                    {
+                        usageTracker.SetResetHour(GetDailyResetHour(BaseDir));
+                        usageBody = PollUsageSnapshot(usageTracker, rmPid, rmStart, elapsedSec);
+                    }
+                    if (!string.IsNullOrEmpty(usageBody))
+                        WriteFast(usageStreamPath, usageBody);
+                }
+                catch { }
+            }
+
             // Independent of media queries and widget demand; watchdogs never
             // spawn an extra CLR process while this heartbeat is healthy.
             if (tick % 5 == 0)
@@ -500,6 +555,15 @@ partial class SlateHUDHelper
             tick++;
             int elapsedMs = (int)((Stopwatch.GetTimestamp() - startTicks) * 1000L / Stopwatch.Frequency);
             await Task.Delay(Math.Max(1, 1000 - elapsedMs));
+        }
+        }
+        finally
+        {
+            lock (usageLock)
+            {
+                try { usageTracker.Flush(true); } catch { }
+                if (ReferenceEquals(activeUsageTracker, usageTracker)) activeUsageTracker = null;
+            }
         }
     }
 
@@ -884,6 +948,12 @@ partial class SlateHUDHelper
         r = 0; g = 120; b = 215; // Default Windows 10/11 blue
     }
 
+    static double HueDistanceDegrees(double h1, double h2)
+    {
+        double d = Math.Abs(h1 - h2) % 360.0;
+        return d > 180.0 ? 360.0 - d : d;
+    }
+
     internal static string BuildWindowsAccentInclude(byte rRaw, byte gRaw, byte bRaw)
     {
         byte rUi, gUi, bUi;
@@ -892,6 +962,15 @@ partial class SlateHUDHelper
         double h, s, lUi;
         RgbToHsl(rUi, gUi, bUi, out h, out s, out lUi);
         double lumUi = RelativeLuminance(rUi, gUi, bUi);
+        // Keep active accent brighter than ColorMuted (alpha 130, ~5.5:1 on dark card).
+        double minUiLum = s < 0.12 ? 0.44 : 0.30;
+        if (lumUi < minUiLum)
+        {
+            double lMin = FindLightnessForLuminance(h, s, lUi, 0.94, minUiLum, true);
+            HslToRgb(h, s, lMin, out rUi, out gUi, out bUi);
+            RgbToHsl(rUi, gUi, bUi, out h, out s, out lUi);
+            lumUi = RelativeLuminance(rUi, gUi, bUi);
+        }
 
         byte rBase, gBase, bBase;
         HslToRgb(h, Math.Min(1.0, s * 1.05), Math.Min(0.86, lUi + 0.14), out rBase, out gBase, out bBase);
@@ -899,9 +978,9 @@ partial class SlateHUDHelper
         double lTip = Math.Max(0.32, lUi - 0.12);
         byte rTip, gTip, bTip;
         HslToRgb(h, s, lTip, out rTip, out gTip, out bTip);
-        if (RelativeLuminance(rTip, gTip, bTip) < 0.14)
+        if (RelativeLuminance(rTip, gTip, bTip) < 0.22)
         {
-            lTip = FindLightnessForLuminance(h, s, lTip, lUi, 0.14, true);
+            lTip = FindLightnessForLuminance(h, s, lTip, lUi, 0.22, true);
             HslToRgb(h, s, lTip, out rTip, out gTip, out bTip);
         }
 
@@ -926,6 +1005,52 @@ partial class SlateHUDHelper
         byte gInp = (byte)(22 + (int)Math.Round((gRaw / 255.0) * 8.0));
         byte bInp = (byte)(26 + (int)Math.Round((bRaw / 255.0) * 8.0));
 
+        // Shift warning/critical hues first so History2 can avoid both alert hues too.
+        byte rWarn = 255, gWarn = 190, bWarn = 40;
+        byte rCrit = 255, gCrit = 95, bCrit = 105;
+        double hDeg = h * 360.0;
+        double warnH = 42.0;
+        double critH = 354.0;
+        if (s >= 0.15)
+        {
+            bool warnChanged = false;
+            bool critChanged = false;
+            if (HueDistanceDegrees(hDeg, warnH) < 28.0)
+            {
+                warnH = hDeg >= 40.0 ? 22.0 : 58.0;
+                warnChanged = true;
+                if (HueDistanceDegrees(warnH, critH) < 32.0)
+                {
+                    critH = 342.0;
+                    critChanged = true;
+                }
+            }
+            if (HueDistanceDegrees(hDeg, critH) < 30.0)
+            {
+                double c1 = 326.0;
+                double c2 = 10.0;
+                bool c1Ok = HueDistanceDegrees(c1, warnH) >= 30.0;
+                bool c2Ok = HueDistanceDegrees(c2, warnH) >= 30.0;
+                double d1 = HueDistanceDegrees(c1, hDeg);
+                double d2 = HueDistanceDegrees(c2, hDeg);
+                if (c1Ok && (!c2Ok || d1 >= d2)) critH = c1;
+                else if (c2Ok) critH = c2;
+                else critH = 318.0;
+                critChanged = true;
+            }
+            if (warnChanged)
+                HslToRgb(warnH / 360.0, 0.95, 0.62, out rWarn, out gWarn, out bWarn);
+            if (critChanged)
+            {
+                HslToRgb(critH / 360.0, 0.92, 0.66, out rCrit, out gCrit, out bCrit);
+                if (RelativeLuminance(rCrit, gCrit, bCrit) < 0.25)
+                {
+                    double lCrit = FindLightnessForLuminance(critH / 360.0, 0.92, 0.66, 0.85, 0.25, true);
+                    HslToRgb(critH / 360.0, 0.92, lCrit, out rCrit, out gCrit, out bCrit);
+                }
+            }
+        }
+
         byte rH2, gH2, bH2;
         if (s < 0.12)
         {
@@ -933,7 +1058,29 @@ partial class SlateHUDHelper
         }
         else
         {
-            double h2 = h + 50.0 / 360.0;
+            double[] offsets = new double[] { 50.0, 120.0, 180.0, -120.0, -50.0 };
+            double bestHue = hDeg + 50.0;
+            double bestMinSep = -1.0;
+            for (int oi = 0; oi < offsets.Length; oi++)
+            {
+                double cand = (hDeg + offsets[oi]) % 360.0;
+                if (cand < 0.0) cand += 360.0;
+                double dAcc = HueDistanceDegrees(cand, hDeg);
+                double dWarn = HueDistanceDegrees(cand, warnH);
+                double dCrit = HueDistanceDegrees(cand, critH);
+                double minSep = Math.Min(dAcc, Math.Min(dWarn, dCrit));
+                if (minSep >= 35.0)
+                {
+                    bestHue = cand;
+                    break;
+                }
+                if (minSep > bestMinSep)
+                {
+                    bestMinSep = minSep;
+                    bestHue = cand;
+                }
+            }
+            double h2 = bestHue / 360.0;
             double s2 = Math.Max(0.45, Math.Min(0.85, s));
             double l2 = 0.68;
             HslToRgb(h2, s2, l2, out rH2, out gH2, out bH2);
@@ -949,9 +1096,11 @@ partial class SlateHUDHelper
             "WindowsAccentRaw={0},{1},{2},255\r\n" +
             "WindowsAccentR={3}\r\nWindowsAccentG={4}\r\nWindowsAccentB={5}\r\n" +
             "WindowsAccentColor={3},{4},{5},255\r\n" +
+            "WindowsAccentWarn={31},{32},{33},255\r\n" +
+            "WindowsAccentCrit={34},{35},{36},255\r\n" +
             "WindowsAccentStroke={6},{7},{8},{9}\r\n" +
-            "WindowsAccentBarBack={10},{11},{12},32\r\n" +
-            "WindowsAccentGradient=270 | {13},{14},{15},255 ; 0.0 | {3},{4},{5},255 ; 0.5 | {16},{17},{18},215 ; 1.0\r\n" +
+            "WindowsAccentBarBack={10},{11},{12},48\r\n" +
+            "WindowsAccentGradient=270 | {13},{14},{15},255 ; 0.0 | {3},{4},{5},255 ; 0.5 | {16},{17},{18},230 ; 1.0\r\n" +
             "WindowsAccentCardFill={19},{20},{21}\r\n" +
             "WindowsAccentCoverFill={22},{23},{24}\r\n" +
             "WindowsAccentInputFill={25},{26},{27}\r\n" +
@@ -970,7 +1119,9 @@ partial class SlateHUDHelper
             rCard, gCard, bCard,
             rCov, gCov, bCov,
             rInp, gInp, bInp,
-            rH2, gH2, bH2);
+            rH2, gH2, bH2,
+            rWarn, gWarn, bWarn,
+            rCrit, gCrit, bCrit);
     }
 
     static DateTime cachedAccentVarWrite, cachedAccentUserWrite;
@@ -1073,6 +1224,7 @@ partial class SlateHUDHelper
         if (name == "helper-health.txt" || name == "helper-health" || name == "helperhealth") return 4;
         if (name == "network.txt" || name == "network") return 5;
         if (name == "battery.txt" || name == "battery") return 6;
+        if (name == "usage.txt" || name == "usage") return 7;
         return -1;
     }
 

@@ -132,13 +132,20 @@ function Update()
     if valid and watts then pctText = pctText .. ' (' .. watts .. ')' end
     option('meterValueBattPct', 'Text', pctText)
 
+    local alertSymbols = SKIN:GetVariable('AlertSymbols', '0') == '1'
     local healthPct = snap and tonumber(snap.HEALTHPCT) or -1
     local wearPct = snap and tonumber(snap.WEARPCT) or -1
     if healthPct and healthPct >= 0 and wearPct and wearPct >= 0 then
-        option('meterValueBattHealth', 'Text', string.format('%d%% (%d%% wear)', healthPct, wearPct))
         local healthColor = '#colorText#'
-        if wearPct >= 40 then healthColor = '#ColorCrit#'
-        elseif wearPct >= 25 then healthColor = '#ColorWarn#' end
+        local healthSuffix = ''
+        if wearPct >= 40 then
+            healthColor = '#ColorCrit#'
+            if alertSymbols then healthSuffix = ' !!' end
+        elseif wearPct >= 25 then
+            healthColor = '#ColorWarn#'
+            if alertSymbols then healthSuffix = ' !' end
+        end
+        option('meterValueBattHealth', 'Text', string.format('%d%% (%d%% wear)', healthPct, wearPct) .. healthSuffix)
         option('meterValueBattHealth', 'FontColor', healthColor)
         local designWh = (tonumber(snap.DESIGNMWH) or 0) / 1000
         local fullWh = (tonumber(snap.FULLMWH) or 0) / 1000
@@ -157,10 +164,17 @@ function Update()
     end
     option('meterBatteryIcon', 'ToolTipText', power .. ': ' .. value)
     local color = valid and '#colorText#' or '#ColorMuted#'
+    local pctSuffix = ''
     if power == 'On battery' then
-        if percent <= tonumber(SKIN:GetVariable('CritBatt', '15')) then color = '#ColorCrit#'
-        elseif percent <= tonumber(SKIN:GetVariable('WarnBatt', '30')) then color = '#ColorWarn#' end
+        if percent <= tonumber(SKIN:GetVariable('CritBatt', '15')) then
+            color = '#ColorCrit#'
+            if alertSymbols then pctSuffix = ' !!' end
+        elseif percent <= tonumber(SKIN:GetVariable('WarnBatt', '30')) then
+            color = '#ColorWarn#'
+            if alertSymbols then pctSuffix = ' !' end
+        end
     end
+    if pctSuffix ~= '' then option('meterValueBattPct', 'Text', pctText .. pctSuffix) end
     local barColor = color == '#colorText#' and '#colorBar#' or color
     option('meterValueBattPct', 'FontColor', color)
     option('meterBarBatt', 'BarColor', barColor)

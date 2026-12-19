@@ -52,6 +52,7 @@ function Copy-FilteredTree {
     foreach ($file in Get-ChildItem -LiteralPath $SourceDir -File -Force) {
         $rel = if ($RelativePrefix) { "$RelativePrefix/$($file.Name)" } else { $file.Name }
         if ($rel -ieq '@Resources/UserSettings.inc' -or
+            $rel -ieq '@Resources/ThemeOverrides.inc' -or
             $rel -ieq '@Resources/Plugins/FrostBehind.dll' -or
             $rel -ieq '@Resources/Plugins/FrostedGlass.dll' -or
             $rel -ieq 'Apps/Catalog.inc' -or

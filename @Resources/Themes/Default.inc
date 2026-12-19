@@ -5,8 +5,8 @@
 [Variables]
 ThemeName=Amber (Default)
 ColorAccent=245,190,45,255
-ColorWarn=255,115,30,255
-ColorCrit=255,105,95,255
+ColorWarn=255,128,28,255
+ColorCrit=255,82,98,255
 ColorPrimary=255,255,255,255
 ColorSecondary=255,250,238,205
 ColorMuted=255,252,240,165

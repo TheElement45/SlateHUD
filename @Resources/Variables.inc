@@ -35,25 +35,27 @@ UiAnimations=0
 UiAnimationsBatterySaver=1
 
 ; --- Colors (R,G,B,A) ---
-ColorAccent=235,170,0,255
+ColorAccent=245,190,45,255
 ColorPrimary=255,255,255,255
-ColorSecondary=255,255,255,195
-ColorMuted=255,255,255,130
-colorText=255,255,255,235
+ColorSecondary=255,250,238,205
+ColorMuted=255,252,240,165
+colorText=255,252,244,240
+ColorTextShadow=0,0,0,80
+ColorTitleShadow=0,0,0,90
 
 ; --- Card look (lower the last number of CardFill for MORE transparency) ---
 ; Change presets from any card's right-click menu.
 CardOpacity=180
-CardStroke=255,255,255,30
+CardStroke=255,225,155,44
 CardRadius=10
-BarBack=255,255,255,22
-ColorHistory2=130,170,255,230
-ColorDivider=255,255,255,20
-ColorPill=255,255,255,7
-ColorSwitchFill=255,255,255,14
-ColorInputFill=25,25,32
-ColorCoverNote=255,255,255,60
-ColorCheckboxEmpty=255,255,255,65
+BarBack=255,235,180,50
+ColorHistory2=130,170,255,235
+ColorDivider=255,235,180,24
+ColorPill=255,245,220,12
+ColorSwitchFill=255,240,200,16
+ColorInputFill=24,22,19
+ColorCoverNote=255,240,200,65
+ColorCheckboxEmpty=255,240,200,75
 
 ; --- Card & layout geometry (logical pixels before UiScale) ---
 StatCardW=222
@@ -90,8 +92,10 @@ maxDownload=125000000
 maxUpload=125000000
 
 ; --- Warning colors & thresholds ---
-ColorWarn=255,190,40,255
-ColorCrit=255,75,75,255
+ColorWarn=255,128,28,255
+ColorCrit=255,82,98,255
+; Optional colorblind-friendly text markers (" !" warn, " !!" crit) on telemetry values.
+AlertSymbols=0
 WarnUsage=80
 CritUsage=95
 WarnTemp=75
@@ -146,8 +150,8 @@ MediaCoverAccent=0
 MediaCompactIdle=0
 MediaCompactCardH=76
 
-; Disk activity ceiling in bytes/sec (1 GiB/s). Capacity tooltips keep used/total.
-DiskActivityMax=1073741824
+; Disk activity ceiling in bytes/sec (4 GiB/s for NVMe bursts). Capacity tooltips keep used/total.
+DiskActivityMax=4294967296
 ; Disks value format: both (e.g. 47% (271.5 GB free)) or free (271.5 GB free).
 DiskDisplayMode=both
 ; 1 = binary GiB/TiB (matches Windows Explorer & System), 0 = decimal GB/TB.
@@ -196,9 +200,11 @@ LayoutRowWidth=(((#WideCardW#+#CardFrameW#)*2)+((#StatCardW#+#CardFrameW#)*3)+(#
 UiScale=(#LayoutMode#=1 ? #PreferredUiScale# : Min(Min(#PreferredUiScale#,((#LayoutIsLaptop#=1) || (#LayoutWorkWidth#<1700) ? #LaptopUiScale# : #PreferredUiScale#)),Max(0.75,Floor(((#LayoutWorkWidth#-2)/#LayoutRowWidth#)*1000)/1000)))
 textSize=(8*#UiScale#)
 titleSize=(10*#UiScale#)
-CardFill=14,14,18,#CardOpacity#
-ColorCoverFill=35,35,42,#CardOpacity#
+CardFill=16,15,13,#CardOpacity#
+ColorCoverFill=32,29,24,#CardOpacity#
 colorBar=#ColorAccent#
 colorAccent=#ColorAccent#
 @IncludeTheme=#@#Themes\#CurrentTheme#.inc
+; Optional local color overrides (git-ignored) applied on top of the active theme.
+@IncludeThemeOverrides=#@#ThemeOverrides.inc
 @IncludeBlur=#BlurFile#

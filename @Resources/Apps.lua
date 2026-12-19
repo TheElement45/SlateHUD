@@ -55,7 +55,7 @@ local function validCategory(value)
     return false
 end
 local function tint(alpha)
-    local rgb = cachedAccentRgb or (SKIN:GetVariable('ColorAccent','235,170,0'):match('(%d+,%s*%d+,%s*%d+)') or '235,170,0')
+    local rgb = cachedAccentRgb or (SKIN:GetVariable('ColorAccent','245,190,45'):match('(%d+,%s*%d+,%s*%d+)') or '245,190,45')
     return rgb..','..alpha
 end
 function SetHint(text)
@@ -132,9 +132,9 @@ function Render(initialHint)
     local colorSecondary = SKIN:GetVariable('ColorSecondary')
     local colorAccent = SKIN:GetVariable('ColorAccent')
     local colorPrimary = SKIN:GetVariable('ColorPrimary','255,255,255,255')
-    local colorMuted = SKIN:GetVariable('ColorMuted','255,255,255,130')
-    local colorPill = SKIN:GetVariable('ColorPill', '255,255,255,7')
-    cachedAccentRgb = (colorAccent or '235,170,0'):match('(%d+,%s*%d+,%s*%d+)') or '235,170,0'
+    local colorMuted = SKIN:GetVariable('ColorMuted','255,252,240,165')
+    local colorPill = SKIN:GetVariable('ColorPill', '255,245,220,12')
+    cachedAccentRgb = (colorAccent or '245,190,45'):match('(%d+,%s*%d+,%s*%d+)') or '245,190,45'
     cachedColorSecondary = colorSecondary
     cachedColorAccent = colorAccent
 
@@ -187,7 +187,7 @@ function Render(initialHint)
         at(meter,24+((i-1)%2)*148,y+math.floor((i-1)/2)*28,sx,sy)
         option(meter,'Text',(open==category and '- ' or '+ ')..category..'  '..#items)
         option(meter,'FontColor',open==category and colorAccent or colorSecondary)
-        option(meter,'SolidColor',open==category and tint(18) or colorPill)
+        option(meter,'SolidColor',open==category and tint(32) or colorPill)
         SKIN:Bang(filtering and '!HideMeter' or '!ShowMeter',meter)
         if not filtering and open==category then activeItems=items end
     end
@@ -327,7 +327,7 @@ end
 local function controlColor(meter)
     local index=tonumber(meter:match('^MeterCategory(%d+)$'))
     if index and categories[index]==open then return SKIN:GetVariable('ColorAccent') end
-    if meter=='MeterSearch' then return search~='' and SKIN:GetVariable('ColorPrimary','255,255,255,255') or SKIN:GetVariable('ColorMuted','255,255,255,130') end
+    if meter=='MeterSearch' then return search~='' and SKIN:GetVariable('ColorPrimary','255,255,255,255') or SKIN:GetVariable('ColorMuted','255,252,240,165') end
     if meter=='MeterFooter' then return SKIN:GetVariable('ColorMuted') end
     if meter=='MeterPrev' and page<=1 or meter=='MeterNext' and page>=pageCount then return SKIN:GetVariable('ColorMuted') end
     return SKIN:GetVariable('ColorSecondary')
@@ -335,7 +335,7 @@ end
 local function controlFill(meter)
     local index=tonumber(meter:match('^MeterCategory(%d+)$'))
     if index then
-        return categories[index]==open and tint(18) or SKIN:GetVariable('ColorPill', '255,255,255,7')
+        return categories[index]==open and tint(32) or SKIN:GetVariable('ColorPill', '255,245,220,12')
     end
 end
 local function canAnimate()
@@ -468,7 +468,7 @@ function HoverControl(meter)
         return
     end
     option(meter,'FontColor',SKIN:GetVariable('ColorAccent'))
-    if category then option(meter,'SolidColor',open==category and tint(30) or tint(14)) end
+    if category then option(meter,'SolidColor',open==category and tint(44) or tint(20)) end
     SKIN:Bang('!UpdateMeter',meter)
     SetHint(hint)
 end

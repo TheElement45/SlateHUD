@@ -403,7 +403,7 @@ function SyncAudio()
         option('MeterAudioPillIcon', 'FontColor', volUnavailable and '#ColorMuted#' or accent)
         option('MeterAudioPillSwitchIcon', 'FontColor', accent)
         option('MeterAudioPillBg', 'Shape',
-            'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color 255,255,255,24 | StrokeWidth 1 | Stroke Color ' .. accent)
+            'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color ' .. accent)
     else
         local hint = currentHoverHint()
         if hint then
@@ -413,7 +413,7 @@ function SyncAudio()
             option('MeterAudioPillText', 'FontColor', '#ColorSecondary#')
             option('MeterAudioPillSwitchIcon', 'FontColor', '0,0,0,0')
             option('MeterAudioPillBg', 'Shape',
-                'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color 255,255,255,14')
+                'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color #ColorDivider#')
         else
             if device ~= lastAudioDevice then
                 lastAudioDevice = device
@@ -428,7 +428,7 @@ function SyncAudio()
             option('MeterAudioPillIcon', 'FontColor', iconColor)
             option('MeterAudioPillSwitchIcon', 'FontColor', '#ColorMuted#')
             option('MeterAudioPillBg', 'Shape',
-                'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color 255,255,255,14')
+                'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color #ColorDivider#')
         end
     end
 end

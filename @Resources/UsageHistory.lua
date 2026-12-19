@@ -12,9 +12,16 @@ function M.dayIndex(dateStr)
     if type(dateStr) ~= 'string' then return nil end
     local y, m, d = dateStr:match('^(%d%d%d%d)%-(%d%d)%-(%d%d)$')
     if not y then return nil end
-    local t = os.time({year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12, min = 0, sec = 0})
-    if not t then return nil end
-    return math.floor(t / 86400)
+    y, m, d = tonumber(y), tonumber(m), tonumber(d)
+    if m < 1 or m > 12 or d < 1 or d > 31 then return nil end
+    -- Howard Hinnant's Gregorian civil-day formula (DST/timezone independent).
+    if m <= 2 then y = y - 1 end
+    local era = math.floor(y / 400)
+    local yoe = y - era * 400
+    local mp = m > 2 and (m - 3) or (m + 9)
+    local doy = math.floor((153 * mp + 2) / 5) + d - 1
+    local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+    return era * 146097 + doe - 719468
 end
 
 function M.load(path, store)
@@ -43,11 +50,18 @@ function M.save(path, header, entries, store)
         end
     end
     table.sort(dates)
+    local includeGiB = type(header) == 'string' and header:find('GiB', 1, true) ~= nil
     local lines = {(header or 'Date,A,B') .. '\n'}
     for i = 1, #dates do
         local d = dates[i]
         local e = entries[d]
-        lines[#lines + 1] = string.format('%s,%.0f,%.0f\n', d, math.max(0, tonumber(e.a) or 0), math.max(0, tonumber(e.b) or 0))
+        local a = math.max(0, tonumber(e.a) or 0)
+        local b = math.max(0, tonumber(e.b) or 0)
+        if includeGiB then
+            lines[#lines + 1] = string.format('%s,%.0f,%.0f,%.3f,%.3f\n', d, a, b, a / 1073741824, b / 1073741824)
+        else
+            lines[#lines + 1] = string.format('%s,%.0f,%.0f\n', d, a, b)
+        end
     end
     return store.write(path, table.concat(lines))
 end

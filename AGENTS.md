@@ -74,7 +74,7 @@ SlateHUD/
 │   ├── Context.inc               # Shared suite context menu (slots 1–18) & DefaultDraggable=0
 │   ├── ContextMenu.lua           # Dynamic suite (1–18+) & custom menu builder + ensureUserSettings
 │   ├── Blur.inc                  # DWM Acrylic/Blur plugin measure (#BlurPlugin#: FrostBehind.dll default, FrostedGlass.dll fallback)
-│   ├── Themes/                   # Default, Cyberpunk, NordFrost, TokyoNight, Monochrome, WindowsAccent
+│   ├── Themes/                   # Default, Cyberpunk, NordFrost, TokyoNight, Monochrome, WindowsAccent, CatppuccinMocha, GruvboxDark, Daylight
 │   ├── SlateHUDHelper.cs         # Daemon entry, lifecycle, SnapshotPublisher, WriteFast, EnsureUserSettings
 │   ├── MediaHelper.cs            # Bounded WinRT SMTC polling, session selection & control commands
 │   ├── ArtworkHelper.cs          # Thread-safe cover cache, SHA-256 dedup & bounded TLS 1.2+ fallback
@@ -117,9 +117,9 @@ SlateHUD/
 
 Save time by using these exact mappings rather than grepping across skins, C#, C++, and Lua:
 
-### A. 7-Slot Shared Memory Contract (`Local\SlateHUDHelper.SharedState`)
-- **Format:** `SHUD` (`0x53485544`), `SharedVersion = 2`, 64-byte header (`writerGen` at offset 16), 7 × 8192-byte seqlock slots (8176-byte max UTF-8 payload).
-- **Active Signal:** `SlateHUD.dll` holds `Local\SlateHUDHelper.PluginActive.v2` while any measure is loaded. When signaled, `SlateHUDHelper.exe` publishes to shared memory only and deletes disk copies of all 7 streams.
+### A. 8-Slot Shared Memory Contract (`Local\SlateHUDHelper.SharedState`)
+- **Format:** `SHUD` (`0x53485544`), `SharedVersion = 3`, 64-byte header (`writerGen` at offset 16), 8 × 8192-byte seqlock slots (8176-byte max UTF-8 payload, 72 KiB section).
+- **Active Signal:** `SlateHUD.dll` holds `Local\SlateHUDHelper.PluginActive.v3` while any measure is loaded. When signaled, `SlateHUDHelper.exe` publishes to shared memory only and deletes disk copies of all 8 streams.
 - **Versioning Invariant:** If you ever change shared-memory layout, header, or slot count, **bump BOTH `SharedVersion` AND `PluginActiveEventName` suffix together** in `@Resources/SlateHUDHelper.cs` and `@Resources/Plugin/SlateHUD.cpp` so an older DLL still loaded in Rainmeter cannot misread the new layout or suppress disk fallback.
 
 | Slot | Stream / File | Bridge Measure | Skin(s) | Producer & Cadence | Lua Reader & Test Override Var |
@@ -131,18 +131,19 @@ Save time by using these exact mappings rather than grepping across skins, C#, C
 | `4` | `HelperHealth` / `helper-health.txt` | `MeasureHealthBridge` | `NowPlaying.ini`, `System\System.ini` | `SlateHUDHelper.cs` (5s heartbeat) | `HelperWatchdog.lua` (`HelperHealthFile`) |
 | `5` | `Network` / `network.txt` | `MeasureNetworkBridge` | `Network\Network.ini` | `SlateHUDHelper.cs` (`Network*Changed` + 10s heartbeat) | `Network.lua` (`NetworkSnapshotFile`) |
 | `6` | `Battery` / `battery.txt` | `MeasureBatteryBridge` | `Battery\Battery.ini` | `SlateHUDHelper.cs` (`PowerModeChanged` + 8s/30s) | `Battery.lua` (`BatterySnapshotFile`) |
+| `7` | `Usage` / `usage.txt` | `MeasureUsageBridge` | `Disks\Disks.ini`, `Network\Network.ini` | `TelemetryHelper.cs` (cumulative `IOCTL_DISK_PERFORMANCE` + `GetIPStatistics`; 1s when loaded, 10s otherwise) | `Disks.lua`, `Network.lua` |
 
 ### B. Named Kernel Objects & Pipe
 - `Local\SlateHUDHelper.Daemon` — singleton daemon mutex.
-- `Local\SlateHUDHelper.SharedState` — 64 KiB seqlock memory-mapped section.
-- `Local\SlateHUDHelper.PluginActive.v2` — manual-reset event held by `SlateHUD.dll`.
+- `Local\SlateHUDHelper.SharedState` — 72 KiB seqlock memory-mapped section.
+- `Local\SlateHUDHelper.PluginActive.v3` — manual-reset event held by `SlateHUD.dll`.
 - `Local\SlateHUDHelper.MediaWake` / `Local\SlateHUDHelper.CoverRefresh` — auto-reset wake & artwork refresh events.
-- `\\.\pipe\SlateHUDHelper.Pipe` — current-user ACL pipe; fixed command allowlist: `ping`, `playpause`, `next`, `prev`, `seek`, `shuffle`, `repeat`, `nextplayer`, `lockplayer`, `resetplayer`, `refetchcover`, `selectplayer`, `focusplayer`, `powermode`, `setdns`.
+- `\\.\pipe\SlateHUDHelper.Pipe` — current-user ACL pipe; fixed command allowlist: `ping`, `playpause`, `next`, `prev`, `seek`, `shuffle`, `repeat`, `nextplayer`, `lockplayer`, `resetplayer`, `refetchcover`, `selectplayer`, `focusplayer`, `powermode`, `setdns`, `usageflush`, `usagereset`, `usageopen`.
 
 ### C. Storage Split (`%LOCALAPPDATA%\SlateHUD\Cache\` vs `@Resources\Cache\`)
 - **`%LOCALAPPDATA%\SlateHUD\Cache\`** (local, never cloud-synced):
-  - Live fallback `.txt` snapshots when `PluginActive.v2` is unsignaled (0 files on disk when `SlateHUD.dll` is active).
-  - `Covers\` (`cover_<hash>.png`), `AppIcons\`, `GameIcons\`, `net-usage.txt`, `net-history.csv`, `disk-usage.txt`, `disk-history.csv`.
+  - Live fallback `.txt` snapshots when `PluginActive.v3` is unsignaled (0 files on disk when `SlateHUD.dll` is active).
+  - `Covers\` (`cover_<hash>.png`), `AppIcons\`, `GameIcons\`, `usage-state.txt`, `net-usage.txt`, `net-history.csv`, `disk-usage.txt`, `disk-history.csv`.
 - **`@Resources\Cache\`** (inside `Documents\Rainmeter\Skins\SlateHUD\` — **never add polled writes here**):
   - ONLY Rainmeter `@Include` files (`Display.inc`, `WindowsAccent.inc`, `GameIcons.inc`), manual scan caches/locks (`game_library.json`, `game_scan_status.txt`, `steam_genres.json`, `AppScan.lock`, `game_scan.lock`), and low-churn state (`VisualizerMode.txt`, `media_player.txt`).
 
@@ -172,7 +173,7 @@ Save time by using these exact mappings rather than grepping across skins, C#, C
 
 ### A. Configuration Separation (`Variables.inc` vs `UserSettings.inc`)
 - [`@Resources/Variables.inc`](@Resources/Variables.inc) must remain **portable**: no `C:\Users\...` paths, no machine-specific `GamesFolder=D:\Games`, `GamesExcludedDrives=G:`, or hardcoded `BlurFile` paths. `AcrylicBlur` must be literal `Acrylic`, `Blur`, or `None`; `BlurFile` must be empty or `#@#Blur.inc`.
-- **Include order in `Variables.inc` is strict**: scalar defaults come first, followed by `@IncludeLayoutState=#LayoutStateFile#` and `@IncludeUserSettings=#@#UserSettings.inc`, followed by derived formulas (`ActiveFrameW`, `ActiveFrameH`, `CardPadX`, `CardPadY`, `CardShiftX`, `CardShiftY`, `LayoutRowWidth`, `UiScale`, `textSize`, `titleSize`, `CardFill`, `ColorCoverFill`, `colorBar`, `colorAccent`, `@IncludeTheme`, `@IncludeBlur`).
+- **Include order in `Variables.inc` is strict**: scalar defaults come first, followed by `@IncludeLayoutState=#LayoutStateFile#` and `@IncludeUserSettings=#@#UserSettings.inc`, followed by derived formulas (`ActiveFrameW`, `ActiveFrameH`, `CardPadX`, `CardPadY`, `CardShiftX`, `CardShiftY`, `LayoutRowWidth`, `UiScale`, `textSize`, `titleSize`, `CardFill`, `ColorCoverFill`, `colorBar`, `colorAccent`, `@IncludeTheme`, `@IncludeThemeOverrides`, `@IncludeBlur`).
 - All runtime/menu `!WriteKeyValue` writes (scale, opacity, theme, blur, `BlurTightFrame`, display placement, `LayoutMode`, `UiAnimations`, `SysHistory`, `SysLhmEnabled`, `SysSensorProvider`, `NetAutoScale`, `NetHistory`, `NetPingEnabled`) **must write to `#@#UserSettings.inc`**, never to `#@#Variables.inc` or skin `.ini` files. Ensure `UserSettings.inc` exists with `[Variables]` first via `ContextMenu.ensureUserSettings(SKIN)` in Lua or `SlateHUDHelper.EnsureUserSettings` in C#.
 - Theme files in `@Resources/Themes/` must define `[Variables]` with `ThemeName`, `ColorAccent`, `CardFill`, `CardStroke`, `BarBack`, `VisualizerGradient`, `ColorHistory2`, `ColorDivider`, `ColorPill`, `ColorSwitchFill`, `ColorInputFill`, `ColorCoverFill`, `ColorCoverNote`, and `ColorCheckboxEmpty`.
 
@@ -206,7 +207,7 @@ Save time by using these exact mappings rather than grepping across skins, C#, C
 ### G. Git Hygiene & Privacy
 Never commit compiled binaries, personal files, or generated runtime artifacts (all listed in [`.gitignore`](.gitignore)):
 - `@Resources/SlateHUDHelper.exe`, `@Resources/Plugins/SlateHUD.dll`, `@Resources/Plugins/FrostBehind.dll`, `@Resources/Plugins/FrostedGlass.dll`
-- `@Resources/Cache/`, `@Resources/UserSettings.inc`
+- `@Resources/Cache/`, `@Resources/UserSettings.inc`, `@Resources/ThemeOverrides.inc`
 - `Apps/Catalog.inc`, `Apps/Catalog.inc.bak`, `Apps/Preferences.txt`, `Apps/Preferences.txt.bak`, `Apps/View.inc`
 - `Games/Favorites.txt`, `Games/Favorites.txt.bak`, `Games/GameList.inc`, `Games/GameList.inc.bak`, `Games/Preferences.txt`, `Games/Preferences.txt.bak`, `Games/Recent.txt`, `Games/Recent.txt.bak`, `Games/View.inc`
 - `Notes/Settings.inc`, `Notes/Data/` (including `PageN.inc` and `PageN.inc.undo`)

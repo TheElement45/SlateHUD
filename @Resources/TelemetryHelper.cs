@@ -3078,4 +3078,927 @@ partial class SlateHUDHelper
                "\nPOWERMODE=" + powerMode +
                "\nPOWERKIND=" + powerKind;
     }
+
+    // ------------------------------------------------------------------ cumulative disk & network usage tracker
+    [StructLayout(LayoutKind.Sequential)]
+    struct DiskPerformance
+    {
+        public long BytesRead;
+        public long BytesWritten;
+        public long ReadTime;
+        public long WriteTime;
+        public long IdleTime;
+        public uint ReadCount;
+        public uint WriteCount;
+        public uint QueueDepth;
+        public uint SplitCount;
+        public long QueryTime;
+        public uint StorageDeviceNumber;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 8)]
+        public short[] StorageManagerName;
+    }
+
+    const uint IoctlDiskPerformance = 0x00070020u;
+    static readonly int DiskPerformanceSize = Marshal.SizeOf(typeof(DiskPerformance));
+
+    [DllImport("kernel32.dll")]
+    static extern ulong GetTickCount64();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool DeviceIoControl(
+        IntPtr hDevice,
+        uint dwIoControlCode,
+        IntPtr lpInBuffer,
+        uint nInBufferSize,
+        out DiskPerformance lpOutBuffer,
+        uint nOutBufferSize,
+        out uint lpBytesReturned,
+        IntPtr lpOverlapped);
+
+    internal static Dictionary<string, long[]> ReadDiskVolumeCounters()
+    {
+        var result = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+        DriveInfo[] drives;
+        try { drives = DriveInfo.GetDrives(); }
+        catch { return result; }
+        for (int i = 0; i < drives.Length; i++)
+        {
+            DriveInfo di = drives[i];
+            try
+            {
+                if (di.DriveType != DriveType.Fixed || !di.IsReady) continue;
+                string name = (di.Name ?? "").Trim();
+                if (name.Length < 2 || name[1] != ':') continue;
+                string letter = char.ToUpperInvariant(name[0]) + ":";
+                IntPtr h = CreateFile(@"\\.\" + letter, 0, FileShareReadWrite,
+                    IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+                if (h == IntPtr.Zero || h == new IntPtr(-1)) continue;
+                try
+                {
+                    DiskPerformance perf;
+                    uint returned;
+                    if (DeviceIoControl(h, IoctlDiskPerformance, IntPtr.Zero, 0,
+                        out perf, (uint)DiskPerformanceSize, out returned, IntPtr.Zero))
+                    {
+                        long r = perf.BytesRead > 0 ? perf.BytesRead : 0L;
+                        long w = perf.BytesWritten > 0 ? perf.BytesWritten : 0L;
+                        result[letter] = new long[] { r, w };
+                    }
+                }
+                finally
+                {
+                    CloseHandle(h);
+                }
+            }
+            catch { }
+        }
+        return result;
+    }
+
+    static readonly string[] VirtualNicMarkers = new[]
+    {
+        "hyper-v", "vethernet", "virtualbox", "vmware", "wi-fi direct", "npcap",
+        "wintun", "wireguard", "tailscale", "zerotier", "hamachi", "teredo",
+        "6to4", "isatap", "wan miniport", "qos packet scheduler", "loopback",
+        "microsoft kernel debug", "tap-windows", "tap-win"
+    };
+
+    internal static bool IsVirtualOrTunnelNic(NetworkInterface nic)
+    {
+        if (nic == null) return true;
+        if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+            nic.NetworkInterfaceType == NetworkInterfaceType.Tunnel ||
+            nic.NetworkInterfaceType == NetworkInterfaceType.Unknown)
+            return true;
+        if (!string.IsNullOrEmpty(DetectVpnLabel(nic.Name, nic.Description, nic.NetworkInterfaceType)))
+            return true;
+        string combined = ((nic.Name ?? "") + " " + (nic.Description ?? "")).ToLowerInvariant();
+        for (int i = 0; i < VirtualNicMarkers.Length; i++)
+        {
+            if (combined.IndexOf(VirtualNicMarkers[i], StringComparison.Ordinal) >= 0)
+                return true;
+        }
+        return false;
+    }
+
+    internal static Dictionary<string, long[]> ReadPhysicalNetworkCounters()
+    {
+        var result = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+        NetworkInterface[] nics;
+        try { nics = NetworkInterface.GetAllNetworkInterfaces(); }
+        catch { return result; }
+        for (int i = 0; i < nics.Length; i++)
+        {
+            NetworkInterface nic = nics[i];
+            try
+            {
+                if (IsVirtualOrTunnelNic(nic)) continue;
+                string id = (nic.Id ?? "").Trim();
+                if (id.Length == 0) continue;
+                IPInterfaceStatistics stats = nic.GetIPStatistics();
+                if (stats == null) continue;
+                long rx = stats.BytesReceived > 0 ? stats.BytesReceived : 0L;
+                long tx = stats.BytesSent > 0 ? stats.BytesSent : 0L;
+                if (nic.OperationalStatus != OperationalStatus.Up && rx == 0L && tx == 0L) continue;
+                result[id] = new long[] { rx, tx };
+            }
+            catch { }
+        }
+        return result;
+    }
+
+    static DateTime cachedResetVarWrite, cachedResetUserWrite;
+    static int cachedResetHour = 4;
+
+    internal static int GetDailyResetHour(string resourcesDir)
+    {
+        try
+        {
+            string varPath = Path.Combine(resourcesDir, "Variables.inc");
+            string userPath = Path.Combine(resourcesDir, "UserSettings.inc");
+            DateTime vWrite = File.Exists(varPath) ? File.GetLastWriteTimeUtc(varPath) : DateTime.MinValue;
+            DateTime uWrite = File.Exists(userPath) ? File.GetLastWriteTimeUtc(userPath) : DateTime.MinValue;
+            if (vWrite == cachedResetVarWrite && uWrite == cachedResetUserWrite)
+                return cachedResetHour;
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string varText = ReadTextSafe(varPath);
+            if (varText != null) ApplyIniVariables(varText, map);
+            string userText = ReadTextSafe(userPath);
+            if (userText != null) ApplyIniVariables(userText, map);
+            int parsed = 4;
+            string raw;
+            if (map.TryGetValue("DailyResetHour", out raw))
+                int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed);
+            if (parsed < 0) parsed = 0;
+            else if (parsed > 23) parsed = 23;
+            cachedResetVarWrite = vWrite;
+            cachedResetUserWrite = uWrite;
+            cachedResetHour = parsed;
+            return parsed;
+        }
+        catch { return 4; }
+    }
+
+    internal static int CivilDayIndex(string dateStr)
+    {
+        if (string.IsNullOrEmpty(dateStr) || dateStr.Length != 10) return int.MinValue;
+        int y, m, d;
+        if (!int.TryParse(dateStr.Substring(0, 4), NumberStyles.Integer, CultureInfo.InvariantCulture, out y) ||
+            dateStr[4] != '-' ||
+            !int.TryParse(dateStr.Substring(5, 2), NumberStyles.Integer, CultureInfo.InvariantCulture, out m) ||
+            dateStr[7] != '-' ||
+            !int.TryParse(dateStr.Substring(8, 2), NumberStyles.Integer, CultureInfo.InvariantCulture, out d))
+            return int.MinValue;
+        if (m < 1 || m > 12 || d < 1 || d > 31) return int.MinValue;
+        // Howard Hinnant's Gregorian civil-day formula (DST/timezone independent).
+        int yc = y - (m <= 2 ? 1 : 0);
+        int era = (yc >= 0 ? yc : yc - 399) / 400;
+        int yoe = yc - era * 400;
+        int mp = m + (m > 2 ? -3 : 9);
+        int doy = (153 * mp + 2) / 5 + d - 1;
+        int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        return era * 146097 + doe - 719468;
+    }
+
+    internal static string ComputeUsageDay(int resetHour, DateTime localNow)
+    {
+        int h = Math.Max(0, Math.Min(23, resetHour));
+        DateTime shifted = localNow.Hour < h ? localNow.Date.AddDays(-1) : localNow.Date;
+        return shifted.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    }
+
+    internal sealed class UsageTracker
+    {
+        const long SaveIntervalSeconds = 300L;
+        const long DirtyThresholdBytes = 1024L;
+        const long MaxDiskBytesPerSec = 20L * 1024L * 1024L * 1024L; // 20 GiB/s sanity cap
+        const long MaxNetBytesPerSec = 5L * 1024L * 1024L * 1024L;   // 5 GiB/s sanity cap
+        const string DiskCsvHeader = "Date,ReadBytes,WriteBytes,ReadGiB,WriteGiB";
+        const string NetCsvHeader = "Date,DownBytes,UpBytes,DownGiB,UpGiB";
+
+        readonly string stateDir;
+        readonly string legacyCacheDir;
+        int resetHour;
+        bool loaded;
+        bool hasBaseline;
+        bool forceFlushPending;
+
+        string usageDate = "";
+        long savedBootUnix;
+        uint sessionRmPid;
+        long sessionRmStartUnix;
+
+        long sessDiskR, sessDiskW, dayDiskR, dayDiskW;
+        long sessNetRx, sessNetTx, dayNetRx, dayNetTx;
+        double diskRateR, diskRateW, netRateRx, netRateTx;
+
+        long savedDiskR, savedDiskW, savedNetRx, savedNetTx;
+        string savedDate = "";
+        long lastFlushUnix;
+        bool sessionDirty;
+
+        readonly SortedDictionary<string, long[]> diskHistory = new SortedDictionary<string, long[]>(StringComparer.Ordinal);
+        readonly SortedDictionary<string, long[]> netHistory = new SortedDictionary<string, long[]>(StringComparer.Ordinal);
+        readonly SortedDictionary<string, long[]> perDriveToday = new SortedDictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, long[]> lastRawDisk = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, long[]> lastRawNet = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+
+        long hDisk7R, hDisk7W, hDisk30R, hDisk30W, hDiskAllR, hDiskAllW;
+        long hNet7Rx, hNet7Tx, hNet30Rx, hNet30Tx, hNetAllRx, hNetAllTx;
+
+        internal UsageTracker(string stateDir, string legacyCacheDir, int resetHour)
+        {
+            this.stateDir = stateDir;
+            this.legacyCacheDir = legacyCacheDir;
+            this.resetHour = Math.Max(0, Math.Min(23, resetHour));
+        }
+
+        internal void SetResetHour(int hour)
+        {
+            this.resetHour = Math.Max(0, Math.Min(23, hour));
+        }
+
+        internal string StatePath { get { return Path.Combine(stateDir, "usage-state.txt"); } }
+        internal string DiskUsagePath { get { return Path.Combine(stateDir, "disk-usage.txt"); } }
+        internal string NetUsagePath { get { return Path.Combine(stateDir, "net-usage.txt"); } }
+        internal string DiskCsvPath { get { return Path.Combine(stateDir, "disk-history.csv"); } }
+        internal string NetCsvPath { get { return Path.Combine(stateDir, "net-history.csv"); } }
+
+        internal string GetHistoryCsvPath(string scope)
+        {
+            return string.Equals(scope, "disk", StringComparison.OrdinalIgnoreCase) ? DiskCsvPath : NetCsvPath;
+        }
+
+        static bool IsDateKey(string s)
+        {
+            return !string.IsNullOrEmpty(s) && s.Length == 10 && CivilDayIndex(s) != int.MinValue;
+        }
+
+        static long ParseNonNegLong(string s)
+        {
+            long v;
+            if (long.TryParse((s ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out v) && v > 0L)
+                return v;
+            double d;
+            if (double.TryParse((s ?? "").Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out d) && d > 0.0 && d < 9e18)
+                return (long)Math.Round(d);
+            return 0L;
+        }
+
+        static void LoadCsv(string path, SortedDictionary<string, long[]> dest)
+        {
+            string raw = ReadTextSafe(path);
+            if (string.IsNullOrEmpty(raw)) return;
+            using (var reader = new StringReader(raw))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    string[] parts = line.Split(',');
+                    if (parts.Length < 3 || !IsDateKey(parts[0].Trim())) continue;
+                    string d = parts[0].Trim();
+                    long a = ParseNonNegLong(parts[1]);
+                    long b = ParseNonNegLong(parts[2]);
+                    long[] prev;
+                    if (dest.TryGetValue(d, out prev))
+                        dest[d] = new long[] { Math.Max(prev[0], a), Math.Max(prev[1], b) };
+                    else
+                        dest[d] = new long[] { a, b };
+                }
+            }
+        }
+
+        static void MergeLegacyUsageTxt(string path, string keyA, string keyB, SortedDictionary<string, long[]> history)
+        {
+            string raw = ReadTextSafe(path);
+            if (string.IsNullOrEmpty(raw)) return;
+            string d = "";
+            long a = 0L, b = 0L;
+            using (var reader = new StringReader(raw))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = line.Substring(0, eq).Trim();
+                    string v = line.Substring(eq + 1).Trim();
+                    if (string.Equals(k, "DATE", StringComparison.OrdinalIgnoreCase)) d = v;
+                    else if (string.Equals(k, keyA, StringComparison.OrdinalIgnoreCase)) a = ParseNonNegLong(v);
+                    else if (string.Equals(k, keyB, StringComparison.OrdinalIgnoreCase)) b = ParseNonNegLong(v);
+                }
+            }
+            if (!IsDateKey(d)) return;
+            long[] prev;
+            if (history.TryGetValue(d, out prev))
+                history[d] = new long[] { Math.Max(prev[0], a), Math.Max(prev[1], b) };
+            else if (a > 0L || b > 0L)
+                history[d] = new long[] { a, b };
+        }
+
+        static void ParsePairMap(string serialized, IDictionary<string, long[]> dest)
+        {
+            dest.Clear();
+            if (string.IsNullOrEmpty(serialized)) return;
+            string[] entries = serialized.Split(';');
+            for (int i = 0; i < entries.Length; i++)
+            {
+                string entry = entries[i].Trim();
+                if (entry.Length == 0) continue;
+                int sep = entry.IndexOf('=');
+                if (sep <= 0) continue;
+                string key = entry.Substring(0, sep).Trim();
+                string[] vals = entry.Substring(sep + 1).Split(',');
+                if (key.Length == 0 || vals.Length < 2) continue;
+                dest[key] = new long[] { ParseNonNegLong(vals[0]), ParseNonNegLong(vals[1]) };
+            }
+        }
+
+        static string SerializePairMap(IEnumerable<KeyValuePair<string, long[]>> items)
+        {
+            var sb = new StringBuilder();
+            bool first = true;
+            foreach (KeyValuePair<string, long[]> kv in items)
+            {
+                if (!first) sb.Append(';');
+                first = false;
+                sb.Append(kv.Key);
+                sb.Append('=');
+                sb.Append(kv.Value[0].ToString(CultureInfo.InvariantCulture));
+                sb.Append(',');
+                sb.Append(kv.Value[1].ToString(CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
+        }
+
+        static string SerializeDrivesForSnapshot(SortedDictionary<string, long[]> drives)
+        {
+            var sb = new StringBuilder();
+            bool first = true;
+            foreach (KeyValuePair<string, long[]> kv in drives)
+            {
+                if (!first) sb.Append(';');
+                first = false;
+                sb.Append(kv.Key);
+                sb.Append(kv.Value[0].ToString(CultureInfo.InvariantCulture));
+                sb.Append(',');
+                sb.Append(kv.Value[1].ToString(CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
+        }
+
+        void RecomputePastSums(string today)
+        {
+            hDisk7R = hDisk7W = hDisk30R = hDisk30W = hDiskAllR = hDiskAllW = 0L;
+            hNet7Rx = hNet7Tx = hNet30Rx = hNet30Tx = hNetAllRx = hNetAllTx = 0L;
+            int todayIdx = CivilDayIndex(today);
+            foreach (KeyValuePair<string, long[]> kv in diskHistory)
+            {
+                if (string.Equals(kv.Key, today, StringComparison.Ordinal)) continue;
+                long a = kv.Value[0], b = kv.Value[1];
+                hDiskAllR += a; hDiskAllW += b;
+                int idx = CivilDayIndex(kv.Key);
+                if (todayIdx != int.MinValue && idx != int.MinValue)
+                {
+                    int diff = todayIdx - idx;
+                    if (diff >= 1 && diff <= 6) { hDisk7R += a; hDisk7W += b; }
+                    if (diff >= 1 && diff <= 29) { hDisk30R += a; hDisk30W += b; }
+                }
+            }
+            foreach (KeyValuePair<string, long[]> kv in netHistory)
+            {
+                if (string.Equals(kv.Key, today, StringComparison.Ordinal)) continue;
+                long a = kv.Value[0], b = kv.Value[1];
+                hNetAllRx += a; hNetAllTx += b;
+                int idx = CivilDayIndex(kv.Key);
+                if (todayIdx != int.MinValue && idx != int.MinValue)
+                {
+                    int diff = todayIdx - idx;
+                    if (diff >= 1 && diff <= 6) { hNet7Rx += a; hNet7Tx += b; }
+                    if (diff >= 1 && diff <= 29) { hNet30Rx += a; hNet30Tx += b; }
+                }
+            }
+        }
+
+        void EnsureLoaded(DateTime localNow, long nowUnix)
+        {
+            if (loaded) return;
+            loaded = true;
+            string today = ComputeUsageDay(resetHour, localNow);
+            usageDate = today;
+
+            LoadCsv(DiskCsvPath, diskHistory);
+            LoadCsv(NetCsvPath, netHistory);
+            MergeLegacyUsageTxt(DiskUsagePath, "READ", "WRITE", diskHistory);
+            MergeLegacyUsageTxt(NetUsagePath, "RX", "TX", netHistory);
+            if (!string.IsNullOrEmpty(legacyCacheDir) && !PathsEqual(stateDir, legacyCacheDir))
+            {
+                MergeLegacyUsageTxt(Path.Combine(legacyCacheDir, "disk-usage.txt"), "READ", "WRITE", diskHistory);
+                MergeLegacyUsageTxt(Path.Combine(legacyCacheDir, "net-usage.txt"), "RX", "TX", netHistory);
+            }
+
+            long[] existingDiskToday;
+            if (diskHistory.TryGetValue(today, out existingDiskToday))
+            {
+                dayDiskR = existingDiskToday[0];
+                dayDiskW = existingDiskToday[1];
+            }
+            long[] existingNetToday;
+            if (netHistory.TryGetValue(today, out existingNetToday))
+            {
+                dayNetRx = existingNetToday[0];
+                dayNetTx = existingNetToday[1];
+            }
+
+            string stateRaw = ReadTextSafe(StatePath);
+            if (!string.IsNullOrEmpty(stateRaw))
+            {
+                string stDate = "";
+                long stDiskR = 0L, stDiskW = 0L, stNetRx = 0L, stNetTx = 0L;
+                string stDrives = "", stRawDisk = "", stRawNet = "";
+                using (var reader = new StringReader(stateRaw))
+                {
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        int eq = line.IndexOf('=');
+                        if (eq <= 0) continue;
+                        string k = line.Substring(0, eq).Trim();
+                        string v = line.Substring(eq + 1).Trim();
+                        if (k == "DATE") stDate = v;
+                        else if (k == "BOOT") savedBootUnix = ParseNonNegLong(v);
+                        else if (k == "RMPID") sessionRmPid = (uint)ParseNonNegLong(v);
+                        else if (k == "RMSTART") sessionRmStartUnix = ParseNonNegLong(v);
+                        else if (k == "SESS_DISK_R") sessDiskR = ParseNonNegLong(v);
+                        else if (k == "SESS_DISK_W") sessDiskW = ParseNonNegLong(v);
+                        else if (k == "DAY_DISK_R") stDiskR = ParseNonNegLong(v);
+                        else if (k == "DAY_DISK_W") stDiskW = ParseNonNegLong(v);
+                        else if (k == "SESS_NET_RX") sessNetRx = ParseNonNegLong(v);
+                        else if (k == "SESS_NET_TX") sessNetTx = ParseNonNegLong(v);
+                        else if (k == "DAY_NET_RX") stNetRx = ParseNonNegLong(v);
+                        else if (k == "DAY_NET_TX") stNetTx = ParseNonNegLong(v);
+                        else if (k == "DRIVES") stDrives = v;
+                        else if (k == "RAWDISK") stRawDisk = v;
+                        else if (k == "RAWNET") stRawNet = v;
+                    }
+                }
+                ParsePairMap(stRawDisk, lastRawDisk);
+                ParsePairMap(stRawNet, lastRawNet);
+                hasBaseline = savedBootUnix > 0L;
+                if (string.Equals(stDate, today, StringComparison.Ordinal))
+                {
+                    dayDiskR = Math.Max(dayDiskR, stDiskR);
+                    dayDiskW = Math.Max(dayDiskW, stDiskW);
+                    dayNetRx = Math.Max(dayNetRx, stNetRx);
+                    dayNetTx = Math.Max(dayNetTx, stNetTx);
+                    ParsePairMap(stDrives, perDriveToday);
+                }
+                else if (IsDateKey(stDate))
+                {
+                    long[] prevD;
+                    if (diskHistory.TryGetValue(stDate, out prevD))
+                        diskHistory[stDate] = new long[] { Math.Max(prevD[0], stDiskR), Math.Max(prevD[1], stDiskW) };
+                    else if (stDiskR > 0L || stDiskW > 0L)
+                        diskHistory[stDate] = new long[] { stDiskR, stDiskW };
+                    long[] prevN;
+                    if (netHistory.TryGetValue(stDate, out prevN))
+                        netHistory[stDate] = new long[] { Math.Max(prevN[0], stNetRx), Math.Max(prevN[1], stNetTx) };
+                    else if (stNetRx > 0L || stNetTx > 0L)
+                        netHistory[stDate] = new long[] { stNetRx, stNetTx };
+                    perDriveToday.Clear();
+                    forceFlushPending = true;
+                }
+            }
+
+            RecomputePastSums(today);
+            savedDiskR = dayDiskR;
+            savedDiskW = dayDiskW;
+            savedNetRx = dayNetRx;
+            savedNetTx = dayNetTx;
+            savedDate = usageDate;
+            lastFlushUnix = nowUnix;
+        }
+
+        void RolloverIfNeeded(string today)
+        {
+            if (string.Equals(usageDate, today, StringComparison.Ordinal)) return;
+            if (IsDateKey(usageDate) && (dayDiskR > 0L || dayDiskW > 0L || diskHistory.ContainsKey(usageDate)))
+                diskHistory[usageDate] = new long[] { dayDiskR, dayDiskW };
+            if (IsDateKey(usageDate) && (dayNetRx > 0L || dayNetTx > 0L || netHistory.ContainsKey(usageDate)))
+                netHistory[usageDate] = new long[] { dayNetRx, dayNetTx };
+            usageDate = today;
+            dayDiskR = dayDiskW = 0L;
+            dayNetRx = dayNetTx = 0L;
+            perDriveToday.Clear();
+            RecomputePastSums(today);
+            forceFlushPending = true;
+        }
+
+        static void ApplyDeviceDeltas(
+            Dictionary<string, long[]> rawNow,
+            Dictionary<string, long[]> rawPrev,
+            SortedDictionary<string, long[]> perDrive,
+            bool addFullBootRaw,
+            long maxDelta,
+            out long totalDeltaA,
+            out long totalDeltaB)
+        {
+            totalDeltaA = 0L;
+            totalDeltaB = 0L;
+            foreach (KeyValuePair<string, long[]> kv in rawNow)
+            {
+                long a = kv.Value[0] > 0L ? kv.Value[0] : 0L;
+                long b = kv.Value[1] > 0L ? kv.Value[1] : 0L;
+                long da = 0L, db = 0L;
+                long[] prev;
+                if (rawPrev.TryGetValue(kv.Key, out prev))
+                {
+                    if (a >= prev[0])
+                    {
+                        long cand = a - prev[0];
+                        if (cand <= maxDelta) da = cand;
+                    }
+                    if (b >= prev[1])
+                    {
+                        long cand = b - prev[1];
+                        if (cand <= maxDelta) db = cand;
+                    }
+                }
+                else if (addFullBootRaw)
+                {
+                    da = a;
+                    db = b;
+                }
+                rawPrev[kv.Key] = new long[] { a, b };
+                totalDeltaA += da;
+                totalDeltaB += db;
+                if (perDrive != null && (da > 0L || db > 0L))
+                {
+                    long[] pd;
+                    if (perDrive.TryGetValue(kv.Key, out pd))
+                        perDrive[kv.Key] = new long[] { pd[0] + da, pd[1] + db };
+                    else
+                        perDrive[kv.Key] = new long[] { da, db };
+                }
+            }
+        }
+
+        static long SumDict(Dictionary<string, long[]> raw, int index)
+        {
+            long sum = 0L;
+            foreach (KeyValuePair<string, long[]> kv in raw)
+            {
+                long v = kv.Value[index];
+                if (v > 0L) sum += v;
+            }
+            return sum;
+        }
+
+        internal string Step(
+            long nowUnix,
+            long bootUnix,
+            DateTime localNow,
+            uint rmPid,
+            long rmStartUnix,
+            Dictionary<string, long[]> diskRaw,
+            Dictionary<string, long[]> netRaw,
+            double elapsedSec)
+        {
+            EnsureLoaded(localNow, nowUnix);
+            if (diskRaw == null) diskRaw = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+            if (netRaw == null) netRaw = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+
+            string today = ComputeUsageDay(resetHour, localNow);
+            RolloverIfNeeded(today);
+
+            double dt = elapsedSec;
+            if (double.IsNaN(dt) || dt < 0.25) dt = 0.25;
+            DateTime bootLocal = localNow.AddSeconds(-(nowUnix - bootUnix));
+            bool bootedToday = string.Equals(ComputeUsageDay(resetHour, bootLocal), today, StringComparison.Ordinal);
+
+            if (!hasBaseline)
+            {
+                hasBaseline = true;
+                savedBootUnix = bootUnix;
+                lastRawDisk.Clear();
+                foreach (KeyValuePair<string, long[]> kv in diskRaw)
+                    lastRawDisk[kv.Key] = new long[] { kv.Value[0], kv.Value[1] };
+                lastRawNet.Clear();
+                foreach (KeyValuePair<string, long[]> kv in netRaw)
+                    lastRawNet[kv.Key] = new long[] { kv.Value[0], kv.Value[1] };
+
+                if (bootedToday)
+                {
+                    long rawDiskR = SumDict(diskRaw, 0);
+                    long rawDiskW = SumDict(diskRaw, 1);
+                    long rawNetRx = SumDict(netRaw, 0);
+                    long rawNetTx = SumDict(netRaw, 1);
+                    dayDiskR = Math.Max(dayDiskR, rawDiskR);
+                    dayDiskW = Math.Max(dayDiskW, rawDiskW);
+                    dayNetRx = Math.Max(dayNetRx, rawNetRx);
+                    dayNetTx = Math.Max(dayNetTx, rawNetTx);
+                    perDriveToday.Clear();
+                    foreach (KeyValuePair<string, long[]> kv in diskRaw)
+                        perDriveToday[kv.Key] = new long[] { kv.Value[0], kv.Value[1] };
+                }
+                sessDiskR = sessDiskW = sessNetRx = sessNetTx = 0L;
+                sessionRmPid = rmPid;
+                sessionRmStartUnix = rmStartUnix;
+                diskRateR = diskRateW = netRateRx = netRateTx = 0.0;
+                forceFlushPending = true;
+            }
+            else if (Math.Abs(bootUnix - savedBootUnix) > 120L)
+            {
+                savedBootUnix = bootUnix;
+                lastRawDisk.Clear();
+                lastRawNet.Clear();
+                long dR, dW, nRx, nTx;
+                ApplyDeviceDeltas(diskRaw, lastRawDisk, perDriveToday, bootedToday, long.MaxValue, out dR, out dW);
+                ApplyDeviceDeltas(netRaw, lastRawNet, null, bootedToday, long.MaxValue, out nRx, out nTx);
+                dayDiskR += dR;
+                dayDiskW += dW;
+                dayNetRx += nRx;
+                dayNetTx += nTx;
+                sessDiskR = sessDiskW = sessNetRx = sessNetTx = 0L;
+                sessionRmPid = rmPid;
+                sessionRmStartUnix = rmStartUnix;
+                diskRateR = dR / dt;
+                diskRateW = dW / dt;
+                netRateRx = nRx / dt;
+                netRateTx = nTx / dt;
+                forceFlushPending = true;
+            }
+            else
+            {
+                if (rmPid != 0u && (sessionRmPid == 0u || rmPid != sessionRmPid || Math.Abs(rmStartUnix - sessionRmStartUnix) > 5L))
+                {
+                    // New Rainmeter process: start a fresh session without affecting daily/history totals.
+                    if (sessionRmPid != 0u)
+                    {
+                        sessDiskR = sessDiskW = sessNetRx = sessNetTx = 0L;
+                        sessionDirty = true;
+                    }
+                    sessionRmPid = rmPid;
+                    sessionRmStartUnix = rmStartUnix;
+                }
+
+                long maxDiskDelta = (long)Math.Min(long.MaxValue / 2, Math.Max(MaxDiskBytesPerSec, dt * MaxDiskBytesPerSec));
+                long maxNetDelta = (long)Math.Min(long.MaxValue / 2, Math.Max(MaxNetBytesPerSec, dt * MaxNetBytesPerSec));
+                long dR, dW, nRx, nTx;
+                ApplyDeviceDeltas(diskRaw, lastRawDisk, perDriveToday, false, maxDiskDelta, out dR, out dW);
+                ApplyDeviceDeltas(netRaw, lastRawNet, null, false, maxNetDelta, out nRx, out nTx);
+
+                dayDiskR += dR; dayDiskW += dW;
+                sessDiskR += dR; sessDiskW += dW;
+                dayNetRx += nRx; dayNetTx += nTx;
+                sessNetRx += nRx; sessNetTx += nTx;
+                diskRateR = dR / dt;
+                diskRateW = dW / dt;
+                netRateRx = nRx / dt;
+                netRateTx = nTx / dt;
+            }
+
+            long dirtyDelta = (dayDiskR - savedDiskR) + (dayDiskW - savedDiskW) +
+                              (dayNetRx - savedNetRx) + (dayNetTx - savedNetTx);
+            if (forceFlushPending ||
+                !string.Equals(usageDate, savedDate, StringComparison.Ordinal) ||
+                (nowUnix - lastFlushUnix >= SaveIntervalSeconds && (dirtyDelta >= DirtyThresholdBytes || sessionDirty)))
+            {
+                FlushInternal(nowUnix);
+            }
+            return BuildSnapshot(nowUnix);
+        }
+
+        internal void Reset(string scope, string kind, long nowUnix, DateTime localNow)
+        {
+            EnsureLoaded(localNow, nowUnix);
+            string today = ComputeUsageDay(resetHour, localNow);
+            RolloverIfNeeded(today);
+            bool isDisk = string.Equals(scope, "disk", StringComparison.OrdinalIgnoreCase);
+            bool isDaily = string.Equals(kind, "daily", StringComparison.OrdinalIgnoreCase);
+            if (isDisk)
+            {
+                sessDiskR = sessDiskW = 0L;
+                if (isDaily)
+                {
+                    dayDiskR = dayDiskW = 0L;
+                    perDriveToday.Clear();
+                    diskHistory[usageDate] = new long[] { 0L, 0L };
+                    RecomputePastSums(usageDate);
+                }
+            }
+            else
+            {
+                sessNetRx = sessNetTx = 0L;
+                if (isDaily)
+                {
+                    dayNetRx = dayNetTx = 0L;
+                    netHistory[usageDate] = new long[] { 0L, 0L };
+                    RecomputePastSums(usageDate);
+                }
+            }
+            sessionDirty = true;
+            forceFlushPending = true;
+            FlushInternal(nowUnix);
+        }
+
+        internal void Flush(bool force)
+        {
+            if (!loaded) return;
+            long nowUnix = UnixSeconds(DateTimeOffset.UtcNow);
+            bool changed = forceFlushPending || sessionDirty ||
+                           !string.Equals(usageDate, savedDate, StringComparison.Ordinal) ||
+                           dayDiskR != savedDiskR || dayDiskW != savedDiskW ||
+                           dayNetRx != savedNetRx || dayNetTx != savedNetTx;
+            if (force || changed) FlushInternal(nowUnix);
+        }
+
+        static byte[] BuildCsvBytes(string header, SortedDictionary<string, long[]> entries)
+        {
+            const double GiB = 1073741824.0;
+            var sb = new StringBuilder();
+            sb.Append(header);
+            sb.Append('\n');
+            foreach (KeyValuePair<string, long[]> kv in entries)
+            {
+                long a = kv.Value[0];
+                long b = kv.Value[1];
+                sb.Append(kv.Key);
+                sb.Append(',');
+                sb.Append(a.ToString(CultureInfo.InvariantCulture));
+                sb.Append(',');
+                sb.Append(b.ToString(CultureInfo.InvariantCulture));
+                sb.Append(',');
+                sb.Append((a / GiB).ToString("0.000", CultureInfo.InvariantCulture));
+                sb.Append(',');
+                sb.Append((b / GiB).ToString("0.000", CultureInfo.InvariantCulture));
+                sb.Append('\n');
+            }
+            return Utf8NoBom.GetBytes(sb.ToString());
+        }
+
+        void FlushInternal(long nowUnix)
+        {
+            try { Directory.CreateDirectory(stateDir); } catch { }
+            diskHistory[usageDate] = new long[] { dayDiskR, dayDiskW };
+            netHistory[usageDate] = new long[] { dayNetRx, dayNetTx };
+
+            string diskBody = string.Format(CultureInfo.InvariantCulture, "DATE={0}\nREAD={1}\nWRITE={2}\n", usageDate, dayDiskR, dayDiskW);
+            string netBody = string.Format(CultureInfo.InvariantCulture, "DATE={0}\nRX={1}\nTX={2}\n", usageDate, dayNetRx, dayNetTx);
+            string stateBody = string.Format(CultureInfo.InvariantCulture,
+                "DATE={0}\nBOOT={1}\nRMPID={2}\nRMSTART={3}\nSESS_DISK_R={4}\nSESS_DISK_W={5}\nDAY_DISK_R={6}\nDAY_DISK_W={7}\n" +
+                "SESS_NET_RX={8}\nSESS_NET_TX={9}\nDAY_NET_RX={10}\nDAY_NET_TX={11}\nDRIVES={12}\nRAWDISK={13}\nRAWNET={14}\n",
+                usageDate, savedBootUnix, sessionRmPid, sessionRmStartUnix,
+                sessDiskR, sessDiskW, dayDiskR, dayDiskW,
+                sessNetRx, sessNetTx, dayNetRx, dayNetTx,
+                SerializePairMap(perDriveToday),
+                SerializePairMap(lastRawDisk),
+                SerializePairMap(lastRawNet));
+
+            bool ok1 = WriteBytesFast(DiskCsvPath, BuildCsvBytes(DiskCsvHeader, diskHistory));
+            bool ok2 = WriteBytesFast(NetCsvPath, BuildCsvBytes(NetCsvHeader, netHistory));
+            bool ok3 = WriteBytesFast(DiskUsagePath, Utf8NoBom.GetBytes(diskBody));
+            bool ok4 = WriteBytesFast(NetUsagePath, Utf8NoBom.GetBytes(netBody));
+            bool ok5 = WriteBytesFast(StatePath, Utf8NoBom.GetBytes(stateBody));
+            if (ok1 && ok2 && ok3 && ok4 && ok5)
+            {
+                savedDiskR = dayDiskR;
+                savedDiskW = dayDiskW;
+                savedNetRx = dayNetRx;
+                savedNetTx = dayNetTx;
+                savedDate = usageDate;
+                lastFlushUnix = nowUnix;
+                forceFlushPending = false;
+                sessionDirty = false;
+            }
+        }
+
+        internal string BuildSnapshot(long nowUnix)
+        {
+            return string.Format(CultureInfo.InvariantCulture,
+                "UPDATED={0}\nDATE={1}\nBOOT={2}\n" +
+                "SESS_DISK_R={3}\nSESS_DISK_W={4}\nDAY_DISK_R={5}\nDAY_DISK_W={6}\n" +
+                "DRIVES={7}\nDISK_RATE_R={8}\nDISK_RATE_W={9}\n" +
+                "SESS_NET_RX={10}\nSESS_NET_TX={11}\nDAY_NET_RX={12}\nDAY_NET_TX={13}\n" +
+                "NET_RATE_RX={14}\nNET_RATE_TX={15}\n" +
+                "HIST_DISK_7R={16}\nHIST_DISK_7W={17}\nHIST_DISK_30R={18}\nHIST_DISK_30W={19}\nHIST_DISK_ALLR={20}\nHIST_DISK_ALLW={21}\n" +
+                "HIST_NET_7RX={22}\nHIST_NET_7TX={23}\nHIST_NET_30RX={24}\nHIST_NET_30TX={25}\nHIST_NET_ALLRX={26}\nHIST_NET_ALLTX={27}",
+                nowUnix, usageDate, savedBootUnix,
+                sessDiskR, sessDiskW, dayDiskR, dayDiskW,
+                SerializeDrivesForSnapshot(perDriveToday),
+                (long)Math.Round(diskRateR), (long)Math.Round(diskRateW),
+                sessNetRx, sessNetTx, dayNetRx, dayNetTx,
+                (long)Math.Round(netRateRx), (long)Math.Round(netRateTx),
+                hDisk7R, hDisk7W, hDisk30R, hDisk30W, hDiskAllR, hDiskAllW,
+                hNet7Rx, hNet7Tx, hNet30Rx, hNet30Tx, hNetAllRx, hNetAllTx);
+        }
+    }
+
+    static string PollUsageSnapshot(UsageTracker tracker, uint rmPid, long rmStartUnix, double elapsedSec)
+    {
+        long nowUnix = UnixSeconds(DateTimeOffset.UtcNow);
+        long bootUnix = nowUnix - (long)(GetTickCount64() / 1000UL);
+        Dictionary<string, long[]> diskRaw = ReadDiskVolumeCounters();
+        Dictionary<string, long[]> netRaw = ReadPhysicalNetworkCounters();
+        return tracker.Step(nowUnix, bootUnix, DateTime.Now, rmPid, rmStartUnix, diskRaw, netRaw, elapsedSec);
+    }
+
+    internal static bool HandleUsageCommand(string[] args, out string error)
+    {
+        error = "";
+        if (args == null || args.Length == 0)
+        {
+            error = "Missing usage command";
+            return false;
+        }
+        string cmd = (args[0] ?? "").Trim().ToLowerInvariant();
+        if (cmd == "usageflush")
+        {
+            string snap = null;
+            lock (usageLock)
+            {
+                if (activeUsageTracker != null)
+                {
+                    activeUsageTracker.Flush(true);
+                    snap = activeUsageTracker.BuildSnapshot(UnixSeconds(DateTimeOffset.UtcNow));
+                }
+            }
+            if (snap != null && !string.IsNullOrEmpty(usageStreamPath))
+                WriteFast(usageStreamPath, snap);
+            return true;
+        }
+        if (cmd == "usagereset")
+        {
+            if (args.Length != 3) { error = "Invalid usagereset arguments"; return false; }
+            string scope = (args[1] ?? "").Trim().ToLowerInvariant();
+            string kind = (args[2] ?? "").Trim().ToLowerInvariant();
+            if ((scope != "disk" && scope != "net") || (kind != "session" && kind != "daily"))
+            {
+                error = "Invalid usagereset arguments";
+                return false;
+            }
+            string snap = null;
+            long nowUnix = UnixSeconds(DateTimeOffset.UtcNow);
+            lock (usageLock)
+            {
+                UsageTracker tracker = activeUsageTracker;
+                if (tracker != null)
+                {
+                    tracker.Reset(scope, kind, nowUnix, DateTime.Now);
+                    snap = tracker.BuildSnapshot(nowUnix);
+                }
+                else
+                {
+                    var tmp = new UsageTracker(SnapshotCacheDir, CacheDir, GetDailyResetHour(BaseDir));
+                    tmp.Reset(scope, kind, nowUnix, DateTime.Now);
+                }
+            }
+            if (snap != null && !string.IsNullOrEmpty(usageStreamPath))
+                WriteFast(usageStreamPath, snap);
+            return true;
+        }
+        if (cmd == "usageopen")
+        {
+            if (args.Length != 2) { error = "Invalid usageopen arguments"; return false; }
+            string scope = (args[1] ?? "").Trim().ToLowerInvariant();
+            if (scope != "disk" && scope != "net") { error = "Invalid usageopen scope"; return false; }
+            string csvPath;
+            string snap = null;
+            lock (usageLock)
+            {
+                if (activeUsageTracker != null)
+                {
+                    activeUsageTracker.Flush(true);
+                    csvPath = activeUsageTracker.GetHistoryCsvPath(scope);
+                    snap = activeUsageTracker.BuildSnapshot(UnixSeconds(DateTimeOffset.UtcNow));
+                }
+                else
+                {
+                    csvPath = Path.Combine(SnapshotCacheDir, scope == "disk" ? "disk-history.csv" : "net-history.csv");
+                }
+            }
+            if (snap != null && !string.IsNullOrEmpty(usageStreamPath))
+                WriteFast(usageStreamPath, snap);
+            if (!File.Exists(csvPath))
+            {
+                string header = scope == "disk"
+                    ? "Date,ReadBytes,WriteBytes,ReadGiB,WriteGiB\n"
+                    : "Date,DownBytes,UpBytes,DownGiB,UpGiB\n";
+                WriteBytesFast(csvPath, Utf8NoBom.GetBytes(header));
+            }
+            try
+            {
+                Process.Start(new ProcessStartInfo(csvPath) { UseShellExecute = true });
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+        error = "Unknown usage command";
+        return false;
+    }
 }

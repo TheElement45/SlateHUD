@@ -79,7 +79,7 @@ jobs:
             }
           }
 
-          $forbiddenPattern = '(?i)(^|/)(\.git|Tests|scripts|@Resources/Cache|@Resources/UserSettings\.inc|Notes/Data|Notes/Settings\.inc|Games/GameList\.inc|Games/Favorites\.txt|Games/Recent\.txt|Games/Preferences\.txt|Games/View\.inc|Apps/Catalog\.inc|Apps/Preferences\.txt|Apps/View\.inc|FrostBehind\.dll|FrostedGlass\.dll)|(\.(tmp|bak|obj|lib|exp|pdb)$)'
+          $forbiddenPattern = '(?i)(^|/)(\.git|Tests|scripts|@Resources/Cache|@Resources/UserSettings\.inc|@Resources/ThemeOverrides\.inc|Notes/Data|Notes/Settings\.inc|Games/GameList\.inc|Games/Favorites\.txt|Games/Recent\.txt|Games/Preferences\.txt|Games/View\.inc|Apps/Catalog\.inc|Apps/Preferences\.txt|Apps/View\.inc|FrostBehind\.dll|FrostedGlass\.dll)|(\.(tmp|bak|obj|lib|exp|pdb)$)'
           $leaks = @($entries | Where-Object { $_ -match $forbiddenPattern })
           if ($leaks.Count -gt 0) {
             throw ("Forbidden entries found in release archive: " + ($leaks -join ', '))

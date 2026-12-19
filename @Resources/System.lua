@@ -204,6 +204,12 @@ local function maxSeverity(a, b)
     if a == '#ColorWarn#' or b == '#ColorWarn#' then return '#ColorWarn#' end
     return a or b or '#colorText#'
 end
+local function alertSuffix(color)
+    if SKIN:GetVariable('AlertSymbols', '0') ~= '1' then return '' end
+    if color == '#ColorCrit#' then return ' !!' end
+    if color == '#ColorWarn#' then return ' !' end
+    return ''
+end
 local function applySeverity(meter, color)
     option('meterValue' .. meter, 'FontColor', color)
     option('meterBar' .. meter, 'BarColor', color == '#colorText#' and '#colorBar#' or color)
@@ -246,16 +252,17 @@ end
 
 local function applyGpu(data)
     local details = formatLoadDetails(data.tempC >= 0 and data.tempC or nil, data.powerW >= 0 and data.powerW or nil)
-    option('meterValueGPU', 'Text', string.format('%.0f%%', data.usage) .. details)
     local color = severity(data.usage, 'WarnUsage', 'CritUsage')
     if data.tempC >= 0 then color = maxSeverity(color, severity(data.tempC, 'WarnTemp', 'CritTemp')) end
+    option('meterValueGPU', 'Text', string.format('%.0f%%', data.usage) .. details .. alertSuffix(color))
     applySeverity('GPU', color)
     local memory = 0
     if data.usedMiB and data.totalMiB and data.totalMiB > 0 then
         memory = data.usedMiB / data.totalMiB * 100
-        option('meterValueVRAM', 'Text', string.format('%.0f%% (%.1f / %.1f GB)', memory, data.usedMiB / 1024, data.totalMiB / 1024))
+        local memColor = severity(memory, 'WarnMem', 'CritMem')
+        option('meterValueVRAM', 'Text', string.format('%.0f%% (%.1f / %.1f GB)', memory, data.usedMiB / 1024, data.totalMiB / 1024) .. alertSuffix(memColor))
         option('meterValueVRAM', 'ToolTipText', string.format('%.0f%% dedicated GPU memory used', memory))
-        applySeverity('VRAM', severity(memory, 'WarnMem', 'CritMem'))
+        applySeverity('VRAM', memColor)
     else
         option('meterValueVRAM', 'Text', 'Unavailable')
         option('meterValueVRAM', 'FontColor', '#ColorMuted#')
@@ -271,7 +278,7 @@ local function applyGpu(data)
     variable('GpuUsage', data.usage)
     variable('GpuMemoryPct', memory)
     option('meterHistory', 'MeasureName2', 'measureGPU')
-    option('meterHistory', 'LineColor2', SKIN:GetVariable('ColorHistory2', '130,170,255,230'))
+    option('meterHistory', 'LineColor2', SKIN:GetVariable('ColorHistory2', '130,170,255,235'))
     option('meterHistoryLabel', 'Text', 'Recent load (CPU / GPU)')
 end
 
@@ -437,7 +444,7 @@ function Update()
             local cpuColor = severity(cpuUsage, 'WarnUsage', 'CritUsage')
             if cpuTemp then cpuColor = maxSeverity(cpuColor, severity(cpuTemp, 'WarnTemp', 'CritTemp')) end
             if cpuTemp or cpuPower then
-                option('meterValueCPU', 'Text', string.format('%.0f%%', cpuUsage) .. formatLoadDetails(cpuTemp, cpuPower))
+                option('meterValueCPU', 'Text', string.format('%.0f%%', cpuUsage) .. formatLoadDetails(cpuTemp, cpuPower) .. alertSuffix(cpuColor))
                 local prefix = cpuSource == 'HWiNFO' and 'HWiNFO' or (cpuSource == 'Afterburner' and 'MSI Afterburner' or 'LHM')
                 local powerPrefix = cpuPowerSource == 'HWiNFO' and 'HWiNFO' or (cpuPowerSource == 'Afterburner' and 'MSI Afterburner' or 'LHM')
                 if cpuTemp and cpuPower then
@@ -452,14 +459,16 @@ function Update()
                     option('meterValueCPU', 'ToolTipText', string.format('%s: %s (%.0f W)', powerPrefix, cpuPowerName, cpuPower))
                 end
             else
-                option('meterValueCPU', 'Text', '%1%')
+                option('meterValueCPU', 'Text', '%1%' .. alertSuffix(cpuColor))
                 option('meterValueCPU', 'ToolTipText', '')
             end
             applySeverity('CPU', cpuColor)
         end
         local ramMeasure = SKIN:GetMeasure('measureRAMPct')
         if ramMeasure and ramMeasure.GetValue then
-            applySeverity('RAM', severity(ramMeasure:GetValue(), 'WarnMem', 'CritMem'))
+            local ramColor = severity(ramMeasure:GetValue(), 'WarnMem', 'CritMem')
+            option('meterValueRAM', 'Text', '[measureRAMPct:0]% ([measureRAMUsedGB:1] / [measureRAMTotalGB:1] GB)' .. alertSuffix(ramColor))
+            applySeverity('RAM', ramColor)
         end
     end
     local pagefile = fresh and lastPagefile or nil
@@ -469,22 +478,26 @@ function Update()
             SKIN:Bang('!DisableMeasure', 'measureSWAP')
         end
         variable('PagefilePct', string.format('%.1f', pagefile.pct))
-        option('meterValueSWAP', 'Text', pagefile.total > 0 and
-            string.format('%.0f%% (%.1f / %.1f GB)', pagefile.pct, pagefile.used, pagefile.total) or '0% (0.0 / 0.0 GB)')
-        applySeverity('SWAP', severity(pagefile.pct, 'WarnMem', 'CritMem'))
+        local swapColor = severity(pagefile.pct, 'WarnMem', 'CritMem')
+        option('meterValueSWAP', 'Text', (pagefile.total > 0 and
+            string.format('%.0f%% (%.1f / %.1f GB)', pagefile.pct, pagefile.used, pagefile.total) or '0% (0.0 / 0.0 GB)') .. alertSuffix(swapColor))
+        applySeverity('SWAP', swapColor)
     else
         if swapMeasureDisabled and SKIN and SKIN.Bang then
             swapMeasureDisabled = false
             SKIN:Bang('!EnableMeasure', 'measureSWAP')
         end
         variable('PagefilePct', '-1')
-        option('meterValueSWAP', 'Text', '[measureSWAPPct:0]%')
+        local swapSuffix = ''
         if SKIN.GetMeasure then
             local swapMeasure = SKIN:GetMeasure('measureSWAPPct')
             if swapMeasure and swapMeasure.GetValue then
-                applySeverity('SWAP', severity(swapMeasure:GetValue(), 'WarnMem', 'CritMem'))
+                local swapColor = severity(swapMeasure:GetValue(), 'WarnMem', 'CritMem')
+                swapSuffix = alertSuffix(swapColor)
+                applySeverity('SWAP', swapColor)
             end
         end
+        option('meterValueSWAP', 'Text', '[measureSWAPPct:0]%' .. swapSuffix)
     end
     updateGpu(fresh, provider, externalActive, now)
     updateContextMenu(provider)

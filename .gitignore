@@ -51,6 +51,7 @@ Apps/Preferences.txt.bak
 
 # Shared user overrides (created at runtime by menu toggles / settings; keeps Variables.inc clean)
 @Resources/UserSettings.inc
+@Resources/ThemeOverrides.inc
 
 # Isolated regression-test output (also cleaned by the test runner)
 Tests/.scratch-*/

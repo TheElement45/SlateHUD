@@ -283,14 +283,14 @@ function RunWidgetTests(root,scratch)
     variables.BlurTightFrame='0'; Update()
     variables.UiAnimations='1'; measures.MeasureAnimPower={value=1,text='1'}
     HoverTile(1)
-    check(options.GameTile1Hit.Shape:find('Fill Color 235,170,0,4',1,true),'Hover animation did not start at alpha 4')
+    check(options.GameTile1Hit.Shape:find('Fill Color 245,190,45,4',1,true),'Hover animation did not start at alpha 4')
     check(calls[#calls][1]=='!CommandMeasure' and calls[#calls][2]=='MeasureHoverAnim' and calls[#calls][3]=='Execute 1','Hover animation did not execute ActionList1')
-    AnimStep(); check(options.GameTile1Hit.Shape:find('Fill Color 235,170,0,8',1,true),'AnimStep did not advance hover alpha')
-    AnimStep(); AnimStep(); AnimStep(); check(options.GameTile1Hit.Shape:find('Fill Color 235,170,0,20',1,true),'AnimStep did not reach target hover alpha')
+    AnimStep(); check(options.GameTile1Hit.Shape:find('Fill Color 245,190,45,8',1,true),'AnimStep did not advance hover alpha')
+    AnimStep(); AnimStep(); AnimStep(); check(options.GameTile1Hit.Shape:find('Fill Color 245,190,45,20',1,true),'AnimStep did not reach target hover alpha')
     LeaveTile(1); measures.MeasureAnimPower={value=0,text='0'}
     local origTime = os.time; local later = origTime() + 10; os.time = function() return later end
     HoverTile(1); os.time = origTime
-    check(options.GameTile1Hit.Shape:find('Fill Color 235,170,0,20',1,true),'Battery saver did not bypass hover animation')
+    check(options.GameTile1Hit.Shape:find('Fill Color 245,190,45,20',1,true),'Battery saver did not bypass hover animation')
     LeaveTile(1); variables.UiAnimations='0'; measures.MeasureAnimPower=nil
     print('PASS: Search/clear, recent category, formula scaling, compact favorites, tight framing, hover animations and screen-aware Notes docking')
 

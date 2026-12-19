@@ -280,7 +280,7 @@ local function categoriesForView(pinned)
     return result
 end
 local function tint(alpha)
-    local base = cachedAccentRgb or (SKIN:GetVariable('ColorAccent','235,170,0'):match('(%d+,%s*%d+,%s*%d+)') or '235,170,0')
+    local base = cachedAccentRgb or (SKIN:GetVariable('ColorAccent','245,190,45'):match('(%d+,%s*%d+,%s*%d+)') or '245,190,45')
     return base .. ',' .. alpha
 end
 local function hitShape(h, fill)
@@ -323,7 +323,7 @@ local function controlRestState(meter)
         local group = visibleCategories[index]
         local current = search == '' and group and group.key == openCategory
         return current and '#ColorAccent#' or '#ColorSecondary#',
-            current and tint(18) or SKIN:GetVariable('ColorPill', '255,255,255,7')
+            current and tint(32) or SKIN:GetVariable('ColorPill', '255,245,220,12')
     end
     if meter == 'MeterPagePrev' then return pageNumber > 1 and '#ColorSecondary#' or '#ColorMuted#' end
     if meter == 'MeterPageNext' then return pageNumber < pageCount and '#ColorSecondary#' or '#ColorMuted#' end
@@ -381,7 +381,7 @@ function HoverControl(meter)
         resetHighlight(); hoveredControl = meter
         local current = search == '' and group.key == openCategory
         option(meter, 'FontColor', '#ColorAccent#')
-        option(meter, 'SolidColor', tint(current and 26 or 14))
+        option(meter, 'SolidColor', tint(current and 44 or 20))
         SKIN:Bang('!UpdateMeter', meter)
         CategoryHint(index)
         return
@@ -445,8 +445,8 @@ local function render()
     resetHighlight(); tiles={}; tileHeights={}
     local s = scale()
     cachedRenderScale = s
-    cachedAccentRgb = SKIN:GetVariable('ColorAccent','235,170,0'):match('(%d+,%s*%d+,%s*%d+)') or '235,170,0'
-    cachedColorPill = SKIN:GetVariable('ColorPill', '255,255,255,7')
+    cachedAccentRgb = SKIN:GetVariable('ColorAccent','245,190,45'):match('(%d+,%s*%d+,%s*%d+)') or '245,190,45'
+    cachedColorPill = SKIN:GetVariable('ColorPill', '255,245,220,12')
     local scaleChanged = lastRenderScale ~= s
     lastRenderScale = s
     local maximum=layoutLimit()
@@ -533,7 +533,7 @@ local function render()
             local current=search=='' and group.key==openCategory
             option(name,'Text',(current and '- ' or '+ ') .. group.title .. ' ' .. #group.items)
             option(name,'FontColor',current and '#ColorAccent#' or '#ColorSecondary#')
-            option(name,'SolidColor',current and tint(18) or cachedColorPill)
+            option(name,'SolidColor',current and tint(32) or cachedColorPill)
         else
             option(name,'Y',88+sy)
         end

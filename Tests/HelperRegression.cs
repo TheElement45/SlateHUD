@@ -284,8 +284,37 @@ class HelperRegression
                 "Bright Windows accent luminance was not capped below white: " + lumBright);
             string winInc = SlateHUDHelper.BuildWindowsAccentInclude(0, 120, 215);
             Check(winInc.Contains("WindowsAccentColor=") && winInc.Contains("WindowsAccentGradient=270 |") &&
+                winInc.Contains("WindowsAccentWarn=") && winInc.Contains("WindowsAccentCrit=") &&
                 winInc.Contains("WindowsAccentCardFill=") && winInc.Contains("WindowsAccentHistory2="),
                 "BuildWindowsAccentInclude missing derived palette keys");
+            Check(winInc.Contains(",48\r\n") && winInc.Contains("WindowsAccentBarBack=") &&
+                System.Text.RegularExpressions.Regex.IsMatch(winInc, @"(?m)^WindowsAccentBarBack=\d+,\d+,\d+,48\r?$"),
+                "BuildWindowsAccentInclude BarBack alpha must be 48");
+            Check(winInc.Contains("WindowsAccentGradient=270 |") && winInc.Contains(",230 ; 1.0"),
+                "BuildWindowsAccentInclude gradient tip alpha must be 230");
+            string grayInc = SlateHUDHelper.BuildWindowsAccentInclude(114, 114, 114);
+            var grayMatch = System.Text.RegularExpressions.Regex.Match(grayInc, @"(?m)^WindowsAccentColor=(\d+),(\d+),(\d+),255\r?$");
+            Check(grayMatch.Success && SlateHUDHelper.RelativeLuminance(
+                byte.Parse(grayMatch.Groups[1].Value),
+                byte.Parse(grayMatch.Groups[2].Value),
+                byte.Parse(grayMatch.Groups[3].Value)) >= 0.43,
+                "Neutral gray Windows accent must lift above ColorMuted luminance: " + grayMatch.Value);
+            string redInc = SlateHUDHelper.BuildWindowsAccentInclude(232, 17, 35);
+            string amberInc = SlateHUDHelper.BuildWindowsAccentInclude(255, 185, 0);
+            Check(!redInc.Contains("WindowsAccentCrit=255,95,105,255"),
+                "Red Windows accent did not shift WindowsAccentCrit away from default red");
+            Check(!amberInc.Contains("WindowsAccentWarn=255,190,40,255"),
+                "Amber Windows accent did not shift WindowsAccentWarn away from default amber");
+            string orangeInc = SlateHUDHelper.BuildWindowsAccentInclude(247, 99, 12);
+            var oWarn = System.Text.RegularExpressions.Regex.Match(orangeInc, @"(?m)^WindowsAccentWarn=(\d+),(\d+),(\d+),255\r?$");
+            var oH2 = System.Text.RegularExpressions.Regex.Match(orangeInc, @"(?m)^WindowsAccentHistory2=(\d+),(\d+),(\d+),235\r?$");
+            Check(oWarn.Success && oH2.Success, "Orange Windows accent missing Warn or History2");
+            double owH, owS, owL, ohH, ohS, ohL;
+            SlateHUDHelper.RgbToHsl(byte.Parse(oWarn.Groups[1].Value), byte.Parse(oWarn.Groups[2].Value), byte.Parse(oWarn.Groups[3].Value), out owH, out owS, out owL);
+            SlateHUDHelper.RgbToHsl(byte.Parse(oH2.Groups[1].Value), byte.Parse(oH2.Groups[2].Value), byte.Parse(oH2.Groups[3].Value), out ohH, out ohS, out ohL);
+            double owGap = Math.Abs(owH - ohH) * 360.0;
+            if (owGap > 180.0) owGap = 360.0 - owGap;
+            Check(owGap >= 35.0, "Orange Windows accent History2 too close to shifted Warn: " + owGap);
             Console.WriteLine("PASS: Windows accent luminance clamping and palette derivation");
 
             string gpu = (string)Call("GpuSnapshot", "0, 0, 8192, -1, -1, -1", new DateTimeOffset(1970, 1, 1, 0, 1, 40, TimeSpan.Zero));
@@ -871,8 +900,8 @@ class HelperRegression
             Check(!File.Exists(mediaLegacyDisk), "Pre-existing legacy media.txt was not cleaned up in memory-only mode");
             Check(!File.Exists(healthSnapDisk), "Pre-existing snapshot helper-health.txt was not cleaned up in memory-only mode");
 
-            Check(SlateHUDHelper.PluginActiveEventName.EndsWith(".v2", StringComparison.Ordinal),
-                "PluginActiveEventName must be versioned (.v2) for v2 shared memory");
+            Check(SlateHUDHelper.PluginActiveEventName.EndsWith(".v3", StringComparison.Ordinal),
+                "PluginActiveEventName must be versioned (.v3) for v3 shared memory");
 
             SlateHUDHelper.NativePluginActiveProbe = delegate { return false; };
             Check(SlateHUDHelper.WriteFast(gpuSnapDisk, "10, 512, 8192, 50, 40, 20\nUPDATED=1000"),
@@ -1344,23 +1373,157 @@ class HelperRegression
             SlateHUDHelper.NextPowerMode("Performance") == "Efficiency",
             "NextPowerMode cycle failed");
 
-        string memName = "Local\\SlateHUDHelper.Test7Slots." + Guid.NewGuid().ToString("N");
+        string memName = "Local\\SlateHUDHelper.Test8Slots." + Guid.NewGuid().ToString("N");
         try
         {
             SlateHUDHelper.EnsureSharedState(memName);
-            Check(SlateHUDHelper.GetSharedSlotIndex("network.txt") == 5 && SlateHUDHelper.GetSharedSlotIndex("battery.txt") == 6,
-                "New shared memory slot indices incorrect");
+            Check(SlateHUDHelper.GetSharedSlotIndex("network.txt") == 5 &&
+                SlateHUDHelper.GetSharedSlotIndex("battery.txt") == 6 &&
+                SlateHUDHelper.GetSharedSlotIndex("usage.txt") == 7,
+                "Shared memory slot indices incorrect");
             SlateHUDHelper.PublishSharedStream(memName, "network.txt", "VPN=1\nVPNNAME=WireGuard\nDNS=Cloudflare");
             SlateHUDHelper.PublishSharedStream(memName, "battery.txt", "PRESENT=1\nHEALTHPCT=92\nWEARPCT=8\nRATEMW=-14200\nPOWERMODE=Balanced");
+            SlateHUDHelper.PublishSharedStream(memName, "usage.txt", "UPDATED=1000\nSESS_DISK_W=4096\nDAY_NET_RX=8192");
             string netRead = SlateHUDHelper.ReadSharedStream(memName, "network");
             string battRead = SlateHUDHelper.ReadSharedStream(memName, "battery");
+            string usageRead = SlateHUDHelper.ReadSharedStream(memName, "usage");
             Check(netRead != null && netRead.Contains("VPNNAME=WireGuard"), "Network shared slot round-trip failed");
             Check(battRead != null && battRead.Contains("RATEMW=-14200"), "Battery shared slot round-trip failed");
+            Check(usageRead != null && usageRead.Contains("SESS_DISK_W=4096") && usageRead.Contains("DAY_NET_RX=8192"),
+                "Usage shared slot round-trip failed");
         }
         finally
         {
             SlateHUDHelper.CloseSharedState(memName);
         }
-        Console.WriteLine("PASS: DNS/VPN classification, battery health/power mode helpers, and 7-slot shared memory");
+        CheckUsageTracker();
+        Console.WriteLine("PASS: DNS/VPN classification, battery health/power mode helpers, 8-slot shared memory, and UsageTracker");
+    }
+
+    static void CheckUsageTracker()
+    {
+        Check(SlateHUDHelper.CivilDayIndex("2024-03-01") - SlateHUDHelper.CivilDayIndex("2024-02-28") == 2,
+            "CivilDayIndex failed leap year check");
+        Check(SlateHUDHelper.CivilDayIndex("2026-01-01") - SlateHUDHelper.CivilDayIndex("2025-12-31") == 1,
+            "CivilDayIndex failed year boundary check");
+
+        string dir = Path.Combine(Path.GetTempPath(), "SlateHUDUsageTest-" + Guid.NewGuid().ToString("N"));
+        string legacy = Path.Combine(dir, "legacy");
+        Directory.CreateDirectory(dir);
+        Directory.CreateDirectory(legacy);
+        try
+        {
+            // Seed legacy v2.5.0 files for today and verify migration reconciles up to OS raw counters without double-counting.
+            DateTime nowLocal = new DateTime(2026, 12, 19, 12, 0, 0);
+            DateTime bootLocal = new DateTime(2026, 12, 19, 11, 0, 0);
+            long nowUnix = 1797652800L;
+            long bootUnix = nowUnix - 3600L;
+            File.WriteAllText(Path.Combine(dir, "disk-usage.txt"), "DATE=2026-12-19\nREAD=1000\nWRITE=2000\n");
+            File.WriteAllText(Path.Combine(dir, "net-usage.txt"), "DATE=2026-12-19\nRX=500\nTX=300\n");
+
+            var tracker = new SlateHUDHelper.UsageTracker(dir, legacy, 4);
+            var disk1 = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+            disk1["C:"] = new long[] { 5000L, 10000L };
+            disk1["D:"] = new long[] { 1000L, 0L };
+            var net1 = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+            net1["nic-1"] = new long[] { 4000L, 1000L };
+
+            string s1 = tracker.Step(nowUnix, bootUnix, nowLocal, 100u, nowUnix - 3000L, disk1, net1, 1.0);
+            Check(s1.Contains("DAY_DISK_R=6000") && s1.Contains("DAY_DISK_W=10000") &&
+                s1.Contains("DAY_NET_RX=4000") && s1.Contains("DAY_NET_TX=1000") &&
+                s1.Contains("SESS_DISK_W=0") && s1.Contains("DRIVES=C:5000,10000;D:1000,0"),
+                "First migration did not reconcile today to OS totals cleanly: " + s1);
+
+            // Skin refresh (same Rainmeter PID and start time) preserves session and accumulates exact deltas.
+            var disk2 = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+            disk2["C:"] = new long[] { 7000L, 14000L };
+            disk2["D:"] = new long[] { 1500L, 500L };
+            var net2 = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+            net2["nic-1"] = new long[] { 6000L, 1500L };
+            string s2 = tracker.Step(nowUnix + 2, bootUnix, nowLocal.AddSeconds(2), 100u, nowUnix - 3000L, disk2, net2, 2.0);
+            Check(s2.Contains("SESS_DISK_W=4500") && s2.Contains("DAY_DISK_W=14500") &&
+                s2.Contains("SESS_NET_RX=2000") && s2.Contains("DAY_NET_RX=6000") &&
+                s2.Contains("DISK_RATE_W=2250"),
+                "Delta accumulation or rate calculation failed: " + s2);
+
+            // Reloading tracker from disk preserves session when Rainmeter PID matches, resets when PID changes.
+            tracker.Flush(true);
+            string diskCsv = File.ReadAllText(Path.Combine(dir, "disk-history.csv"));
+            string netCsv = File.ReadAllText(Path.Combine(dir, "net-history.csv"));
+            Check(diskCsv.StartsWith("Date,ReadBytes,WriteBytes,ReadGiB,WriteGiB\n", StringComparison.Ordinal) &&
+                diskCsv.Contains("2026-12-19,8500,14500,0.000,0.000"),
+                "Disk CSV header or GiB columns incorrect: " + diskCsv);
+            Check(netCsv.StartsWith("Date,DownBytes,UpBytes,DownGiB,UpGiB\n", StringComparison.Ordinal) &&
+                netCsv.Contains("2026-12-19,6000,1500,0.000,0.000"),
+                "Net CSV header or GiB columns incorrect: " + netCsv);
+            var reloaded = new SlateHUDHelper.UsageTracker(dir, legacy, 4);
+            string s3 = reloaded.Step(nowUnix + 3, bootUnix, nowLocal.AddSeconds(3), 100u, nowUnix - 3000L, disk2, net2, 1.0);
+            Check(s3.Contains("SESS_DISK_W=4500") && s3.Contains("SESS_NET_RX=2000"),
+                "Reloaded tracker lost session across helper restart with same Rainmeter PID: " + s3);
+
+            string s4 = reloaded.Step(nowUnix + 4, bootUnix, nowLocal.AddSeconds(4), 200u, nowUnix + 4, disk2, net2, 1.0);
+            Check(s4.Contains("SESS_DISK_W=0") && s4.Contains("DAY_DISK_W=14500") &&
+                s4.Contains("SESS_NET_RX=0") && s4.Contains("DAY_NET_RX=6000"),
+                "New Rainmeter PID did not reset session while preserving daily totals: " + s4);
+
+            // Counter rollback re-baselines without corrupting totals.
+            var diskRollback = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+            diskRollback["C:"] = new long[] { 100L, 200L };
+            diskRollback["D:"] = new long[] { 1500L, 500L };
+            string s5 = reloaded.Step(nowUnix + 5, bootUnix, nowLocal.AddSeconds(5), 200u, nowUnix + 4, diskRollback, net2, 1.0);
+            Check(s5.Contains("DAY_DISK_W=14500"), "Counter rollback corrupted daily write total: " + s5);
+
+            // Sanity cap ignores impossible single-poll jump.
+            var diskSpike = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+            diskSpike["C:"] = new long[] { 100L, 200L + 50L * 1024L * 1024L * 1024L };
+            diskSpike["D:"] = new long[] { 1500L, 500L };
+            string s6 = reloaded.Step(nowUnix + 6, bootUnix, nowLocal.AddSeconds(6), 200u, nowUnix + 4, diskSpike, net2, 1.0);
+            Check(s6.Contains("DAY_DISK_W=14500"), "Sanity cap allowed impossible single-second disk spike: " + s6);
+
+            // Reset session leaves daily intact; reset daily zeroes both while preserving past days.
+            reloaded.Reset("disk", "session", nowUnix + 7, nowLocal.AddSeconds(7));
+            string s7 = reloaded.BuildSnapshot(nowUnix + 7);
+            Check(s7.Contains("SESS_DISK_W=0") && s7.Contains("DAY_DISK_W=14500"),
+                "Reset disk session affected daily total: " + s7);
+
+            // Day rollover at 4 AM moves previous day into history sums.
+            DateTime nextDay = new DateTime(2026, 12, 20, 4, 0, 1);
+            long nextUnix = nowUnix + 16 * 3600L;
+            string s8 = reloaded.Step(nextUnix, bootUnix, nextDay, 200u, nowUnix + 4, diskSpike, net2, 1.0);
+            Check(s8.Contains("DATE=2026-12-20") && s8.Contains("DAY_DISK_W=0") &&
+                s8.Contains("HIST_DISK_7W=14500") && s8.Contains("HIST_NET_7RX=6000"),
+                "Day rollover did not commit previous day to 7-day history sums: " + s8);
+
+            // Reboot on the new day captures boot-window bytes in today's total.
+            long newBootUnix = nextUnix + 30L;
+            var diskBoot = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+            diskBoot["C:"] = new long[] { 300L, 700L };
+            string s9 = reloaded.Step(nextUnix + 60L, newBootUnix, nextDay.AddSeconds(60), 300u, nextUnix + 60L, diskBoot, net2, 1.0);
+            Check(s9.Contains("DAY_DISK_W=700") && s9.Contains("HIST_DISK_7W=14500") && s9.Contains("SESS_DISK_W=0"),
+                "Reboot did not capture boot-window bytes cleanly: " + s9);
+
+            reloaded.Reset("disk", "daily", nextUnix + 61L, nextDay.AddSeconds(61));
+            string s10 = reloaded.BuildSnapshot(nextUnix + 61L);
+            Check(s10.Contains("DAY_DISK_W=0") && s10.Contains("HIST_DISK_7W=14500"),
+                "Reset disk daily erased previous day history: " + s10);
+
+            // Live non-elevated OS counter smoke check.
+            Dictionary<string, long[]> liveDisk = SlateHUDHelper.ReadDiskVolumeCounters();
+            Dictionary<string, long[]> liveNet = SlateHUDHelper.ReadPhysicalNetworkCounters();
+            Check(liveDisk != null && liveNet != null, "Live counter readers returned null");
+
+            // bootDay != today on first migration must not drag yesterday's boot bytes into today.
+            string dir2 = Path.Combine(dir, "prevboot");
+            Directory.CreateDirectory(dir2);
+            File.WriteAllText(Path.Combine(dir2, "disk-usage.txt"), "DATE=2026-12-19\nREAD=111\nWRITE=222\n");
+            var t2 = new SlateHUDHelper.UsageTracker(dir2, dir2, 4);
+            string sb = t2.Step(nowUnix, nowUnix - 12 * 3600L, nowLocal, 50u, nowUnix - 100L, disk1, net1, 1.0);
+            Check(sb.Contains("DAY_DISK_R=111") && sb.Contains("DAY_DISK_W=222"),
+                "Pre-rollover boot dragged prior-day raw bytes into today on migration: " + sb);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
     }
 }

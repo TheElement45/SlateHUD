@@ -396,8 +396,8 @@ function RunNetworkTests(root, scratch)
         clock = clock + 1
         Update()
         check(store.read(vars.NetUsageFile) ~= nil, 'Dirty Network delta >= 1 KiB did not save after 300s')
-        check((store.read(netHistoryFile) or ''):find('^Date,DownBytes,UpBytes\n') ~= nil,
-            'Dirty Network flush did not write net-history.csv with header')
+        check((store.read(netHistoryFile) or ''):find('^Date,DownBytes,UpBytes,DownGiB,UpGiB\n') ~= nil,
+            'Dirty Network flush did not write net-history.csv with header and GiB columns')
         values.measureNetIn, values.measureNetOut = 500, 0
         clock = clock + 1
         Update()
@@ -438,6 +438,42 @@ function RunNetworkTests(root, scratch)
         OpenUsageLog()
         check(count('!Execute') == 0 and calls[#calls][1] == '["' .. netHistoryFile .. '"]',
             'OpenUsageLog did not launch net-history.csv')
+        check((store.read(vars.NetUsageFile) or ''):find('RX=0', 1, true) ~= nil,
+            'OpenUsageLog did not keep net-usage.txt synced')
+
+        -- Helper MeasureUsageBridge path: persistent session, decimal/binary switch, and pipe commands
+        local nowReal = realTime()
+        values.MeasureUsageBridge = string.format(
+            'UPDATED=%d\nDATE=%s\nSESS_NET_RX=1048576\nSESS_NET_TX=1048576\nDAY_NET_RX=10485760\nDAY_NET_TX=5242880\n' ..
+            'HIST_NET_7RX=1048576\nHIST_NET_7TX=0\nHIST_NET_30RX=2097152\nHIST_NET_30TX=0\nHIST_NET_ALLRX=4194304\nHIST_NET_ALLTX=0',
+            nowReal, todayStr)
+        vars.DiskBinaryUnits = '1'
+        Initialize()
+        Update()
+        check(vars.NetDataText == '2.0 MB / 15.0 MB', 'Helper MeasureUsageBridge NetDataText mismatch: ' .. tostring(vars.NetDataText))
+        check(options.meterUploadValue and options.meterUploadValue.AutoScale == '1k' and
+            options.meterDownloadValue and options.meterDownloadValue.AutoScale == '1k',
+            'Network rate meters did not switch to AutoScale=1k for binary mode')
+        check(vars.NetDataTooltip:find('7 days: 16.0 MB (11.0 MB down / 5.0 MB up)', 1, true) ~= nil,
+            'Helper MeasureUsageBridge 7-day tooltip mismatch: ' .. tostring(vars.NetDataTooltip))
+        vars.DiskBinaryUnits = '0'
+        Update()
+        check(options.meterUploadValue.AutoScale == '1' and options.meterDownloadValue.AutoScale == '1',
+            'Network rate meters did not switch to AutoScale=1 for decimal mode')
+        ResetSessionData()
+        check(count('!CommandMeasure', 'MeasureUsageBridge', 'usagereset net session') == 1,
+            'ResetSessionData did not dispatch usagereset net session')
+        ResetDailyData()
+        check(count('!CommandMeasure', 'MeasureUsageBridge', 'usagereset net daily') == 1,
+            'ResetDailyData did not dispatch usagereset net daily')
+        FlushUsage()
+        check(count('!CommandMeasure', 'MeasureUsageBridge', 'usageflush') == 1,
+            'FlushUsage did not dispatch usageflush')
+        OpenUsageLog()
+        check(count('!CommandMeasure', 'MeasureUsageBridge', 'usageopen net') == 1,
+            'OpenUsageLog did not dispatch usageopen net')
+        values.MeasureUsageBridge = ''
+        vars.DiskBinaryUnits = nil
     end
     print('PASS: Ping jitter/target switcher, session/daily data tracking, and VPN/DNS bridge')
     os.time = realTime

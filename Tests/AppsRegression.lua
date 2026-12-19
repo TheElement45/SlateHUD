@@ -168,9 +168,9 @@ function RunAppsTests(root,scratch)
     check(options.MeterHint.Text:find('Productivity',1,true),'Stale control leave cleared the latest hint')
     LeaveControl('MeterCategory6')
     HoverControl('MeterCategory4')
-    check(options.MeterCategory4.SolidColor=='10,120,240,30','Hovering active category did not brighten fill')
+    check(options.MeterCategory4.SolidColor=='10,120,240,44','Hovering active category did not brighten fill')
     LeaveControl('MeterCategory4')
-    check(options.MeterCategory4.FontColor=='10,120,240,255' and options.MeterCategory4.SolidColor=='10,120,240,18','Leaving the active category lost its accent or fill')
+    check(options.MeterCategory4.FontColor=='10,120,240,255' and options.MeterCategory4.SolidColor=='10,120,240,32','Leaving the active category lost its accent or fill')
     ResetHover()
     for i=hoverStart,#calls do
         local call=calls[i]
