@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | :--- | :--- |
-| 2.5.x | Yes |
-| < 2.5.0 | No |
+| 2.6.x | Yes |
+| < 2.6.0 | No |
 
 ## Reporting a Vulnerability
 
@@ -29,9 +29,9 @@ SlateHUD includes a local C# background helper (`@Resources\SlateHUDHelper.exe`)
 
 ### Local IPC & Access Controls
 
-- **Shared memory (`Local\SlateHUDHelper.SharedState`):** Session-scoped 64 KiB memory-mapped section (v2 layout) containing read-only snapshots (`media`, `media-health`, `gpu`, `monitors`, `helper-health`, `network`, `battery`).
-- **Active plugin signal (`Local\SlateHUDHelper.PluginActive.v2`):** Session-scoped manual-reset event held open while `SlateHUD.dll` measures are loaded, allowing `SlateHUDHelper.exe` to keep live snapshots in shared memory only; when inactive, disk fallback targets `%LOCALAPPDATA%\SlateHUD\Cache\` rather than `@Resources\Cache\`.
-- **Named pipe (`\\.\pipe\SlateHUDHelper.Pipe`):** Restricted with a current-user ACL (`PipeSecurity`) and bounded read timeouts; accepts only the fixed control command allowlist (`ping`, `playpause`, `next`, `prev`, `seek`, `shuffle`, `repeat`, `nextplayer`, `lockplayer`, `resetplayer`, `refetchcover`, `selectplayer`, `focusplayer`, `powermode`, `setdns`). Selecting a DNS server from the Network context menu validates IPv4/IPv6 addresses in C# and requests UAC elevation (`applydns` via `netsh.exe` + `ipconfig /flushdns`) only when changing the active adapter's DNS settings.
+- **Shared memory (`Local\SlateHUDHelper.SharedState`):** Session-scoped 72 KiB memory-mapped section (v3 layout) containing read-only snapshots (`media`, `media-health`, `gpu`, `monitors`, `helper-health`, `network`, `battery`, `usage`).
+- **Active plugin signal (`Local\SlateHUDHelper.PluginActive.v3`):** Session-scoped manual-reset event held open while `SlateHUD.dll` measures are loaded, allowing `SlateHUDHelper.exe` to keep live snapshots in shared memory only; when inactive, disk fallback targets `%LOCALAPPDATA%\SlateHUD\Cache\` rather than `@Resources\Cache\`.
+- **Named pipe (`\\.\pipe\SlateHUDHelper.Pipe`):** Restricted with a current-user ACL (`PipeSecurity`) and bounded read timeouts; accepts only the fixed control command allowlist (`ping`, `playpause`, `next`, `prev`, `seek`, `shuffle`, `repeat`, `nextplayer`, `lockplayer`, `resetplayer`, `refetchcover`, `selectplayer`, `focusplayer`, `powermode`, `setdns`, `usageflush`, `usagereset`, `usageopen`). Selecting a DNS server from the Network context menu validates IPv4/IPv6 addresses in C# and requests UAC elevation (`applydns` via `netsh.exe` + `ipconfig /flushdns`) only when changing the active adapter's DNS settings.
 - **External hardware monitor telemetry (opt-in):** When `SysLhmEnabled=1` or `SysSensorProvider` is set to `hwinfo`, `afterburner`, or `lhm`, `SlateHUDHelper.exe` opens read-only shared memory (`Global\HWiNFO_SENS_SM2` for HWiNFO; `MAHMSharedMemory` / `Global\MAHMSharedMemory` for MSI Afterburner) or queries local LibreHardwareMonitor via WMI (`root\LibreHardwareMonitor`) or a loopback-only HTTP endpoint (`127.0.0.1` / `localhost`, redirects disabled). Non-loopback or credentialed URLs are rejected.
 
 ### Outbound Network Connections

@@ -103,7 +103,97 @@ function RunAppsTests(root,scratch)
     OpenShortcutLocation()
     check(calls[#calls][1]=='["explorer.exe" /select,"C:/Fixtures/Apps/Application 9.lnk"]','Shortcut location targets the wrong file')
     SuiteMenu()
-    check(options.Rainmeter.ContextTitle=='Size: Compact' and options.Rainmeter.ContextTitle18=='Blur: Off' and options.Rainmeter.ContextTitle19=='---' and options.Rainmeter.ContextTitle20=='Show hidden apps' and options.Rainmeter.ContextTitle21=='' and calls[#calls][1]=='!SkinMenu','Background menu retained app actions')
+    check(options.Rainmeter.ContextTitle=='Size: Compact' and options.Rainmeter.ContextTitle18=='Blur: Off' and options.Rainmeter.ContextTitle19=='---' and options.Rainmeter.ContextTitle20=='Show hidden apps' and options.Rainmeter.ContextTitle21=='Tidy desktop: Off' and options.Rainmeter.ContextTitle22=='Auto-import shortcuts: Off' and options.Rainmeter.ContextTitle23=='' and calls[#calls][1]=='!SkinMenu','Background menu retained app actions or misplaced Apps toggles')
+    check(#options.Rainmeter.ContextTitle21+2<=30 and #options.Rainmeter.ContextTitle22+2<=30,'Apps menu labels exceed 30-char limit with prefix')
+    check(not options.Rainmeter.ContextTitle21:find('[^\32-\126]') and not options.Rainmeter.ContextTitle22:find('[^\32-\126]'),'Apps menu labels must be ASCII only')
+
+    local function checkNoRefresh(fromIdx, msg)
+        for i=fromIdx,#calls do check(calls[i][1]~='!Refresh',msg) end
+    end
+    local function findWriteKey(fromIdx, keyName)
+        for i=fromIdx,#calls do
+            if calls[i][1]=='!WriteKeyValue' and calls[i][3]==keyName then return calls[i] end
+        end
+        return nil
+    end
+
+    -- Auto-import toggle writes to UserSettings.inc without !Refresh and updates RESCAN hover hint.
+    local aiStart=#calls+1
+    ToggleAutoImport()
+    local aiWrite=findWriteKey(aiStart,'AppsAutoImport')
+    check(aiWrite and aiWrite[4]=='1' and aiWrite[5] and aiWrite[5]:find('UserSettings.inc',1,true),'ToggleAutoImport did not write AppsAutoImport=1 to UserSettings.inc')
+    check(options.MeterHint.Text=='Auto-import on - click REFRESH','ToggleAutoImport hint mismatch')
+    checkNoRefresh(aiStart,'ToggleAutoImport must not issue !Refresh')
+    HoverControl('MeterRescan')
+    check(options.MeterHint.Text=='Import new desktop shortcuts and refresh icons.','RESCAN hover hint did not reflect auto-import on')
+    LeaveControl('MeterRescan')
+    aiStart=#calls+1
+    ToggleAutoImport()
+    aiWrite=findWriteKey(aiStart,'AppsAutoImport')
+    check(aiWrite and aiWrite[4]=='0' and aiWrite[5] and aiWrite[5]:find('UserSettings.inc',1,true),'ToggleAutoImport did not write AppsAutoImport=0 to UserSettings.inc')
+    check(options.MeterHint.Text=='Auto-import off','ToggleAutoImport off hint mismatch')
+    checkNoRefresh(aiStart,'ToggleAutoImport off must not issue !Refresh')
+
+    -- Desktop tidy toggle: strict bang order, concurrency guard, TIDY:FAILED, Hide -> Show.
+    local tidyStart=#calls+1
+    ToggleDesktopTidy()
+    local seq={}
+    for i=tidyStart,#calls do
+        if calls[i][1]=='!SetVariable' and calls[i][2]=='DesktopTidyMode' then seq[#seq+1]='set:'..calls[i][3]
+        elseif calls[i][1]=='!UpdateMeasure' and calls[i][2]=='MeasureDesktopTidy' then seq[#seq+1]='upd'
+        elseif calls[i][1]=='!CommandMeasure' and calls[i][2]=='MeasureDesktopTidy' and calls[i][3]=='Run' then seq[#seq+1]='run' end
+    end
+    check(#seq==3 and seq[1]=='set:Hide' and seq[2]=='upd' and seq[3]=='run','ToggleDesktopTidy Hide bang order invalid')
+    check(options.MeterHint.Text=='Tidying desktop...','ToggleDesktopTidy Hide hint invalid')
+    SuiteMenu(); check(options.Rainmeter.ContextTitle21=='Tidy desktop: On','SuiteMenu did not show pending On state')
+    local beforeDup=#calls; ToggleDesktopTidy(); check(#calls==beforeDup,'Concurrent ToggleDesktopTidy was not ignored')
+    local failStart=#calls+1
+    output='TIDY:FAILED access denied'; FinishDesktopTidy()
+    check(not findWriteKey(failStart,'DesktopTidy'),'TIDY:FAILED must not write DesktopTidy')
+    check(options.MeterHint.Text=='Desktop tidy failed','TIDY:FAILED hint mismatch')
+    checkNoRefresh(tidyStart,'Desktop tidy failure must not issue !Refresh')
+
+    local hideStart=#calls+1
+    ToggleDesktopTidy()
+    output='TIDY:OK'; FinishDesktopTidy()
+    local tidyWrite=findWriteKey(hideStart,'DesktopTidy')
+    check(tidyWrite and tidyWrite[4]=='1' and tidyWrite[5] and tidyWrite[5]:find('UserSettings.inc',1,true),'FinishDesktopTidy did not write DesktopTidy=1 to UserSettings.inc')
+    local setGrp, relayout = false, false
+    for i=hideStart,#calls do
+        if calls[i][1]=='!SetVariableGroup' and calls[i][2]=='DesktopTidy' and calls[i][3]=='1' and calls[i][4]=='SlateHUD' then setGrp=true end
+        if calls[i][1]=='!CommandMeasure' and calls[i][2]=='MeasureLayout' and calls[i][3]=='Update()' and calls[i][4]=='SlateHUD\\System' then relayout=true end
+    end
+    check(setGrp and relayout,'FinishDesktopTidy On did not broadcast DesktopTidy and trigger layout update')
+    check(options.MeterHint.Text=='Desktop tidied','FinishDesktopTidy On hint mismatch')
+    checkNoRefresh(hideStart,'FinishDesktopTidy On must not issue !Refresh')
+
+    local showStart=#calls+1
+    ToggleDesktopTidy()
+    seq={}
+    for i=showStart,#calls do
+        if calls[i][1]=='!SetVariable' and calls[i][2]=='DesktopTidyMode' then seq[#seq+1]='set:'..calls[i][3]
+        elseif calls[i][1]=='!UpdateMeasure' and calls[i][2]=='MeasureDesktopTidy' then seq[#seq+1]='upd'
+        elseif calls[i][1]=='!CommandMeasure' and calls[i][2]=='MeasureDesktopTidy' and calls[i][3]=='Run' then seq[#seq+1]='run' end
+    end
+    check(#seq==3 and seq[1]=='set:Show' and seq[2]=='upd' and seq[3]=='run','ToggleDesktopTidy Show bang order invalid')
+    check(options.MeterHint.Text=='Restoring desktop icons...','ToggleDesktopTidy Show hint invalid')
+    SuiteMenu(); check(options.Rainmeter.ContextTitle21=='Tidy desktop: Off','SuiteMenu did not show pending Off state')
+    output='TIDY:OK'; FinishDesktopTidy()
+    tidyWrite=findWriteKey(showStart,'DesktopTidy')
+    check(tidyWrite and tidyWrite[4]=='0' and tidyWrite[5] and tidyWrite[5]:find('UserSettings.inc',1,true),'FinishDesktopTidy did not write DesktopTidy=0 to UserSettings.inc')
+    local setGrp0, relayout0 = false, false
+    for i=showStart,#calls do
+        if calls[i][1]=='!SetVariableGroup' and calls[i][2]=='DesktopTidy' and calls[i][3]=='0' and calls[i][4]=='SlateHUD' then setGrp0=true end
+        if calls[i][1]=='!CommandMeasure' and calls[i][2]=='MeasureLayout' and calls[i][3]=='Update()' and calls[i][4]=='SlateHUD\\System' then relayout0=true end
+    end
+    check(setGrp0 and relayout0,'FinishDesktopTidy Off did not broadcast DesktopTidy and trigger layout update')
+    check(options.MeterHint.Text=='Desktop icons restored','FinishDesktopTidy Off hint mismatch')
+    checkNoRefresh(showStart,'FinishDesktopTidy Off must not issue !Refresh')
+
+    -- Empty-state hint retains click REFRESH and mentions Auto-import shortcuts.
+    vars.AppCount='0'; load()
+    check(options.MeterHint.Text:find('click REFRESH',1,true) and options.MeterHint.Text:find('Auto-import shortcuts',1,true),'Empty-state hint missing auto-import or click REFRESH')
+    vars.AppCount='22'; load()
 
     -- Reordering the generated catalog must not transfer a pin to a different app.
     for _,field in ipairs({'Key','Name','Label','Path','Favorite','Category','SecondaryAction'}) do

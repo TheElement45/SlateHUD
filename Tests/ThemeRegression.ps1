@@ -63,12 +63,17 @@ Assert-True ($varText -match 'CurrentTheme=') "Variables.inc missing CurrentThem
 Assert-True ($varText -match '@IncludeTheme=#@#Themes\\#CurrentTheme#\.inc') "Variables.inc missing @IncludeTheme"
 Assert-True ($varText -match '@IncludeUserSettings=#@#UserSettings\.inc') "Variables.inc missing @IncludeUserSettings"
 $idxUser = $varText.IndexOf('@IncludeUserSettings=#@#UserSettings.inc')
-foreach ($derivedKey in @('ActiveFrameW=', 'ActiveFrameH=', 'CardPadX=', 'CardPadY=', 'CardShiftX=', 'CardShiftY=', 'LayoutRowWidth=', 'UiScale=', 'CardFill=', 'ColorCoverFill=', '@IncludeTheme=', '@IncludeThemeOverrides=', '@IncludeBlur=')) {
+foreach ($preUserKey in @('DesktopTidy=0', 'AppsAutoImport=0')) {
+    $m = [regex]::Match($varText, "(?m)^" + [regex]::Escape($preUserKey) + "\r?$")
+    Assert-True ($idxUser -ge 0 -and $m.Success -and $m.Index -lt $idxUser) "Variables.inc must define $preUserKey before @IncludeUserSettings"
+}
+foreach ($derivedKey in @('ActiveFrameW=', 'ActiveFrameH=', 'CardPadX=', 'CardPadY=', 'CardShiftX=', 'CardShiftY=', 'ActiveIconRailW=', 'LayoutRowWidth=', 'UiScale=', 'CardFill=', 'ColorCoverFill=', '@IncludeTheme=', '@IncludeThemeOverrides=', '@IncludeBlur=')) {
     $m = [regex]::Match($varText, "(?m)^" + [regex]::Escape($derivedKey))
     Assert-True ($idxUser -ge 0 -and $m.Success -and $m.Index -gt $idxUser) "Variables.inc must include UserSettings.inc before $derivedKey"
 }
 Assert-True ($varText.IndexOf('@IncludeThemeOverrides=') -gt $varText.IndexOf('@IncludeTheme=') -and
     $varText.IndexOf('@IncludeBlur=') -gt $varText.IndexOf('@IncludeThemeOverrides=')) "Variables.inc must place @IncludeThemeOverrides between @IncludeTheme and @IncludeBlur"
+Assert-True ($varText -match '(?m)^ActiveIconRailW=\(#DesktopTidy#=1 \? 0 : #IconRailW#\)\r?$' -and $varText -match '(?m)^LayoutRowWidth=.*#ActiveIconRailW#') "Variables.inc must derive LayoutRowWidth from ActiveIconRailW"
 Assert-True ($varText -match '(?m)^UiScale=.*#LayoutRowWidth#' -and $varText -notmatch '(?m)^UiScale=.*\b1514\b') "Variables.inc UiScale must derive from #LayoutRowWidth# instead of hardcoded 1514"
 Assert-True ($varText -notmatch '(?im)^[^;\r\n]*C:\\Users\\') "Variables.inc still contains user-specific C:\Users path"
 Assert-True ($varText -notmatch '(?im)^GamesFolder=D:\\Games\r?$') "Variables.inc still hardcodes author GamesFolder=D:\Games"
@@ -261,6 +266,11 @@ foreach ($bridgeCheck in @(
         Assert-True ($t -match $sec) "$($bridgeCheck.Rel) missing $sec plugin bridge measure"
     }
 }
+$disksIniText = [IO.File]::ReadAllText((Join-Path $root "Disks\Disks.ini"))
+$disksTitleMatch = [regex]::Match($disksIniText, '(?ms)^\[meterTitle\]\r?\n.*?(?=^\[|\z)')
+Assert-True ($disksTitleMatch.Success -and $disksTitleMatch.Value -match 'shell:MyComputerFolder' -and $disksTitleMatch.Value -match 'W=\(108\*#UiScale#\)') "Disks\Disks.ini [meterTitle] must keep shell:MyComputerFolder and shrink W to (108*#UiScale#)"
+$disksBinMatch = [regex]::Match($disksIniText, '(?ms)^\[meterRecycleBin\]\r?\n.*?(?=^\[|\z)')
+Assert-True ($disksBinMatch.Success -and $disksBinMatch.Value -match 'shell:RecycleBinFolder' -and $disksBinMatch.Value -match 'Open Recycle Bin' -and $disksBinMatch.Value -match '"#ColorAccent#"' -and $disksBinMatch.Value -match '"#ColorMuted#"') "Disks\Disks.ini [meterRecycleBin] missing expected Recycle Bin action, tooltip, or quoted color variables"
 $visIniText = [IO.File]::ReadAllText((Join-Path $root "Visualizer\Visualizer.ini"))
 Assert-True ($visIniText -match '(?m)^CardW=#WideCardW#\r?$' -and $visIniText -match '(?m)^CardH=#VisualizerCardH#\r?$') "Visualizer\Visualizer.ini must reference #WideCardW# and #VisualizerCardH#"
 $idleIniText = [IO.File]::ReadAllText((Join-Path $root "Visualizer\Idle.ini"))

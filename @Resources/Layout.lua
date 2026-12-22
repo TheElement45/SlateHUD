@@ -1,6 +1,6 @@
 -- Layout dimensions are logical pixels. Scaling applies to cards and targets,
 -- while placement uses Rainmeter's desktop coordinates, including negative origins.
-local last, cached, store, display, ctxMenu, lastBounds, mediaHeightOverride, selfRefreshScale
+local last, cached, store, display, ctxMenu, lastBounds, mediaHeightOverride, selfRefreshScale, lastTidy
 local scriptDir = type(debug) == 'table' and debug.getinfo and (debug.getinfo(1, 'S').source:match('^@?(.*[/\\])') or '') or ''
 local fullscreen = {}
 local configs = {'Root','Disks','Network','Games','Visualizer','Apps','Battery','Notes','System'}
@@ -27,7 +27,7 @@ local function layoutMetrics()
     local shiftX = math.floor(frameW / 2) - padX
     local shiftY = (frameH - math.floor(frameW / 2)) - padY
     local gap = num('CardGap', 8)
-    local rail = num('IconRailW', 80)
+    local rail = num('DesktopTidy', 0) == 1 and 0 or num('IconRailW', 80)
     local statW = statCardW + frameW
     local statH = statCardH + frameH
     local wideW = wideCardW + frameW
@@ -403,9 +403,12 @@ local function apply(force)
     if skins then
         for _, name in ipairs(configs) do if skins[name:lower()] ~= nil then loaded[#loaded + 1] = name end end
     end
-    local signature = table.concat({cached,preferred,tostring(wrap),tostring(history),tostring(sysHistory),laptopScale,tostring(num('BlurTightFrame',0)),tostring(mediaHeightOverride or ''),table.concat(loaded,',')},':')
+    local tidy = num('DesktopTidy', 0) == 1 and 1 or 0
+    local signature = table.concat({cached,preferred,tostring(wrap),tostring(history),tostring(sysHistory),laptopScale,tostring(num('BlurTightFrame',0)),tostring(tidy),tostring(mediaHeightOverride or ''),table.concat(loaded,',')},':')
     if not force and signature == last then return end
+    local tidyChanged = (lastTidy ~= nil and lastTidy ~= tidy)
     last = signature
+    lastTidy = tidy
     local positions, _, scale = PlanLayout(bounds, preferred, wrap, history, laptopScale, sysHistory)
     for key, point in pairs(positions) do
         local name = key == '' and 'Root' or key
@@ -430,7 +433,17 @@ local function apply(force)
     if (not skins or skins.system) and math.abs(loadedScale - scale) > 0.001 then
         if force or selfRefreshScale ~= scale then
             selfRefreshScale = scale
-            SKIN:Bang('!Refresh', configPath(root, 'System'))
+            if tidyChanged then
+                if skins then
+                    for _, name in ipairs(configs) do
+                        if skins[name:lower()] then SKIN:Bang('!Refresh', configPath(root, name)) end
+                    end
+                else
+                    SKIN:Bang('!RefreshGroup', 'SlateHUD')
+                end
+            else
+                SKIN:Bang('!Refresh', configPath(root, 'System'))
+            end
         end
     else
         selfRefreshScale = nil

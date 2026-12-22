@@ -29,6 +29,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           foreach ($suite in @(
             'Tests\ThemeRegression.ps1',
+            'Tests\DesktopTidyRegression.ps1',
             'Tests\AppDiscoveryRegression.ps1',
             'Tests\AppScanRegression.ps1',
             'Tests\Regression.ps1'

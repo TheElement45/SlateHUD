@@ -1,4 +1,4 @@
-# SlateHUD Rainmeter Suite (v2.5)
+# SlateHUD Rainmeter Suite (v2.6)
 
 [![CI](https://github.com/TheElement45/SlateHUD/actions/workflows/ci.yml/badge.svg)](https://github.com/TheElement45/SlateHUD/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/TheElement45/SlateHUD)](https://github.com/TheElement45/SlateHUD/releases)
@@ -21,10 +21,10 @@ A lightweight, translucent desktop HUD dashboard suite for **Rainmeter** (Window
 ## 📥 Installation
 
 ### Option A — Release ZIP (Recommended)
-1. Download `SlateHUD-v2.5.0-win64.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/TheElement45/SlateHUD/releases).
+1. Download `SlateHUD-v2.6.0-win64.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/TheElement45/SlateHUD/releases).
 2. Optionally verify the checksum in PowerShell before extracting:
    ```powershell
-   Get-FileHash .\SlateHUD-v2.5.0-win64.zip -Algorithm SHA256
+   Get-FileHash .\SlateHUD-v2.6.0-win64.zip -Algorithm SHA256
    ```
    Compare the hash against `SHA256SUMS.txt`.
 3. Extract the `SlateHUD\` folder into your Rainmeter skins folder:
@@ -55,7 +55,7 @@ If Visual Studio C++ Build Tools are not installed, pass `-SkipPlugin` to compil
      ```
    - **Game Hub:** Load `SlateHUD\Games\Games.ini`, set `GamesFolder` (and optionally `GamesFolders` / `GamesExcludedDrives`) in `@Resources\UserSettings.inc`, and click **SCAN**.
 2. **Load skins in Rainmeter:** Load `NowPlaying.ini`, `System\System.ini`, `Network\Network.ini`, `Disks\Disks.ini`, `Battery\Battery.ini`, `Visualizer\Visualizer.ini`, `Apps\Apps.ini`, `Games\Games.ini`, and `Notes\Notes.ini` (all share `Group=SlateHUD`).
-3. **Customize via right-click menu:** Every card shares a suite menu for **Size** (`Compact` / `Readable`), **Opacity** (`Dark` / `Translucent` / `Frosted Glass`), **Display Target** (`Auto` / `External` / `Laptop`), **Themes** (`Amber`, `Cyberpunk`, `Nord Frost`, `Tokyo Night`, `Monochrome Stealth`, `Windows Accent Sync`), and **Blur** (`DWM Acrylic` enables tight DWM framing and requires placing third-party 64-bit `FrostBehind.dll` — or `FrostedGlass.dll` if `BlurPlugin=FrostedGlass` — in `%APPDATA%\Rainmeter\Plugins\` or `<RainmeterDirectory>\Plugins\`). Right-click **System** for **Toggle UI animations**. All choices save to `@Resources\UserSettings.inc`.
+3. **Customize via right-click menu:** Every card shares a suite menu for **Size** (`Compact` / `Readable`), **Opacity** (`Dark` / `Translucent` / `Frosted Glass`), **Display Target** (`Auto` / `External` / `Laptop`), **Themes** (`Amber`, `Cyberpunk`, `Nord Frost`, `Tokyo Night`, `Monochrome Stealth`, `Windows Accent Sync`), and **Blur** (`DWM Acrylic` enables tight DWM framing and requires placing third-party 64-bit `FrostBehind.dll` — or `FrostedGlass.dll` if `BlurPlugin=FrostedGlass` — in `%APPDATA%\Rainmeter\Plugins\` or `<RainmeterDirectory>\Plugins\`). Right-click **System** for **Toggle UI animations**; right-click **Apps** for **Tidy desktop** (hides This PC, Recycle Bin, `Desktop\Apps` & `Desktop\Games` in one click) and **Auto-import shortcuts**. All choices save to `@Resources\UserSettings.inc`.
 
 ---
 
@@ -65,12 +65,12 @@ If Visual Studio C++ Build Tools are not installed, pass `-SkipPlugin` to compil
 | :--- | :--- | :--- |
 | [`NowPlaying.ini`](NowPlaying.ini) | Windows SMTC media player, seek bar, artwork, volume & output switcher | [Shortcuts & Media](docs/widgets.md#-interactive-shortcuts) |
 | [`Visualizer/Visualizer.ini`](Visualizer/Visualizer.ini) | 36-band equalizer with AC, battery (`Economy.ini`), idle (`Idle.ini`), and fullscreen (`Suspended.ini`) modes | [Performance & Modes](docs/architecture.md#skin-update-cadences--ui-throttling) |
-| [`Apps/Apps.ini`](Apps/Apps.ini) | Searchable 6-category launcher with 8 favorites, hide/restore, and optional secondary links | [Apps Guide](Apps/README.md) |
+| [`Apps/Apps.ini`](Apps/Apps.ini) | Searchable 6-category launcher with 8 favorites, hide/restore, optional secondary links, one-click desktop tidy & copy-only auto-import | [Apps Guide](Apps/README.md) |
 | [`Games/Games.ini`](Games/Games.ini) | Steam, Epic, HoYoPlay, standalone & Desktop Games launcher with overrides and recent history | [Game Hub](docs/widgets.md#-game-hub--custom-overrides) |
 | [`Notes/Notes.ini`](Notes/Notes.ini) | 3-page checklist with inline editing, 4 AM daily reset, row reorder, and per-page undo | [Notes Shortcuts](docs/widgets.md#-interactive-shortcuts) |
 | [`System/System.ini`](System/System.ini) | CPU (+ optional HWiNFO / Afterburner / LHM temp), NVIDIA NVML / optional external GPU, VRAM, RAM, pagefile, history & display layout host | [Display Layout](docs/widgets.md#-adaptive-display-layout) |
 | [`Network/Network.ini`](Network/Network.ini) | Public IPv4/IPv6, LAN adapter IP, optional ping, Auto/Fixed traffic bars, custom DNS switcher, CSV usage log & history | [Network Widget](docs/widgets.md#-network-widget) |
-| [`Disks/Disks.ini`](Disks/Disks.ini) | Volume labels, `% used` + free space (`GiB`/`GB`), threshold warnings, log/linear R/W throughput & CSV usage log | [Disks & Variables](docs/widgets.md#-theme-blur--threshold-customization) |
+| [`Disks/Disks.ini`](Disks/Disks.ini) | Volume labels, `% used` + free space (`GiB`/`GB`), This PC / Recycle Bin shortcuts, threshold warnings, log/linear R/W throughput & CSV usage log | [Disks & Variables](docs/widgets.md#-theme-blur--threshold-customization) |
 | [`Battery/Battery.ini`](Battery/Battery.ini) | Charge %, AC/not-charging state & remaining time (auto-hides on desktops) | [Battery Controls](docs/widgets.md#-interactive-shortcuts) |
 
 ---
@@ -154,7 +154,7 @@ SlateHUD/
     │   └── SlateHUD.dll          # Built x64 bridge plugin (git-ignored; built by build.ps1 / Releases)
     ├── SlateHUDHelper.cs / .exe  # C# background daemon (`.exe` git-ignored; built by build.ps1 / Releases)
     ├── build.ps1                 # Atomic helper & native plugin build script (`-RestartHelper`, `-RestartRainmeter`, `-SkipPlugin`)
-    ├── ScanApps.ps1 / AppDiscovery.ps1 / Apps.lua
+    ├── ScanApps.ps1 / AppDiscovery.ps1 / AppImport.ps1 / DesktopTidy.ps1 / Apps.lua
     ├── ScanGames.ps1 / GameDiscovery.ps1 / GameIcons.ps1 / LaunchGame.ps1 / SetGameTarget.ps1
     ├── GameHub.lua / GameHubData.lua / GameHubLayout.lua / IconExport.cs
     ├── Layout.lua / DisplayState.lua / HelperWatchdog.lua / FileStore.lua / UsageHistory.lua

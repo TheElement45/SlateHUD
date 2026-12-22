@@ -228,6 +228,38 @@ function TestLayout(root, scratch)
             'SetMediaHeight(140) did not restore docked Visualizer and Apps Y positions')
     end
     do
+        vars.DesktopTidy = '0'
+        local plan0, _, s0 = PlanLayout({x=0,y=0,w=1920,h=1040}, 1.125, false, false)
+        local narrow0 = FitScale(1280, 1.125, false)
+        vars.DesktopTidy = '1'
+        local plan1, _, s1 = PlanLayout({x=0,y=0,w=1920,h=1040}, 1.125, false, false)
+        local narrow1 = FitScale(1280, 1.125, false)
+        check(plan0[''].x > 9, 'DesktopTidy=0 should reserve left IconRailW margin')
+        check(math.abs(plan1[''].x - 8 * s1) < 0.01, 'DesktopTidy=1 did not move left sidebar to outer margin')
+        check(math.abs(plan1[''].x - (1920 - (plan1.Games.x + 336 * s1))) < 0.01,
+            'DesktopTidy=1 sidebars are not symmetric')
+        check(math.abs((plan1.Network.x + 238 * s1 / 2) - 960) < 0.01,
+            'DesktopTidy=1 did not center Network card')
+        check(narrow1 > narrow0, 'DesktopTidy=1 did not free horizontal space on 1280px width')
+
+        local prevPlacement, prevPreferred = vars.LayoutPlacement, vars.PreferredUiScale
+        vars.LayoutPlacement = 'external'
+        vars.PreferredUiScale = '1.125'
+        vars.DesktopTidy = '0'; Update(); Update()
+        local beforeTidy = #calls
+        vars.DesktopTidy = '1'; Update()
+        local movedRoot, movedApps, tidyRefresh
+        for i = beforeTidy + 1, #calls do
+            local c = calls[i]
+            if c[1] == '!Move' and c[4] == 'SlateHUD' then movedRoot = c[2] end
+            if c[1] == '!Move' and c[4] == 'SlateHUD\\Apps' then movedApps = c[2] end
+            if c[1] == '!Refresh' or c[1] == '!RefreshGroup' then tidyRefresh = true end
+        end
+        check(movedRoot ~= nil and movedApps ~= nil and movedRoot == math.floor(plan1[''].x) and not tidyRefresh,
+            'Live DesktopTidy transition did not move Root/Apps left without refreshing on 1920px')
+        vars.DesktopTidy = nil; vars.LayoutPlacement = prevPlacement; vars.PreferredUiScale = prevPreferred; Update()
+    end
+    do
         local driftCalls = {}
         local driftVars = {
             PWORKAREAX='0', PWORKAREAY='0', PWORKAREAWIDTH='1920', PWORKAREAHEIGHT='1040',

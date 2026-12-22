@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version without v prefix (e.g. 2.5.0)'
+        description: 'Release version without v prefix (e.g. 2.6.0)'
         required: true
         type: string
 
@@ -51,6 +51,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           foreach ($suite in @(
             'Tests\ThemeRegression.ps1',
+            'Tests\DesktopTidyRegression.ps1',
             'Tests\AppDiscoveryRegression.ps1',
             'Tests\AppScanRegression.ps1',
             'Tests\Regression.ps1'
@@ -87,7 +88,7 @@ jobs:
           } finally {
             $zip.Dispose()
           }
-          $forbiddenPattern = '(?i)(^|/)(\.git|Tests|scripts|@Resources/Cache|@Resources/UserSettings\.inc|Notes/Data|Notes/Settings\.inc|Games/GameList\.inc|Games/Favorites\.txt|Games/Recent\.txt|Games/Preferences\.txt|Games/View\.inc|Apps/Catalog\.inc|Apps/Preferences\.txt|Apps/View\.inc|FrostBehind\.dll|FrostedGlass\.dll)|(\.(tmp|bak|obj|lib|exp|pdb)$)'
+          $forbiddenPattern = '(?i)(^|/)(\.git|Tests|scripts|@Resources/Cache|@Resources/UserSettings\.inc|@Resources/ThemeOverrides\.inc|Notes/Data|Notes/Settings\.inc|Games/GameList\.inc|Games/Favorites\.txt|Games/Recent\.txt|Games/Preferences\.txt|Games/View\.inc|Apps/Catalog\.inc|Apps/Preferences\.txt|Apps/View\.inc|FrostBehind\.dll|FrostedGlass\.dll)|(\.(tmp|bak|obj|lib|exp|pdb)$)'
           $leaks = @($entries | Where-Object { $_ -match $forbiddenPattern })
           if ($leaks.Count -gt 0) {
             throw ("Forbidden entries found in release archive: " + ($leaks -join ', '))

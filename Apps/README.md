@@ -13,7 +13,7 @@ The Apps widget launches Windows shortcuts from a four-column grid. It shows up 
 
 3. Load `SlateHUD\Apps\Apps.ini` in Rainmeter.
 
-Click **REFRESH** after adding, moving, or removing shortcuts. After updating the skin's code, use Rainmeter's **Refresh skin** action to load the new files. Refreshing only the app catalog does not install applications or change their shortcuts.
+Click **REFRESH** after adding, moving, or removing shortcuts. After updating the skin's code, use Rainmeter's **Refresh skin** action to load the new files. Refreshing only the app catalog does not install applications; with Auto-import on, REFRESH copies new desktop shortcuts into Apps but never moves or deletes the originals.
 
 Launches open the original shortcut, preserving its arguments, working directory, Store-app identity, or URL. The `Desktop\Apps` copy takes precedence when a configured shortcut also exists on your personal or public desktop. Configured entries can use either desktop as a fallback; automatic discovery adds only shortcuts directly inside `Desktop\Apps`.
 
@@ -87,6 +87,24 @@ Personal pin and category choices override the CSV defaults. To change an app's 
 
 Choose **Hide app** in its tile menu. To restore it, open **Show hidden apps** from the card menu and choose **Restore app** on the tile. The hidden list supports the same search and paging controls.
 
+## Desktop Tidy & Auto-Import
+
+Both features default to **Off** (`DesktopTidy=0`, `AppsAutoImport=0` in `Variables.inc`) and live in the Apps card right-click menu:
+
+1. Right-click the Apps card and choose **Tidy desktop: Off** to turn it **On**. It hides **This PC**, **Recycle Bin**, `Desktop\Apps`, and `Desktop\Games` immediately without restarting Explorer or refreshing the skin, and collapses the reserved left desktop-icon rail (`ActiveIconRailW=0`) so both sidebars sit symmetrically and the top status cluster centers on the screen. Turn it **Off** to restore the exact previous desktop-icon state and rail (if **This PC** was hidden beforehand, it stays hidden).
+2. Right-click the Apps card and choose **Auto-import shortcuts: Off** to turn it **On** (optional).
+3. After installing a new app, click **REFRESH**. Eligible top-level desktop shortcuts are copied into `Desktop\Apps` while the desktop originals remain untouched for you to delete if desired.
+
+**Auto-import rules:**
+- Scans the user desktop (takes priority) then Public Desktop for top-level `.lnk` and `.url` files.
+- Skips Rainmeter-unsafe names (`[`, `]`, `#`, `"`), anchored installer/noise names (`unins*`, `uninstall`, `setup`, `installer`, `wizard`, `readme`, `help`, `website`; **Revo Uninstaller** stays allowed), platform launchers (`Steam`, `Epic Games*`, `HoYoPlay`, `XXMI*`), non-app targets (folders, UNC paths, excluded drives, extensions outside `.exe`/`.bat`/`.cmd`/`.msc`), web/game `.url` schemes (allows only `shell:AppsFolder\` and `ms-settings:`), and games under `GamesFolder`/`GamesFolders` or next to `steam_appid.txt`, `*_Data`, or `*-Win64-Shipping.exe` (shared roots and `%WINDIR%\` are not probed).
+- Never overwrites existing files in `Desktop\Apps` and never re-imports a deleted copy unless the installer rewrites the source shortcut.
+
+**Known limits:**
+- If you untick **Hide protected operating system files** in Explorer, `Desktop\Apps` and `Desktop\Games` reappear.
+- Google Drive's `.tmp.driveu...` folder is not touched.
+- Installer shortcuts remain on the desktop until you delete them manually.
+
 ## Saved state and refresh recovery
 
 | Local file | Purpose |
@@ -96,6 +114,8 @@ Choose **Hide app** in its tile menu. To restore it, open **Show hidden apps** f
 | `Preferences.txt` / `.bak` | Personal pins, favorite order, category overrides, and hidden apps. Choices use a case-insensitive shortcut name hash. Moving a shortcut preserves its identity. Renaming it creates a new one. |
 | `View.inc` | Expanded category and remembered page for each category. |
 | `%LOCALAPPDATA%\SlateHUD\Cache\AppIcons\` | Extracted icons cached by source+timestamp hash (falls back to `../@Resources/Cache/AppIcons/`). |
+| `%LOCALAPPDATA%\SlateHUD\Cache\apps-import.txt` | Copy-only auto-import ledger (`<sourcePath>\|<length>\|<lastWriteUtcTicks>`, case-insensitive). |
+| `%LOCALAPPDATA%\SlateHUD\Cache\desktop-tidy-state.txt` | Saved pre-tidy HKCU `HideDesktopIcons` state restored when turning **Tidy desktop** off. |
 | `../@Resources/Cache/AppScan.lock` | Exclusive file handle prevents concurrent scan publication. |
 
 These generated files and personal settings are ignored by Git. Keep custom defaults in the CSV and controller changes in [`Apps.lua`](../@Resources/Apps.lua); do not edit the generated catalog.
@@ -114,6 +134,7 @@ Run from the suite directory:
 python Tests\WidgetRegression.py
 powershell -NoProfile -ExecutionPolicy Bypass -File Tests\AppDiscoveryRegression.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File Tests\AppScanRegression.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File Tests\DesktopTidyRegression.ps1
 ```
 
 The Python runner requires `lupa`; its existing optional local setup is `python -m pip install --target Tests/.scratch-lua-runtime lupa`. Tests use Lua 5.1, matching Rainmeter's scripting language version.

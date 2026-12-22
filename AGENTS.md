@@ -11,9 +11,9 @@ This guide provides architecture context, language/platform constraints, invaria
 ### Runtime & Tooling Layers
 - **Rainmeter Skins (`.ini`, `.inc`)**: Declarative UI layout, meter styling, measure definitions, and bangs.
 - **Lua 5.1 (`@Resources/*.lua`)**: Widget state, responsive layout planning, string sanitization, and atomic persistence.
-- **C# 5 Background Helper (`@Resources/SlateHUDHelper.exe`)**: Built from source via `@Resources/build.ps1` (git-ignored on `main`; distributed in GitHub Releases) with Windows' built-in .NET Framework 4 `csc.exe` (`AnyCPU`) from **five source files** (`SlateHUDHelper.cs`, `MediaHelper.cs`, `ArtworkHelper.cs`, `TelemetryHelper.cs`, `DisplayProbe.cs`). Runs as a singleton daemon (`Local\SlateHUDHelper.Daemon`) publishing throttled atomic snapshots to a 64 KiB seqlock shared-memory section (`Local\SlateHUDHelper.SharedState`)—and skipping disk writes for those 7 live streams while `Local\SlateHUDHelper.PluginActive.v2` is signaled, with automatic `%LOCALAPPDATA%\SlateHUD\Cache\*.txt` (and legacy `@Resources/Cache/*.txt` fallback) otherwise—caching album art in `%LOCALAPPDATA%\SlateHUD\Cache\Covers`, serving async commands on `\\.\pipe\SlateHUDHelper.Pipe` (current-user ACL + bounded read timeout), and handling one-shot CLI commands (`ensure`, `daemon`, `initnotes`, `status`, `refresh`, `launchgame`, `prev|playpause|next|seek|nextplayer|lockplayer|resetplayer|refetchcover|powermode`). Syncs `@Resources\Plugins\SlateHUD.dll` into `%APPDATA%\Rainmeter\Plugins\SlateHUD.dll` (or `<RainmeterDirectory>\Plugins\SlateHUD.dll` in Portable Mode when `%APPDATA%\Rainmeter` is absent) by SHA-256 using NTFS rename-aside when Rainmeter holds the DLL open, and exits automatically within ~10s after `Rainmeter.exe` closes.
-- **Thin Native x64 Rainmeter Plugin (`@Resources/Plugin/SlateHUD.cpp` → `@Resources/Plugins/SlateHUD.dll`)**: Built alongside the helper by `@Resources/build.ps1` using MSVC Build Tools (`cl.exe` x64, Windows SDK; git-ignored on `main` and skipped when `-SkipPlugin` is passed). Signals `Local\SlateHUDHelper.PluginActive.v2` while any measure is loaded, reads `Local\SlateHUDHelper.SharedState` (`Stream=Media|MediaHealth|Gpu|Monitors|HelperHealth|Network|Battery`, with `%LOCALAPPDATA%\SlateHUD\Cache\` then `FallbackPath` disk fallback), and dispatches non-blocking commands over `\\.\pipe\SlateHUDHelper.Pipe` (with `HelperPath` CLI fallback).
-- **PowerShell 5.1 (`@Resources/*.ps1` + `@Resources/IconExport.cs`)**: App/game library scanning (`ScanApps.ps1`, `ScanGames.ps1`), game launching (`LaunchGame.ps1`), and helper compilation (`build.ps1`).
+- **C# 5 Background Helper (`@Resources/SlateHUDHelper.exe`)**: Built from source via `@Resources/build.ps1` (git-ignored on `main`; distributed in GitHub Releases) with Windows' built-in .NET Framework 4 `csc.exe` (`AnyCPU`) from **five source files** (`SlateHUDHelper.cs`, `MediaHelper.cs`, `ArtworkHelper.cs`, `TelemetryHelper.cs`, `DisplayProbe.cs`). Runs as a singleton daemon (`Local\SlateHUDHelper.Daemon`) publishing throttled atomic snapshots to a 72 KiB seqlock shared-memory section (`Local\SlateHUDHelper.SharedState`)—and skipping disk writes for those 8 live streams while `Local\SlateHUDHelper.PluginActive.v3` is signaled, with automatic `%LOCALAPPDATA%\SlateHUD\Cache\*.txt` (and legacy `@Resources/Cache/*.txt` fallback) otherwise—caching album art in `%LOCALAPPDATA%\SlateHUD\Cache\Covers`, serving async commands on `\\.\pipe\SlateHUDHelper.Pipe` (current-user ACL + bounded read timeout), and handling one-shot CLI commands (`ensure`, `daemon`, `initnotes`, `status`, `refresh`, `launchgame`, `prev|playpause|next|seek|nextplayer|lockplayer|resetplayer|refetchcover|powermode`). Syncs `@Resources\Plugins\SlateHUD.dll` into `%APPDATA%\Rainmeter\Plugins\SlateHUD.dll` (or `<RainmeterDirectory>\Plugins\SlateHUD.dll` in Portable Mode when `%APPDATA%\Rainmeter` is absent) by SHA-256 using NTFS rename-aside when Rainmeter holds the DLL open, and exits automatically within ~10s after `Rainmeter.exe` closes.
+- **Thin Native x64 Rainmeter Plugin (`@Resources/Plugin/SlateHUD.cpp` → `@Resources/Plugins/SlateHUD.dll`)**: Built alongside the helper by `@Resources/build.ps1` using MSVC Build Tools (`cl.exe` x64, Windows SDK; git-ignored on `main` and skipped when `-SkipPlugin` is passed). Signals `Local\SlateHUDHelper.PluginActive.v3` while any measure is loaded, reads `Local\SlateHUDHelper.SharedState` (`Stream=Media|MediaHealth|Gpu|Monitors|HelperHealth|Network|Battery|Usage`, with `%LOCALAPPDATA%\SlateHUD\Cache\` then `FallbackPath` disk fallback), and dispatches non-blocking commands over `\\.\pipe\SlateHUDHelper.Pipe` (with `HelperPath` CLI fallback).
+- **PowerShell 5.1 (`@Resources/*.ps1` + `@Resources/IconExport.cs`)**: App/game library scanning (`ScanApps.ps1`, `AppImport.ps1`, `DesktopTidy.ps1`, `ScanGames.ps1`), game launching (`LaunchGame.ps1`), and helper compilation (`build.ps1`).
 - **Python (test-only)**: **Never used for application runtime.** Exists solely to run offline Lua 5.1 regression tests via `Tests/WidgetRegression.py` (`lupa.lua51`). Do not introduce Python runtime dependencies.
 
 ---
@@ -53,7 +53,6 @@ SlateHUD/
 ├── Notes/                        # 3-tab daily task & checklist widget
 │   ├── Notes.ini
 │   ├── Defaults.inc              # Baseline defaults and daily rollover hour (DailyResetHour=4)
-│   ├── RowMeasures.inc           # InputText, Commit, Note, and Status measures for rows 1–5
 │   ├── RowMeters.inc             # Row UI meters for rows 1–5
 │   ├── Settings.inc              # Active tab state (git-ignored)
 │   └── Data/                     # Page1..3.inc & Page1..3.inc.undo backups (git-ignored)
@@ -96,7 +95,7 @@ SlateHUD/
 │   ├── Apps.lua                  # 6-category launcher UI, favorites, search, viewport fit & hover hints
 │   ├── GameHub.lua / GameHubData.lua / GameHubLayout.lua # Game Hub controller, data & layout
 │   ├── System.lua / Network.lua / Disks.lua / Battery.lua / Visualizer.lua # Widget controllers
-│   ├── ScanApps.ps1 / AppDiscovery.ps1     # App shortcut scanner & 6-category classifier
+│   ├── ScanApps.ps1 / AppDiscovery.ps1 / AppImport.ps1 / DesktopTidy.ps1 # App scanner, auto-import & desktop tidy
 │   ├── ScanGames.ps1 / GameDiscovery.ps1 / GameIcons.ps1 / LaunchGame.ps1 # Game scanner & launcher
 │   └── Cache/                    # `@Include` files (`Display.inc`, `WindowsAccent.inc`, `GameIcons.inc`), scan caches & locks (git-ignored; live fallback `.txt`, covers, icons & usage live in `%LOCALAPPDATA%\SlateHUD\Cache\`)
 └── Tests/                        # PowerShell, C#, and Python/lupa Lua 5.1 regression suites
@@ -106,6 +105,7 @@ SlateHUD/
     ├── GameScannerRegression.ps1 # Fixture game discovery, exclusions, data-only GameList, locks & launch
     ├── AppDiscoveryRegression.ps1# App shortcut precedence, 6 categories, keys & sanitization
     ├── AppScanRegression.ps1     # Fixture ScanApps run, icon fallback, rollback & AppScan.lock
+    ├── DesktopTidyRegression.ps1 # Isolated HKCU snapshot/restore, folder attributes & tidy contract
     ├── WidgetRegression.py       # Runs all Lua 5.1 suites using python + lupa (e.g. local Tests/.scratch-python312)
     ├── WidgetRegression.lua / AppsRegression.lua / NetworkRegression.lua / NotesRegression.lua / PolishRegression.lua
     └── .scratch-*/               # Local scratch Python 3.12 / lupa runtime & temp test dirs (git-ignored)
@@ -143,7 +143,7 @@ Save time by using these exact mappings rather than grepping across skins, C#, C
 ### C. Storage Split (`%LOCALAPPDATA%\SlateHUD\Cache\` vs `@Resources\Cache\`)
 - **`%LOCALAPPDATA%\SlateHUD\Cache\`** (local, never cloud-synced):
   - Live fallback `.txt` snapshots when `PluginActive.v3` is unsignaled (0 files on disk when `SlateHUD.dll` is active).
-  - `Covers\` (`cover_<hash>.png`), `AppIcons\`, `GameIcons\`, `usage-state.txt`, `net-usage.txt`, `net-history.csv`, `disk-usage.txt`, `disk-history.csv`.
+  - `Covers\` (`cover_<hash>.png`), `AppIcons\`, `GameIcons\`, `usage-state.txt`, `net-usage.txt`, `net-history.csv`, `disk-usage.txt`, `disk-history.csv`, `apps-import.txt`, `desktop-tidy-state.txt`.
 - **`@Resources\Cache\`** (inside `Documents\Rainmeter\Skins\SlateHUD\` — **never add polled writes here**):
   - ONLY Rainmeter `@Include` files (`Display.inc`, `WindowsAccent.inc`, `GameIcons.inc`), manual scan caches/locks (`game_library.json`, `game_scan_status.txt`, `steam_genres.json`, `AppScan.lock`, `game_scan.lock`), and low-churn state (`VisualizerMode.txt`, `media_player.txt`).
 

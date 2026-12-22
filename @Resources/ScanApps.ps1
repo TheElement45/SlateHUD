@@ -1,8 +1,17 @@
 ﻿[CmdletBinding()]
-param([string]$IconCacheDir = '')
+param(
+    [string]$IconCacheDir = '',
+    [string]$UserDesktop = '',
+    [string]$PublicDesktop = '',
+    [string]$Destination = '',
+    [string]$LedgerPath = '',
+    [string]$ConfigRoot = '',
+    [string[]]$NoProbeRoots = @()
+)
 $ErrorActionPreference = 'Stop'
 $suite = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'AppDiscovery.ps1')
+. (Join-Path $PSScriptRoot 'AppImport.ps1')
 $appsFolder = Join-Path $suite 'Apps'
 $legacyIconFolder = Join-Path $PSScriptRoot 'Cache\AppIcons'
 $iconFolder = if ($IconCacheDir) {
@@ -46,18 +55,36 @@ try {
     $sha = [Security.Cryptography.SHA256]::Create()
     $output = Join-Path $appsFolder 'Catalog.inc'
     $previous = if (Test-Path -LiteralPath $output) { [IO.File]::ReadAllText($output) } else { '' }
-    $desktop = [Environment]::GetFolderPath('Desktop')
-    $shortcutFolder = Join-Path $desktop 'Apps'
+    $effectiveConfigRoot = if ($ConfigRoot) { $ConfigRoot } else { $PSScriptRoot }
+    $settings = Read-AppScanSettings $effectiveConfigRoot
+    $desktop = if ($PSBoundParameters.ContainsKey('UserDesktop')) { $UserDesktop } else { [Environment]::GetFolderPath('Desktop') }
+    $publicDesktop = if ($PSBoundParameters.ContainsKey('PublicDesktop')) { $PublicDesktop } else { [Environment]::GetFolderPath('CommonDesktopDirectory') }
+    $shortcutFolder = if ($Destination) { $Destination } else { Join-Path $desktop 'Apps' }
+    $effectiveLedger = if ($LedgerPath) {
+        $LedgerPath
+    } elseif ($env:LOCALAPPDATA) {
+        Join-Path $env:LOCALAPPDATA 'SlateHUD\Cache\apps-import.txt'
+    } else {
+        Join-Path $PSScriptRoot 'Cache\apps-import.txt'
+    }
+    $warnings = 0
+    if ($settings['AppsAutoImport'] -eq '1') {
+        try {
+            $warnings += (Invoke-AppAutoImport -UserDesktop $desktop -PublicDesktop $publicDesktop -Destination $shortcutFolder -LedgerPath $effectiveLedger -Settings $settings -NoProbeRoots $NoProbeRoots)
+        } catch {
+            $warnings++
+        }
+    }
     $null = Get-LaunchAction $shortcutFolder
     # The Apps folder takes precedence; desktop roots remain a configured fallback.
-    $links = Get-AppShortcutIndex -Folders @([Environment]::GetFolderPath('CommonDesktopDirectory'),$desktop,$shortcutFolder)
+    $indexFolders = @($publicDesktop, $desktop, $shortcutFolder | Where-Object { $_ })
+    $links = Get-AppShortcutIndex -Folders $indexFolders
     $configured = @(Import-Csv -LiteralPath (Join-Path $appsFolder 'Shortcuts.csv'))
     $rows = @(Get-AppRows -Links $links -ConfiguredRows $configured -DiscoveryFolder $shortcutFolder)
     $validCats = Get-AppCategories
     $shell = New-Object -ComObject WScript.Shell
     $shellApp = New-Object -ComObject Shell.Application
     $records = [Collections.Generic.List[object]]::new()
-    $warnings = 0
     foreach ($row in $rows) {
         if (-not $links.ContainsKey($row.Shortcut)) { continue }
         if ($row.Category -notin $validCats) { throw 'Unknown app category in Shortcuts.csv.' }

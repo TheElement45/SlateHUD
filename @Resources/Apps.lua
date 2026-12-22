@@ -3,6 +3,7 @@ local categories = {'Communication','Development','Creative','Utilities','System
 local open, search, selected = '', '', nil
 local showingHidden = false
 local scale, scanning = 1, false
+local tidying, pendingTidy = false, nil
 local gridY, rowH, pageSize, favoriteLimit, maxTiles = 102, 72, 8, 8, 16
 local page, pageCount, pages = 1, 1, {}
 local store, preferenceFile
@@ -310,7 +311,7 @@ function Setup()
     page=pages[open] or 1
     local warnings=tonumber(SKIN:GetVariable('AppScanWarnings','0')) or 0
     local initialHint = nil
-    if #apps==0 then initialHint='Add shortcuts to Desktop / Apps, then click REFRESH.'
+    if #apps==0 then initialHint='Add shortcuts to Desktop / Apps, then click REFRESH (or turn on Auto-import shortcuts).'
     elseif warnings>0 then initialHint='Refreshed '..#apps..' apps; '..warnings..' icons use a fallback. All apps can still launch.' end
     Render(initialHint)
     SKIN:Bang('!CommandMeasure','MeasureLayout','Update()',SKIN:GetVariable('ROOTCONFIG','SlateHUD')..'\\System')
@@ -479,9 +480,10 @@ function HoverControl(meter)
     if hoveredControl==meter then return end
     local index=tonumber(meter:match('^MeterCategory(%d+)$'))
     local category=index and categories[index]
+    local autoImport = SKIN:GetVariable('AppsAutoImport', '0') == '1'
     local rescanHint = scanning and 'Refreshing shortcuts and app icons...'
         or (lastScanError ~= '' and ('Last refresh failed: '..lastScanError..' | Click RETRY')
-        or 'Refresh shortcuts and app icons.')
+        or (autoImport and 'Import new desktop shortcuts and refresh icons.' or 'Refresh shortcuts and app icons.'))
     local hints={MeterSearch='Type an app name and press Enter. Right-click to clear.',
         MeterClearSearch='Clear search and return to your category.',
         MeterRescan=rescanHint,
@@ -512,9 +514,49 @@ local function menuAction(call)
 end
 function SuiteMenu()
     selected=nil
+    local tidyOn
+    if tidying then tidyOn = (pendingTidy == 1) else tidyOn = (SKIN:GetVariable('DesktopTidy', '0') == '1') end
+    local importOn = SKIN:GetVariable('AppsAutoImport', '0') == '1'
     contextMenu().openSuite(SKIN,{
-        {showingHidden and 'Show visible apps' or 'Show hidden apps',menuAction('ToggleHidden()')}
+        {showingHidden and 'Show visible apps' or 'Show hidden apps',menuAction('ToggleHidden()')},
+        {'Tidy desktop: '..(tidyOn and 'On' or 'Off'),menuAction('ToggleDesktopTidy()')},
+        {'Auto-import shortcuts: '..(importOn and 'On' or 'Off'),menuAction('ToggleAutoImport()')}
     })
+end
+function ToggleDesktopTidy()
+    if tidying then return end
+    local current = SKIN:GetVariable('DesktopTidy', '0') == '1' and 1 or 0
+    pendingTidy = 1 - current
+    tidying = true
+    SKIN:Bang('!SetVariable', 'DesktopTidyMode', pendingTidy == 1 and 'Hide' or 'Show')
+    SKIN:Bang('!UpdateMeasure', 'MeasureDesktopTidy')
+    SKIN:Bang('!CommandMeasure', 'MeasureDesktopTidy', 'Run')
+    SetHint(pendingTidy == 1 and 'Tidying desktop...' or 'Restoring desktop icons...')
+end
+function FinishDesktopTidy()
+    local target = pendingTidy
+    tidying = false
+    pendingTidy = nil
+    local measure = SKIN.GetMeasure and SKIN:GetMeasure('MeasureDesktopTidy') or nil
+    local output = (measure and measure.GetStringValue and measure:GetStringValue()) or ''
+    if target ~= nil and output:find('TIDY:OK', 1, true) then
+        contextMenu().ensureUserSettings(SKIN)
+        local value = tostring(target)
+        SKIN:Bang('!WriteKeyValue', 'Variables', 'DesktopTidy', value, '#@#UserSettings.inc')
+        SKIN:Bang('!SetVariable', 'DesktopTidy', value)
+        SKIN:Bang('!SetVariableGroup', 'DesktopTidy', value, 'SlateHUD')
+        SKIN:Bang('!CommandMeasure', 'MeasureLayout', 'Update()', SKIN:GetVariable('ROOTCONFIG', 'SlateHUD')..'\\System')
+        SetHint(target == 1 and 'Desktop tidied' or 'Desktop icons restored')
+    else
+        SetHint('Desktop tidy failed')
+    end
+end
+function ToggleAutoImport()
+    local nextVal = SKIN:GetVariable('AppsAutoImport', '0') == '1' and '0' or '1'
+    contextMenu().ensureUserSettings(SKIN)
+    SKIN:Bang('!WriteKeyValue', 'Variables', 'AppsAutoImport', nextVal, '#@#UserSettings.inc')
+    SKIN:Bang('!SetVariable', 'AppsAutoImport', nextVal)
+    SetHint(nextVal == '1' and 'Auto-import on - click REFRESH' or 'Auto-import off')
 end
 function OpenMenu(id)
     local app=byId[id]

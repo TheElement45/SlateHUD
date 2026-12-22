@@ -184,6 +184,10 @@ VisualizerAttack=15
 VisualizerDecay=130
 ; Idle baseline uses this theme gradient at 25% of each stop's alpha.
 VisualizerGradient=270 | 255,220,95,255 ; 0.0 | 240,175,15,255 ; 0.55 | 215,110,10,220 ; 1.0
+; Hide This PC, Recycle Bin, Desktop\Apps and Desktop\Games via the Apps menu (0=off, 1=on).
+DesktopTidy=0
+; Copy new desktop app shortcuts into Desktop\Apps on Apps REFRESH without modifying originals (0=off, 1=on).
+AppsAutoImport=0
 
 
 ; --- Runtime Display State & User Overrides (git-ignored) ---
@@ -197,8 +201,9 @@ CardPadX=(#BlurTightFrame#=1 ? 0 : Floor(#CardFrameW#/2))
 CardPadY=(#BlurTightFrame#=1 ? 0 : (#CardFrameH#-Floor(#CardFrameW#/2)))
 CardShiftX=(#CardPadX#-Floor(#CardFrameW#/2))
 CardShiftY=(#CardPadY#-(#CardFrameH#-Floor(#CardFrameW#/2)))
-; Logical row width covers two wide cards, three stat cards, six gaps, and the icon rail (1514 at defaults).
-LayoutRowWidth=(((#WideCardW#+#CardFrameW#)*2)+((#StatCardW#+#CardFrameW#)*3)+(#CardGap#*6)+#IconRailW#)
+ActiveIconRailW=(#DesktopTidy#=1 ? 0 : #IconRailW#)
+; Logical row width covers two wide cards, three stat cards, six gaps, and the active icon rail (1514 at defaults, 1434 when tidied).
+LayoutRowWidth=(((#WideCardW#+#CardFrameW#)*2)+((#StatCardW#+#CardFrameW#)*3)+(#CardGap#*6)+#ActiveIconRailW#)
 ; Leave two pixels for integer window rounding. Mode 1 keeps manual shelf wrapping.
 UiScale=(#LayoutMode#=1 ? #PreferredUiScale# : Min(Min(#PreferredUiScale#,((#LayoutIsLaptop#=1) || (#LayoutWorkWidth#<1700) ? #LaptopUiScale# : #PreferredUiScale#)),Max(0.75,Floor(((#LayoutWorkWidth#-2)/#LayoutRowWidth#)*1000)/1000)))
 textSize=(8*#UiScale#)
