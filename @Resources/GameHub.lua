@@ -44,6 +44,8 @@ local function cardShift()
     return num('CardShiftX', tight and -8 or 0), num('CardShiftY', tight and -16 or 0)
 end
 
+local optCache, groupCache, meterCache = {}, {}, {}
+local coldTiles = true
 local function option(meter, key, value)
     local s = cachedRenderScale or scale()
     if key == 'X' or key == 'Y' or key == 'W' or key == 'H' then
@@ -52,7 +54,23 @@ local function option(meter, key, value)
     elseif key == 'Padding' then
         value = tostring(value):gsub('%d+', function(n) return tostring(tonumber(n) * s) end)
     end
-    SKIN:Bang('!SetOption', meter, key, tostring(value))
+    value = tostring(value)
+    local id = meter .. ':' .. key
+    if optCache[id] == value then return end
+    optCache[id] = value
+    SKIN:Bang('!SetOption', meter, key, value)
+end
+local function showGroup(group, visible)
+    visible = not not visible
+    if groupCache[group] == visible then return end
+    groupCache[group] = visible
+    SKIN:Bang(visible and '!ShowMeterGroup' or '!HideMeterGroup', group)
+end
+local function showMeter(meter, visible)
+    visible = not not visible
+    if meterCache[meter] == visible then return end
+    meterCache[meter] = visible
+    SKIN:Bang(visible and '!ShowMeter' or '!HideMeter', meter)
 end
 local function display(text)
     return tostring(text or ''):gsub('[\r\n\t]', ' '):gsub('#', '＃'):gsub('%[', '［'):gsub('%]', '］')
@@ -180,6 +198,7 @@ local function readIcons()
 end
 
 function Initialize()
+    optCache, groupCache, meterCache = {}, {}, {}
     local folder = SKIN:GetVariable('CURRENTPATH')
     local resourceDir = SKIN:GetVariable('@', folder .. '..\\@Resources\\')
     store = dofile(resourceDir .. 'FileStore.lua')
@@ -437,9 +456,9 @@ local function positionTile(slot,entry,column,y,rowHeight,sx,sy,nowUsed)
     option(name .. 'Initial','Text',(entry.title:match('[A-Za-z0-9][A-Za-z0-9]?') or '?'):upper())
     local icon=iconPaths[iconKey(entry)] or ''
     option(name .. 'Icon','ImageName',icon); option(name .. 'Icon','ImageAlpha',entry.available==false and 100 or 255)
-    SKIN:Bang('!ShowMeterGroup',name)
-    SKIN:Bang(icon=='' and '!HideMeter' or '!ShowMeter',name .. 'Icon')
-    SKIN:Bang(icon=='' and '!ShowMeter' or '!HideMeter',name .. 'Initial')
+    showGroup(name, true)
+    showMeter(name .. 'Icon', icon ~= '')
+    showMeter(name .. 'Initial', icon == '')
 end
 local function render()
     resetHighlight(); tiles={}; tileHeights={}
@@ -503,14 +522,14 @@ local function render()
     lastMaxLimit, lastScaleVal, lastSx, lastSy = maximum, s, sx, sy
     layoutSignature=maximum .. ':' .. s .. ':' .. sx .. ',' .. sy; visibleCategories=categories
     local nowUsed = {}
-    SKIN:Bang((not filtering and plan.compact) and '!HideMeter' or '!ShowMeter','MeterFavoritesTitle')
+    showMeter('MeterFavoritesTitle',not (not filtering and plan.compact))
     local hiddenPins = #favorites - #favoriteItems
     option('MeterFavoritesTitle','Text',showingHidden and ('HIDDEN  ' .. #active) or
         (search~='' and ('RESULTS  ' .. #active) or
             ('FAVORITES  ' .. #favoriteItems .. ' / ' .. limit .. (hiddenPins > 0 and '  |  ' .. hiddenPins .. ' hidden' or ''))))
-    SKIN:Bang('!HideMeter','MeterEmptyFavorites')
+    showMeter('MeterEmptyFavorites',false)
     if not plan.compact and not filtering then
-        if #favoriteItems==0 then SKIN:Bang('!ShowMeter','MeterEmptyFavorites') end
+        if #favoriteItems==0 then showMeter('MeterEmptyFavorites',true) end
         for slot,entry in ipairs(favoriteItems) do
             positionTile(slot,entry,(slot-1)%4,108+math.floor((slot-1)/4)*72,72,sx,sy,nowUsed)
         end
@@ -518,7 +537,7 @@ local function render()
     for index=1,8 do
         local name='MeterCategory' .. index
         local group=categories[index]
-        SKIN:Bang(group and '!ShowMeter' or '!HideMeter',name)
+        showMeter(name,group ~= nil)
         if group then
             local pos = plan.categoryPositions[index]
             option(name,'X',pos.x+sx)
@@ -538,14 +557,14 @@ local function render()
             option(name,'Y',88+sy)
         end
     end
-    SKIN:Bang('!HideMeter','MeterEmpty'); option('MeterEmpty','Y',88+sy)
+    showMeter('MeterEmpty',false); option('MeterEmpty','Y',88+sy)
     if #active==0 and selected then
         option('MeterEmpty','Y',plan.gridY+10+sy)
         option('MeterEmpty','Text',search~='' and 'No matching games. Try another name.' or
             (showingHidden and 'No hidden games.' or
                 (openCategory=='Recent' and 'Launch a game here to add it to Recent.' or
                     (openCategory=='All' and 'No games discovered yet. Click SCAN.' or 'No unpinned items in this category.'))))
-        SKIN:Bang('!ShowMeter','MeterEmpty')
+        showMeter('MeterEmpty',true)
     else
         for index=plan.first,plan.last do
             local offset=index-plan.first
@@ -555,11 +574,19 @@ local function render()
     for slot=1,maxTiles do
         if not nowUsed[slot] and (lastUsedSlots[slot] ~= false) then
             local name='GameTile' .. slot
-            SKIN:Bang('!HideMeterGroup',name)
-            for p=1,#TILE_PARTS do option(name .. TILE_PARTS[p],'Y',88+sy) end
-            option(name .. 'Hit','Shape',hitShape(70,'0,0,0,1'))
+            if coldTiles then
+                -- Tiles.inc initializes every pool slot with Hidden=1 and Y=88.
+                groupCache[name] = false
+                meterCache[name .. 'Icon'] = false
+                meterCache[name .. 'Initial'] = false
+            else
+                showGroup(name, false)
+                for p=1,#TILE_PARTS do option(name .. TILE_PARTS[p],'Y',88+sy) end
+                option(name .. 'Hit','Shape',hitShape(70,'0,0,0,1'))
+            end
         end
     end
+    coldTiles = false
     lastUsedSlots = nowUsed
     for slot=1,maxTiles do if lastUsedSlots[slot] == nil then lastUsedSlots[slot] = false end end
     SKIN:Bang('!SetVariable','GameCardH',plan.height)
@@ -567,7 +594,7 @@ local function render()
     option('MeterHint','Y',plan.hintY+sy); option('MeterHint','H',plan.compact and 16 or 28)
     option('MeterHint','Text',display(defaultHintText()))
     for _,name in ipairs({'MeterPagePrev','MeterPageNumber','MeterPageNext'}) do
-        option(name,'Y',plan.footerY+sy); SKIN:Bang(pageCount>1 and '!ShowMeter' or '!HideMeter',name)
+        option(name,'Y',plan.footerY+sy); showMeter(name,pageCount>1)
     end
     option('MeterPageNumber','Text',pageNumber .. ' / ' .. pageCount)
     option('MeterPagePrev','FontColor',pageNumber>1 and '#ColorSecondary#' or '#ColorMuted#')
@@ -578,7 +605,7 @@ local function render()
     elseif search~='' then option('MeterSubtitle','Text',#active .. (#active==1 and ' match' or ' matches'))
     else applyStatusSubtitle() end
     option('MeterSearch','Text',search=='' and '  Search games...' or '  ' .. display(search))
-    SKIN:Bang(search=='' and '!HideMeter' or '!ShowMeter','MeterClearSearch')
+    showMeter('MeterClearSearch',search~='')
     cachedRenderScale = nil
     SKIN:Bang('!UpdateMeter','*'); SKIN:Bang('!Redraw'); DockNotes(plan.height)
 end

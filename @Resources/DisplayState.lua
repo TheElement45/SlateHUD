@@ -50,7 +50,7 @@ function Display.read(path, now)
     local monitors, skins = {}, nil
     for line in text:gmatch('[^\r\n]+') do
         local id, role, primary, dpi, x, y, w, h, occupied =
-            line:match('^(%x+)\t(%a+)\t([01])\t(%d+)\t(-?%d+)\t(-?%d+)\t(%d+)\t(%d+)\t([01?])$')
+            line:match('^(%x+)\t(%a+)\t([01])\t(%d+)\t(-?%d+)\t(-?%d+)\t(%d+)\t(%d+)\t([012?])$')
         if id and tonumber(w) > 0 and tonumber(h) > 0 then
             monitors[#monitors + 1] = {id=id, role=role, primary=primary=='1', dpi=tonumber(dpi),
                 x=tonumber(x), y=tonumber(y), w=tonumber(w), h=tonumber(h), occupancy=occupied}
@@ -93,11 +93,13 @@ end
 
 -- Require new samples spanning the delay. Re-reading the same file, including
 -- after the helper stalls, must never settle a pending transition.
-function Display.stabilize(state, external, updated)
+function Display.stabilize(state, external, updated, includeMaximized)
     local value
     if updated then
         if not external then value = false
-        elseif external.occupancy ~= '?' then value = external.occupancy == '1' end
+        elseif external.occupancy ~= '?' then
+            value = external.occupancy == '1' or (includeMaximized and external.occupancy == '2') or false
+        end
     end
     local identity = external and external.id or ''
     if value == nil or value == state.active then

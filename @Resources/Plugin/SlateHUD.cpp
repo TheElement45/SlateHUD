@@ -19,6 +19,10 @@ const wchar_t* kSharedMemoryName = L"Local\\SlateHUDHelper.SharedState";
 const wchar_t* kPluginActiveEventName = L"Local\\SlateHUDHelper.PluginActive.v3";
 const wchar_t* kPipeName = L"\\\\.\\pipe\\SlateHUDHelper.Pipe";
 const wchar_t* kMediaWakeName = L"Local\\SlateHUDHelper.MediaWake";
+const wchar_t* kDaemonMutexName = L"Local\\SlateHUDHelper.Daemon";
+
+SRWLOCK g_EnsureLock = SRWLOCK_INIT;
+ULONGLONG g_LastEnsureSpawnTick = 0;
 
 SRWLOCK g_PluginActiveLock = SRWLOCK_INIT;
 int g_ActiveMeasureCount = 0;
@@ -98,6 +102,14 @@ int g_SharedRefCount = 0;
 HANDLE g_SharedMap = nullptr;
 const uint8_t* g_SharedView = nullptr;
 ULONGLONG g_SharedNextOpenRetryTick = 0;
+ULONGLONG g_SharedFirstMissTick = 0;
+
+ULONGLONG StartupAwareBackoffMs(ULONGLONG nowTick, ULONGLONG& firstMissTick, ULONGLONG fastMs, ULONGLONG steadyMs) {
+    if (firstMissTick == 0) {
+        firstMissTick = nowTick;
+    }
+    return (nowTick - firstMissTick < 5000) ? fastMs : steadyMs;
+}
 
 void AcquireSharedRef() {
     AcquireSRWLockExclusive(&g_SharedLock);
@@ -117,6 +129,7 @@ void ReleaseSharedRef() {
             g_SharedMap = nullptr;
         }
         g_SharedNextOpenRetryTick = 0;
+        g_SharedFirstMissTick = 0;
     }
     ReleaseSRWLockExclusive(&g_SharedLock);
 }
@@ -138,18 +151,19 @@ const uint8_t* GetOrOpenSharedView(ULONGLONG nowTick) {
     if (!g_SharedView && nowTick >= g_SharedNextOpenRetryTick) {
         HANDLE hMap = g_SharedMap ? g_SharedMap : OpenFileMappingW(FILE_MAP_READ, FALSE, kSharedMemoryName);
         if (!hMap) {
-            g_SharedNextOpenRetryTick = nowTick + 500;
+            g_SharedNextOpenRetryTick = nowTick + StartupAwareBackoffMs(nowTick, g_SharedFirstMissTick, 100, 500);
         } else {
             const uint8_t* pView = reinterpret_cast<const uint8_t*>(
                 MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, kSharedTotalBytes));
             if (!pView) {
                 CloseHandle(hMap);
                 g_SharedMap = nullptr;
-                g_SharedNextOpenRetryTick = nowTick + 500;
+                g_SharedNextOpenRetryTick = nowTick + StartupAwareBackoffMs(nowTick, g_SharedFirstMissTick, 100, 500);
             } else {
                 g_SharedMap = hMap;
                 g_SharedView = pView;
                 g_SharedNextOpenRetryTick = 0;
+                g_SharedFirstMissTick = 0;
             }
         }
     }
@@ -166,7 +180,9 @@ struct MeasureData {
     uint32_t lastSeq = 0u;
     uint32_t lastWriterGen = 0u;
     ULONGLONG nextShmRetryTick = 0;
+    ULONGLONG firstShmMissTick = 0;
     ULONGLONG nextFallbackRetryTick = 0;
+    ULONGLONG firstFallbackMissTick = 0;
     bool hasDiskMeta = false;
     std::wstring lastDiskPath;
     DWORD lastDiskVolume = 0;
@@ -312,7 +328,7 @@ ShmReadResult TryReadSharedMemory(MeasureData* m, ULONGLONG nowTick) {
         m->hasSharedSeq = false;
         m->lastSeq = 0u;
         m->lastWriterGen = 0u;
-        m->nextShmRetryTick = nowTick + 500;
+        m->nextShmRetryTick = nowTick + StartupAwareBackoffMs(nowTick, m->firstShmMissTick, 100, 500);
         return ShmUnavailable;
     }
 
@@ -330,11 +346,12 @@ ShmReadResult TryReadSharedMemory(MeasureData* m, ULONGLONG nowTick) {
             m->hasSharedSeq = false;
             m->lastSeq = 0u;
             m->lastWriterGen = 0u;
-            m->nextShmRetryTick = nowTick + 500;
+            m->nextShmRetryTick = nowTick + StartupAwareBackoffMs(nowTick, m->firstShmMissTick, 100, 500);
             return ShmUnavailable;
         }
         if (attempt == 0 && m->hasSharedSeq && writerGen != 0u && writerGen == m->lastWriterGen &&
             (seq1 & 1u) == 0u && seq1 == m->lastSeq && header[4] == writerGen) {
+            m->firstShmMissTick = 0;
             return ShmUnchanged;
         }
         if ((seq1 & 1u) != 0u) {
@@ -357,6 +374,7 @@ ShmReadResult TryReadSharedMemory(MeasureData* m, ULONGLONG nowTick) {
             m->lastWriterGen = writerGen;
             m->hasSharedSeq = (writerGen != 0u);
             m->nextShmRetryTick = 0;
+            m->firstShmMissTick = 0;
             m->hasDiskMeta = false;
             return ShmUpdated;
         }
@@ -511,7 +529,7 @@ bool TrySendPipeCommand(const std::string& cmdUtf8, std::string& replyUtf8) {
     return !replyUtf8.empty();
 }
 
-void RunCliFallback(const std::wstring& helperPath, const std::wstring& args, bool waitForExit) {
+void RunCliFallback(const std::wstring& helperPath, const std::wstring& args, bool waitForExit, bool detached = false) {
     if (helperPath.empty()) return;
     std::wstring cmdLine = L"\"" + helperPath + L"\" " + args;
     STARTUPINFOW si{};
@@ -519,11 +537,29 @@ void RunCliFallback(const std::wstring& helperPath, const std::wstring& args, bo
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
-    if (CreateProcessW(nullptr, &cmdLine[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    DWORD creationFlags = CREATE_NO_WINDOW | (detached ? DETACHED_PROCESS : 0u);
+    if (CreateProcessW(nullptr, &cmdLine[0], nullptr, nullptr, FALSE, creationFlags, nullptr, nullptr, &si, &pi)) {
         if (waitForExit) WaitForSingleObject(pi.hProcess, 8000);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
+}
+
+void TryNativeEnsureDaemon(const std::wstring& helperPath) {
+    HANDLE hMutex = OpenMutexW(SYNCHRONIZE, FALSE, kDaemonMutexName);
+    if (hMutex) {
+        CloseHandle(hMutex);
+        return;
+    }
+    AcquireSRWLockExclusive(&g_EnsureLock);
+    ULONGLONG now = GetTickCount64();
+    if (g_LastEnsureSpawnTick != 0 && now - g_LastEnsureSpawnTick < 5000) {
+        ReleaseSRWLockExclusive(&g_EnsureLock);
+        return;
+    }
+    g_LastEnsureSpawnTick = now;
+    ReleaseSRWLockExclusive(&g_EnsureLock);
+    RunCliFallback(helperPath, L"daemon", false, true);
 }
 
 void SignalMediaWake() {
@@ -585,7 +621,10 @@ void ExecuteBangJob(BangJob* job) {
 
     std::string replyUtf8;
     bool dispatched = false;
-    if (!forceCli) {
+    if (firstToken == L"ensure") {
+        TryNativeEnsureDaemon(helperPath);
+        dispatched = true;
+    } else if (!forceCli) {
         dispatched = TrySendPipeCommand(WideToUtf8(trimmed), replyUtf8);
     }
     if (!dispatched) {
@@ -742,7 +781,9 @@ __declspec(dllexport) void Reload(void* data, void* rm, double* /*maxValue*/) {
     measure->lastSeq = 0u;
     measure->lastWriterGen = 0u;
     measure->nextShmRetryTick = 0;
+    measure->firstShmMissTick = 0;
     measure->nextFallbackRetryTick = 0;
+    measure->firstFallbackMissTick = 0;
     measure->hasDiskMeta = false;
     measure->lastDiskPath.clear();
 }
@@ -765,10 +806,11 @@ __declspec(dllexport) double Update(void* data) {
         !TryReadDiskFallback(measure, measure->fallbackPath, unchanged)) {
         measure->cachedText.clear();
         measure->hasDiskMeta = false;
-        measure->nextFallbackRetryTick = nowTick + 1000;
+        measure->nextFallbackRetryTick = nowTick + StartupAwareBackoffMs(nowTick, measure->firstFallbackMissTick, 250, 1000);
         return 0.0;
     }
     measure->nextFallbackRetryTick = 0;
+    measure->firstFallbackMissTick = 0;
     return measure->cachedText.empty() ? 0.0 : 1.0;
 }
 

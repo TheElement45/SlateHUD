@@ -285,6 +285,118 @@ function TestLayout(root, scratch)
         check(settledRefreshes == 0, 'Settled laptop UiScale still triggered !Refresh')
         SKIN = prevSkin
     end
+    do
+        -- Mixed-DPI matching beyond 64px drift (left-of-primary, stacked, 3-monitor chain, stale unplug) + case-insensitive LayoutPlacement.
+        local dpiCalls = {}
+        local dpiVars = {
+            PWORKAREAX='0', PWORKAREAY='0', PWORKAREAWIDTH='1920', PWORKAREAHEIGHT='1040',
+            ['WORKAREAX@2']='-1707', ['WORKAREAY@2']='0', ['WORKAREAWIDTH@2']='1707', ['WORKAREAHEIGHT@2']='1067',
+            PreferredUiScale='1.125', UiScale='1.125', LaptopUiScale='0.95',
+            LayoutPlacement='Laptop', ['@']=root..'/@Resources/',
+            LayoutStateFile=scratch..'/dpi-Display.inc',
+            MonitorSnapshotFile=scratch..'/dpi-monitors.txt'
+        }
+        local prevSkin = SKIN
+        SKIN = {GetVariable=function(_, k, d) return dpiVars[k] or d end}
+        function SKIN:Bang(...) dpiCalls[#dpiCalls+1] = {...} end
+        local t = 3000
+        os.time = function() return t end
+        -- Case-insensitive LayoutPlacement='Laptop' + left-of-primary 150% monitor (853px origin drift).
+        local leftSnap = ('UPDATED=%d\nAA\texternal\t1\t100\t0\t0\t1920\t1040\t0\nBB\tlaptop\t0\t150\t-2560\t0\t2560\t1600\t0\n'):format(t)
+        check(store.write(dpiVars.MonitorSnapshotFile, leftSnap), 'Left-of-primary DPI fixture failed')
+        dofile(root .. '/@Resources/Layout.lua')
+        Update(); Update()
+        local leftState = store.read(dpiVars.LayoutStateFile)
+        check(leftState:find('LayoutWorkWidth=1707\nLayoutWorkHeight=1067\nLayoutWorkX=-1707\nLayoutWorkY=0\nLayoutDisplayId=BB\nLayoutDisplayRole=laptop\n', 1, true),
+            'Left-of-primary mixed-DPI (>64px drift) or case-insensitive LayoutPlacement=Laptop failed: ' .. tostring(leftState))
+        -- Case-insensitive LayoutPlacement='EXTERNAL'.
+        dpiVars.LayoutPlacement = 'EXTERNAL'
+        Update(); Update()
+        check(store.read(dpiVars.LayoutStateFile):find('LayoutDisplayId=AA\nLayoutDisplayRole=external\n', 1, true),
+            'Case-insensitive LayoutPlacement=EXTERNAL failed')
+        -- Stacked below scaled primary (Rainmeter 100% virtualized, 720px Y drift).
+        dpiVars.PWORKAREAWIDTH, dpiVars.PWORKAREAHEIGHT = '2560', '1400'
+        dpiVars['WORKAREAX@2'], dpiVars['WORKAREAY@2'], dpiVars['WORKAREAWIDTH@2'], dpiVars['WORKAREAHEIGHT@2'] = '640', '1440', '1536', '864'
+        dpiVars.LayoutPlacement = 'laptop'
+        t = 3005
+        local stackSnap = ('UPDATED=%d\nAA\texternal\t1\t150\t0\t0\t3840\t2100\t0\nBB\tlaptop\t0\t125\t960\t2160\t1920\t1080\t0\n'):format(t)
+        check(store.write(dpiVars.MonitorSnapshotFile, stackSnap), 'Stacked DPI fixture failed')
+        Update(); Update()
+        local stackState = store.read(dpiVars.LayoutStateFile)
+        check(stackState:find('LayoutWorkWidth=1536\nLayoutWorkHeight=864\nLayoutWorkX=640\nLayoutWorkY=1440\nLayoutDisplayId=BB\nLayoutDisplayRole=laptop\n', 1, true),
+            'Stacked mixed-DPI (>64px drift) matching failed: ' .. tostring(stackState))
+        -- 3-monitor chain where the 3rd monitor origin shifts 384px due to the middle scaled laptop.
+        dpiVars.PWORKAREAWIDTH, dpiVars.PWORKAREAHEIGHT = '1920', '1040'
+        dpiVars['WORKAREAX@2'], dpiVars['WORKAREAY@2'], dpiVars['WORKAREAWIDTH@2'], dpiVars['WORKAREAHEIGHT@2'] = '1920', '0', '1536', '864'
+        dpiVars['WORKAREAX@3'], dpiVars['WORKAREAY@3'], dpiVars['WORKAREAWIDTH@3'], dpiVars['WORKAREAHEIGHT@3'] = '3456', '0', '1920', '1080'
+        dpiVars.LayoutExternalId = 'CC'
+        dpiVars.LayoutPlacement = 'external'
+        t = 3010
+        local chainSnap = ('UPDATED=%d\nAA\texternal\t1\t100\t0\t0\t1920\t1040\t0\nBB\tlaptop\t0\t125\t1920\t0\t1920\t1080\t0\nCC\texternal\t0\t100\t3840\t0\t1920\t1080\t0\n'):format(t)
+        check(store.write(dpiVars.MonitorSnapshotFile, chainSnap), '3-monitor chain fixture failed')
+        Update(); Update()
+        local chainState = store.read(dpiVars.LayoutStateFile)
+        check(chainState:find('LayoutWorkWidth=1920\nLayoutWorkHeight=1080\nLayoutWorkX=3456\nLayoutWorkY=0\nLayoutDisplayId=CC\nLayoutDisplayRole=external\n', 1, true),
+            '3-monitor mixed-DPI chain (>64px drift) matching failed: ' .. tostring(chainState))
+        -- Stale unplug rejection: left-of-primary laptop unplugged, unrelated display on right.
+        dpiVars['WORKAREAX@2'], dpiVars['WORKAREAY@2'], dpiVars['WORKAREAWIDTH@2'], dpiVars['WORKAREAHEIGHT@2'] = '1920', '0', '1280', '1024'
+        dpiVars['WORKAREAX@3'], dpiVars['WORKAREAY@3'], dpiVars['WORKAREAWIDTH@3'], dpiVars['WORKAREAHEIGHT@3'] = nil, nil, nil, nil
+        dpiVars.LayoutExternalId = nil
+        dpiVars.LayoutPlacement = 'laptop'
+        t = 3015
+        local unplugSnap = ('UPDATED=%d\nAA\texternal\t1\t100\t0\t0\t1920\t1040\t0\nBB\tlaptop\t0\t125\t-1920\t0\t1920\t1080\t0\n'):format(t)
+        check(store.write(dpiVars.MonitorSnapshotFile, unplugSnap), 'Stale unplug fixture failed')
+        t = 3025 -- stale (>4s)
+        dofile(root .. '/@Resources/Layout.lua')
+        Update(); Update()
+        local unplugState = store.read(dpiVars.LayoutStateFile)
+        check(unplugState:find('LayoutDisplayId=AA\nLayoutDisplayRole=external\n', 1, true),
+            'Stale unplugged laptop falsely matched an unrelated display: ' .. tostring(unplugState))
+        -- ContextMenu suite slots 6-8 propagate LayoutPlacement via !SetVariableGroup.
+        local cm = dofile(root .. '/@Resources/ContextMenu.lua')
+        for slot = 6, 8 do
+            local act = cm.suiteItems[slot][2]
+            check(act:find('[!SetVariableGroup LayoutPlacement ', 1, true) and act:find(' SlateHUD]', 1, true),
+                'ContextMenu slot ' .. slot .. ' missing !SetVariableGroup SlateHUD propagation')
+        end
+        -- Occupancy '2' (maximized covering full monitor bounds) only moves layout when LayoutMoveOnMaximized=1,
+        -- and never pauses Visualizer (stabilize without includeMaximized).
+        local ds = dofile(root .. '/@Resources/DisplayState.lua')
+        local visState = {active = false}
+        local extMax = {id = 'AA', occupancy = '2'}
+        local extFull = {id = 'AA', occupancy = '1'}
+        check(not ds.stabilize(visState, extMax, 4000) and not ds.stabilize(visState, extMax, 4002),
+            'Visualizer stabilize paused on maximized-only occupancy (2)')
+        check(not ds.stabilize(visState, extFull, 4003) and ds.stabilize(visState, extFull, 4005),
+            'Visualizer stabilize failed to pause on true fullscreen occupancy (1)')
+        check(ds.stabilize(visState, extMax, 4006) and not ds.stabilize(visState, extMax, 4008),
+            'Visualizer stabilize did not resume when exiting true fullscreen to maximized')
+        dpiVars.PWORKAREAWIDTH, dpiVars.PWORKAREAHEIGHT = '1920', '1080'
+        dpiVars['WORKAREAX@2'], dpiVars['WORKAREAY@2'], dpiVars['WORKAREAWIDTH@2'], dpiVars['WORKAREAHEIGHT@2'] = '1920', '0', '1920', '1080'
+        dpiVars.LayoutPlacement = 'auto'
+        dpiVars.LayoutMoveOnMaximized = '0'
+        dofile(root .. '/@Resources/Layout.lua')
+        for time = 4010, 4012 do
+            t = time
+            check(store.write(dpiVars.MonitorSnapshotFile,
+                ('UPDATED=%d\nAA\texternal\t1\t100\t0\t0\t1920\t1080\t2\nBB\tlaptop\t0\t100\t1920\t0\t1920\t1080\t0\n'):format(t)),
+                'Maximized fixture failed')
+            Update(); Update()
+        end
+        check(store.read(dpiVars.LayoutStateFile):find('LayoutDisplayId=AA\nLayoutDisplayRole=external\n', 1, true),
+            'LayoutMoveOnMaximized=0 moved suite on maximized window')
+        dpiVars.LayoutMoveOnMaximized = '1'
+        for time = 4013, 4015 do
+            t = time
+            check(store.write(dpiVars.MonitorSnapshotFile,
+                ('UPDATED=%d\nAA\texternal\t1\t100\t0\t0\t1920\t1080\t2\nBB\tlaptop\t0\t100\t1920\t0\t1920\t1080\t0\n'):format(t)),
+                'Maximized opt-in fixture failed')
+            Update(); Update()
+        end
+        check(store.read(dpiVars.LayoutStateFile):find('LayoutDisplayId=BB\nLayoutDisplayRole=laptop\n', 1, true),
+            'LayoutMoveOnMaximized=1 did not move suite to laptop on maximized window')
+        SKIN = prevSkin
+    end
     os.time=realTime
     print('PASS: Fitted single-row laptop layouts, unchanged external size, monitor offsets, display-change refresh and no refresh loop')
 end
@@ -1036,6 +1148,30 @@ function TestWatchdog(root,scratch)
     assert(calls==3,'Future heartbeat suppressed recovery')
     os.time=realTime
     print('PASS: Healthy watchdog silence, stale/future heartbeat recovery, retry limits and recovery')
+
+    -- Native MeasureHealthBridge ensure path and 5s fallback to MeasureHelper Run.
+    local nativeClock,nativeCalls=200,{}
+    os.time=function() return nativeClock end
+    SKIN={GetVariable=function(_,name,default)
+        if name=='@' then return scratch..'/' end
+        if name=='HelperHealthFile' then return '' end
+        return default
+    end, GetMeasure=function(_,name)
+        if name=='MeasureHealthBridge' then return {GetStringValue=function() return '' end} end
+        return nil
+    end, Bang=function(_,command,measure,action)
+        nativeCalls[#nativeCalls+1]=command..':'..measure..':'..action
+    end}
+    dofile(root..'/@Resources/HelperWatchdog.lua'); Check()
+    assert(#nativeCalls==1 and nativeCalls[1]=='!CommandMeasure:MeasureHealthBridge:ensure',
+        'Watchdog did not use native MeasureHealthBridge ensure first')
+    nativeClock=202; Check()
+    assert(#nativeCalls==1,'Watchdog retried native ensure before 5s fallback')
+    nativeClock=205; Check()
+    assert(#nativeCalls==2 and nativeCalls[2]=='!CommandMeasure:MeasureHelper:Run',
+        'Watchdog did not fall back to MeasureHelper Run after 5s')
+    os.time=realTime
+    print('PASS: Native watchdog ensure path and 5s CLI fallback')
 end
 
 function TestBatteryUpdates(root)

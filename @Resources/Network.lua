@@ -7,12 +7,12 @@ local pingSamples, lastJitterSuffix, lastPingTooltip
 local sessionRx, sessionTx, dailyRx, dailyTx, usageDate, lastUsageSave, lastDataText, lastDataTooltip, lastDataTooltipAt
 local savedDailyRx, savedDailyTx, savedUsageDate, resolvedUsagePath, legacyUsagePath, resolvedHistoryPath = 0, 0, nil, nil, nil, nil
 local historyEntries, pastSums = {}, {d7a = 0, d7b = 0, d30a = 0, d30b = 0, alla = 0, allb = 0}
-local helperUsageLive, lastUsageRaw, lastUsageSnap, cachedOpts = false, nil, nil, {}
+local helperUsageLive, lastUsageRaw, lastUsageSnap, cachedOpts, usageLoaded = false, nil, nil, {}, false
 local USAGE_SAVE_INTERVAL, USAGE_DIRTY_BYTES = 300, 1024
 local CSV_HEADER = 'Date,DownBytes,UpBytes,DownGiB,UpGiB'
 local lastVpnDnsLabel, lastVpnDnsText, lastVpnDnsTooltip, lastVpnActive
 local lastNetRaw, lastNetCustomDns, lastIdentityAt, cachedVars = nil, nil, nil, {}
-local cachedUsageDay, cachedUsageHour, nextUsageDayCheck = nil, nil, 0
+local cachedUsageDay, cachedUsageHour, nextUsageDayCheck, loadedAt = nil, nil, 0, nil
 local DAYS_IN_MONTH = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
 local activeDnsRaw, activeDnsMode = '', ''
 local MAX_CUSTOM_DNS = 10
@@ -245,6 +245,7 @@ local function loadDailyUsage()
     end
     pastSums = historyMod().pastTotals(historyEntries, today)
     savedDailyRx, savedDailyTx, savedUsageDate = dailyRx, dailyTx, usageDate
+    usageLoaded = true
 end
 
 local function saveDailyUsage(now)
@@ -321,6 +322,7 @@ function FlushUsage()
         SKIN:Bang('!CommandMeasure', 'MeasureUsageBridge', 'usageflush')
         return
     end
+    if not usageLoaded then return end
     local dateStr = usageDate or currentUsageDay()
     if dateStr ~= savedUsageDate or
         math.floor(dailyRx or 0) ~= math.floor(savedDailyRx or 0) or
@@ -416,11 +418,11 @@ local function networkExtraMenuItems()
     }
 end
 
-local function syncContextMenu()
-    contextMenu().syncSuite(SKIN)
+local function syncContextMenu(skipSuite)
+    if not skipSuite then contextMenu().syncSuite(SKIN, setOption) end
     local extras = networkExtraMenuItems()
     for i = 1, #extras do
-        SKIN:Bang('!SetOption', 'Rainmeter', 'ContextTitle' .. tostring(19 + i), extras[i][1])
+        setOption('Rainmeter', 'ContextTitle' .. tostring(19 + i), extras[i][1])
     end
 end
 
@@ -672,10 +674,10 @@ function Initialize()
     sessionRx, sessionTx, lastUsageSave, lastDataText, lastDataTooltip, lastDataTooltipAt = 0, 0, os.time(), nil, nil, nil
     lastVpnDnsLabel, lastVpnDnsText, lastVpnDnsTooltip, lastVpnActive = nil, nil, nil, nil
     lastNetRaw, lastNetCustomDns, cachedVars, cachedOpts = nil, nil, {}, {}
-    helperUsageLive, lastUsageRaw, lastUsageSnap = false, nil, nil
+    helperUsageLive, lastUsageRaw, lastUsageSnap, usageLoaded = false, nil, nil, false
     cachedUsageDay, cachedUsageHour, nextUsageDayCheck = nil, nil, 0
+    loadedAt = os.time()
     activeDnsRaw, activeDnsMode = '', ''
-    loadDailyUsage()
     pingEnabled = SKIN:GetVariable('NetPingEnabled', '1') == '1'
     pingStarted = pingEnabled and os.time() or nil
     set('NetScaleText', SKIN:GetVariable('NetAutoScale', '1') == '1' and 'Auto' or 'Fixed')
@@ -683,7 +685,7 @@ function Initialize()
     local host = SKIN:GetVariable('NetPingHost', SKIN:GetVariable('pingHost', '1.1.1.1'))
     set('pingHost', host)
     set('NetPingTooltip', 'Latency to ' .. host .. ' | Click to switch target')
-    syncContextMenu()
+    syncContextMenu(true)
 end
 
 function LookupFailed(family)
@@ -695,7 +697,12 @@ function LookupFailed(family)
     local v6 = SKIN:GetMeasure('measureConnectivityV6'):GetValue()
     local label = v4 < 0 and v6 < 0 and 'Offline' or 'Lookup failed'
     if family == 6 and v6 < 0 and v4 >= 0 then label = 'No IPv6' end
-    if attempted[family] < #providers[family] then
+    if family == 6 and v6 < 0 then
+        pending[6], attempted[6] = nil, 0
+        failures[6] = math.min(failures[6] + 1, 5)
+        local retry = math.min(60 * 2 ^ (failures[6] - 1), 900)
+        SKIN:Bang('!SetOption', lookup(6), 'UpdateRate', tostring(retry))
+    elseif attempted[family] < #providers[family] then
         -- Defer until the next script update, after WebParser's worker exits.
         -- Do not spend a backoff step until both services have failed.
         pending[family] = true
@@ -724,12 +731,6 @@ function LookupFinished(family)
     set('NetIPv' .. family .. 'Last', os.date('%Y-%m-%d %H:%M:%S'))
     if family == 6 then set('NetIPv6State', 'Available') end
     render()
-end
-
-function PingFinished()
-    if not pingEnabled then return end
-    -- Read on the next skin update, after the plugin has published its result.
-    pingReady = true
 end
 
 function RefreshAll(networkChanged)
@@ -865,7 +866,7 @@ function OpenUsageLog()
         SKIN:Bang('!CommandMeasure', 'MeasureUsageBridge', 'usageopen net')
         return
     end
-    if not usageDate then loadDailyUsage() end
+    if not usageLoaded then loadDailyUsage() end
     local path = historyFilePath()
     if not store().read(path) or
         math.floor(dailyRx or 0) ~= math.floor(savedDailyRx or 0) or
@@ -897,6 +898,7 @@ function ResetDailyData()
         SKIN:Bang('!CommandMeasure', 'MeasureUsageBridge', 'usagereset net daily')
         sessionRx, sessionTx, dailyRx, dailyTx = 0, 0, 0, 0
     else
+        if not usageLoaded then loadDailyUsage() end
         usageDate = currentUsageDay()
         sessionRx, sessionTx, dailyRx, dailyTx = 0, 0, 0, 0
         historyEntries[usageDate] = {a = 0, b = 0}
@@ -935,6 +937,15 @@ local function updateDataUsage(now)
         }
     else
         helperUsageLive = false
+        local customUsage = SKIN.GetVariable and SKIN:GetVariable('NetUsageFile', '') or ''
+        local usageBridge = SKIN.GetMeasure and SKIN:GetMeasure('MeasureUsageBridge')
+        if customUsage == '' and usageBridge ~= nil and not usageLoaded and now - loadedAt < 3 then
+            return
+        end
+        if not usageLoaded then
+            loadDailyUsage()
+            lastUsageSave = now
+        end
         local netInMeasure = SKIN:GetMeasure('measureNetIn')
         local netOutMeasure = SKIN:GetMeasure('measureNetOut')
         local rx = math.max(0, netInMeasure and netInMeasure:GetValue() or 0)
@@ -990,11 +1001,11 @@ local function localSnapshotPath(source, fileName)
     return localApp .. '\\SlateHUD\\Cache\\' .. fileName
 end
 
-local function updateVpnDns()
+local function updateVpnDns(now)
     local bridge = SKIN.GetMeasure and SKIN:GetMeasure('MeasureNetworkBridge')
     local raw = bridge and bridge:GetStringValue() or ''
+    local customPath = SKIN.GetVariable and SKIN:GetVariable('NetworkSnapshotFile', '') or ''
     if raw == '' then
-        local customPath = SKIN.GetVariable and SKIN:GetVariable('NetworkSnapshotFile', '') or ''
         local base = SKIN.GetVariable and SKIN:GetVariable('@', '') or scriptDir
         local file
         if customPath ~= '' then
@@ -1010,6 +1021,9 @@ local function updateVpnDns()
         end
     end
     if raw == '' then
+        if customPath == '' and bridge ~= nil and lastNetRaw == nil and now - loadedAt < 3 then
+            return
+        end
         if lastVpnDnsLabel ~= 'DNS' then
             lastVpnDnsLabel = 'DNS'
             set('NetVpnDnsLabel', 'DNS')
@@ -1109,11 +1123,44 @@ local function recordPingSample(ok, rtt)
     end
 end
 
+local function applyPingResult(now)
+    local value = SKIN:GetMeasure('measurePing'):GetValue()
+    local alertSymbols = SKIN:GetVariable('AlertSymbols', '0') == '1'
+    local color = 'colorText'
+    local pingText
+    if value < 0 or value >= 2001 then
+        pingText = alertSymbols and 'Timeout !!' or 'Timeout'
+        color = 'ColorCrit'
+        recordPingSample(false, 0)
+    else
+        pingText = string.format('%.0f ms', value)
+        if value >= tonumber(SKIN:GetVariable('CritPing', '150')) then
+            color = 'ColorCrit'
+            if alertSymbols then pingText = pingText .. ' !!' end
+        elseif value >= tonumber(SKIN:GetVariable('WarnPing', '80')) then
+            color = 'ColorWarn'
+            if alertSymbols then pingText = pingText .. ' !' end
+        end
+        recordPingSample(true, value)
+    end
+    set('NetPingText', pingText)
+    SKIN:Bang('!SetOption', 'meterPingValue', 'FontColor', SKIN:GetVariable(color))
+    SKIN:Bang('!SetOption', 'measurePing', 'UpdateRate', '5')
+    pingReady, pingStarted = false, now
+end
+
+function PingFinished()
+    if not pingEnabled then return end
+    applyPingResult(os.time())
+    render()
+end
+
 function Update()
     local now = os.time()
+    loadedAt = loadedAt or now
     syncTrafficScale(false)
     updateDataUsage(now)
-    updateVpnDns()
+    updateVpnDns(now)
     if copyFlash then
         local restored = false
         for meter, expires in pairs(copyFlash) do
@@ -1141,29 +1188,7 @@ function Update()
         end
     end
     if pingEnabled and pingReady then
-        local value = SKIN:GetMeasure('measurePing'):GetValue()
-        local alertSymbols = SKIN:GetVariable('AlertSymbols', '0') == '1'
-        local color = 'colorText'
-        local pingText
-        if value < 0 or value >= 2001 then
-            pingText = alertSymbols and 'Timeout !!' or 'Timeout'
-            color = 'ColorCrit'
-            recordPingSample(false, 0)
-        else
-            pingText = string.format('%.0f ms', value)
-            if value >= tonumber(SKIN:GetVariable('CritPing', '150')) then
-                color = 'ColorCrit'
-                if alertSymbols then pingText = pingText .. ' !!' end
-            elseif value >= tonumber(SKIN:GetVariable('WarnPing', '80')) then
-                color = 'ColorWarn'
-                if alertSymbols then pingText = pingText .. ' !' end
-            end
-            recordPingSample(true, value)
-        end
-        set('NetPingText', pingText)
-        SKIN:Bang('!SetOption', 'meterPingValue', 'FontColor', SKIN:GetVariable(color))
-        SKIN:Bang('!SetOption', 'measurePing', 'UpdateRate', '5')
-        pingReady, pingStarted = false, os.time()
+        applyPingResult(now)
     elseif pingStarted and os.time() - pingStarted >= 10 then
         -- DNS/plugin failures may not execute FinishAction.
         local alertSymbols = SKIN:GetVariable('AlertSymbols', '0') == '1'

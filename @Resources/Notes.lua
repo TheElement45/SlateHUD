@@ -1,6 +1,7 @@
 -- Durable per-page edits and opt-in daily checkboxes. Daily resets preserve the
 -- task text and undo history; old undo snapshots are normalized before restoring.
 local store, data, ctxMenu, page, undo, ready, initializing, initFailed, checkedDay, retryAt, selected
+local cachedPageBytes, cachedUndoExists, cachedPages = nil, nil, {}
 local defaultHint = 'Right-click a task for options'
 local fields = {'Note', 'Status', 'Daily', 'DailyDay'}
 local confirmMeters = {'meterConfirmLabel', 'meterConfirmDone', 'meterConfirmAll', 'meterConfirmCancel'}
@@ -54,15 +55,17 @@ local function updateTabs()
         SKIN:Bang('!SetOption', 'meterTab' .. i, 'FontWeight', isCurrent and '700' or '400')
     end
 end
-local function apply(changes)
+local function apply(changes, skipMirrors)
     for key, value in pairs(changes) do
         SKIN:Bang('!SetVariable', key, value)
-        if key == 'PageTitle' then
-            local shown = cleanInput(value) == '' and fallbackTitle() or display(value)
-            SKIN:Bang('!SetVariable', 'PageDisplayTitle', shown)
-        else
-            local row = key:match('^Note([1-5])$')
-            if row then SKIN:Bang('!SetVariable', 'NoteDisplay' .. row, display(value)) end
+        if not skipMirrors then
+            if key == 'PageTitle' then
+                local shown = cleanInput(value) == '' and fallbackTitle() or display(value)
+                SKIN:Bang('!SetVariable', 'PageDisplayTitle', shown)
+            else
+                local row = key:match('^Note([1-5])$')
+                if row then SKIN:Bang('!SetVariable', 'NoteDisplay' .. row, display(value)) end
+            end
         end
     end
 end
@@ -127,8 +130,10 @@ function Initialize()
     data = dofile(SKIN:GetVariable('@') .. 'NotesData.lua')
     page, ready, initializing, initFailed, checkedDay, retryAt, selected = SKIN:GetVariable('PageFile'), false, false, false, nil, 0, nil
     undo = page .. '.undo'
-    store.recover(page)
-    SKIN:Bang(store.exists(undo) and '!ShowMeter' or '!HideMeter', 'meterBtnUndo')
+    cachedPageBytes = store.recover(page)
+    cachedUndoExists = store.exists(undo)
+    cachedPages = {}
+    SKIN:Bang(cachedUndoExists and '!ShowMeter' or '!HideMeter', 'meterBtnUndo')
 end
 local function notesFilesExist()
     if not page or not store.exists then return false end
@@ -137,8 +142,19 @@ local function notesFilesExist()
     local currentPath = SKIN:GetVariable('CURRENTPATH', '')
     local settingsPath = currentPath ~= '' and (currentPath .. 'Settings.inc') or (prefix:gsub('Data[/\\]$', '') .. 'Settings.inc')
     if not store.exists(settingsPath) then return false end
+    cachedPages = {}
     for number = 1, 3 do
-        if not store.exists(prefix .. 'Page' .. number .. '.inc') then return false end
+        local path = prefix .. 'Page' .. number .. '.inc'
+        if path == page and cachedPageBytes then
+            cachedPages[path] = cachedPageBytes
+        else
+            local bytes = store.recover(path)
+            if not bytes then
+                cachedPages = {}
+                return false
+            end
+            cachedPages[path] = bytes
+        end
     end
     return true
 end
@@ -147,6 +163,7 @@ function BeginInit()
         Ready()
         return
     end
+    cachedPageBytes, cachedUndoExists, cachedPages = nil, nil, {}
     initializing, ready, initFailed = true, false, false
     SKIN:Bang('!DisableMouseAction', 'LeftMouseUpAction', '*')
     SKIN:Bang('!SetOption', 'meterHint', 'MouseActionCursor', '0')
@@ -160,9 +177,11 @@ local function rollover(force, suppressRefresh, activeDoc, activeBytes)
     if not force and os.time() < retryAt then return true end
     local paths, prefix = {page}, page:match('^(.*[/\\])Page[123]%.inc$')
     if prefix then paths = {}; for number = 1, 3 do paths[#paths + 1] = prefix .. 'Page' .. number .. '.inc' end end
+    local prefetched = cachedPages
+    cachedPages = {}
     local allOk, activeOk, changed = true, true, false
     for _, path in ipairs(paths) do
-        local doc = (path == page and activeDoc) or data.parse(store.recover(path))
+        local doc = (path == page and activeDoc) or data.parse(prefetched[path] or store.recover(path))
         if not doc then
             allOk = false
             if path == page then activeOk = false end
@@ -188,9 +207,16 @@ local function rollover(force, suppressRefresh, activeDoc, activeBytes)
     return force and activeOk or allOk
 end
 local function loadPage(doRollover)
-    local bytes = store.recover(page)
+    local bytes = cachedPageBytes
+    cachedPageBytes = nil
+    if not bytes then bytes = store.recover(page) end
     local doc = data.parse(bytes)
-    if not doc then hint('Could not read this page. Refresh to retry.'); return false end
+    if not doc then
+        cachedPages = {}
+        cachedUndoExists = nil
+        hint('Could not read this page. Refresh to retry.')
+        return false
+    end
     local rawTitle = data.get(doc, 'PageTitle', '')
     local values = {PageTitle = cleanInput(rawTitle) == '' and fallbackTitle() or rawTitle}
     for row = 1, 5 do
@@ -198,8 +224,11 @@ local function loadPage(doRollover)
             values[field .. row] = data.get(doc, field .. row, default(field))
         end
     end
-    apply(values); ready = true
-    SKIN:Bang(store.exists(undo) and '!ShowMeter' or '!HideMeter', 'meterBtnUndo')
+    apply(values, true); ready = true
+    local hasUndo = cachedUndoExists
+    cachedUndoExists = nil
+    if hasUndo == nil then hasUndo = store.exists(undo) end
+    SKIN:Bang(hasUndo and '!ShowMeter' or '!HideMeter', 'meterBtnUndo')
     if doRollover then rollover(true, true, doc, bytes) end
     refresh()
     return true

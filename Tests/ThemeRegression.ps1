@@ -124,6 +124,7 @@ foreach ($expectedLine in @(
     'DiskBinaryUnits=1',
     'DiskLogScale=1',
     'DailyResetHour=4',
+    'LayoutMoveOnMaximized=0',
     'ColorTextShadow=0,0,0,80',
     'ColorTitleShadow=0,0,0,90',
     'AlertSymbols=0',

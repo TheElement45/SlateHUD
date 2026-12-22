@@ -62,6 +62,7 @@ function RunAppsTests(root,scratch)
         if command=='!HideMeter' then meters[a]=false end
     end
     local function load()
+        options,visible,meters={},{},{}
         dofile(root..'/@Resources/Apps.lua'); Setup()
     end
     load()

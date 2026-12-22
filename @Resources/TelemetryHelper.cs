@@ -195,12 +195,88 @@ partial class SlateHUDHelper
         }
     }
 
-    internal static TelemetryConfig ParseTelemetryConfig(string variablesText, string userSettingsText)
-    {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        ApplyIniVariables(variablesText, map);
-        ApplyIniVariables(userSettingsText, map);
+    static readonly object iniConfigLock = new object();
+    static string cachedIniBaseDir;
+    static DateTime cachedIniVarWrite, cachedIniUserWrite;
+    static long cachedIniVarLen = -1, cachedIniUserLen = -1;
+    static long cachedIniVersion;
+    static Dictionary<string, string> cachedIniMap;
+    static long cachedTelemetryConfigVersion = -1;
+    static int cachedResetHour = 4;
+    static long cachedResetHourVersion = -1;
+    static bool cachedMoveOnMaximized;
+    static long cachedMoveOnMaximizedVersion = -1;
 
+    static void StatIniFile(string path, out DateTime writeUtc, out long length)
+    {
+        writeUtc = DateTime.MinValue;
+        length = -1;
+        try
+        {
+            if (File.Exists(path))
+            {
+                var fi = new FileInfo(path);
+                writeUtc = fi.LastWriteTimeUtc;
+                length = fi.Length;
+            }
+        }
+        catch { }
+    }
+
+    internal static Dictionary<string, string> GetMergedConfigVariables(string baseDir, out long version)
+    {
+        string normalized = baseDir ?? "";
+        string varPath = Path.Combine(normalized, "Variables.inc");
+        string userPath = Path.Combine(normalized, "UserSettings.inc");
+        DateTime vWrite, uWrite;
+        long vLen, uLen;
+        StatIniFile(varPath, out vWrite, out vLen);
+        StatIniFile(userPath, out uWrite, out uLen);
+
+        lock (iniConfigLock)
+        {
+            if (cachedIniMap == null ||
+                !string.Equals(cachedIniBaseDir, normalized, StringComparison.OrdinalIgnoreCase) ||
+                vWrite != cachedIniVarWrite || vLen != cachedIniVarLen ||
+                uWrite != cachedIniUserWrite || uLen != cachedIniUserLen)
+            {
+                var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                string varText = ReadTextSafe(varPath);
+                if (varText != null) ApplyIniVariables(varText, map);
+                string userText = ReadTextSafe(userPath);
+                if (userText != null) ApplyIniVariables(userText, map);
+                cachedIniBaseDir = normalized;
+                cachedIniVarWrite = vWrite;
+                cachedIniVarLen = vLen;
+                cachedIniUserWrite = uWrite;
+                cachedIniUserLen = uLen;
+                cachedIniMap = map;
+                cachedIniVersion++;
+            }
+            version = cachedIniVersion;
+            return cachedIniMap;
+        }
+    }
+
+    internal static void ResetConfigCacheForTest()
+    {
+        lock (iniConfigLock)
+        {
+            cachedIniBaseDir = null;
+            cachedIniMap = null;
+            cachedIniVarWrite = DateTime.MinValue;
+            cachedIniUserWrite = DateTime.MinValue;
+            cachedIniVarLen = -1;
+            cachedIniUserLen = -1;
+            cachedTelemetryConfigVersion = -1;
+            cachedResetHourVersion = -1;
+            cachedMoveOnMaximizedVersion = -1;
+            hasCachedConfig = false;
+        }
+    }
+
+    static TelemetryConfig ParseTelemetryConfigMap(Dictionary<string, string> map)
+    {
         string provider = "auto";
         string rawProvider;
         if (map.TryGetValue("SysSensorProvider", out rawProvider))
@@ -242,29 +318,31 @@ partial class SlateHUDHelper
         };
     }
 
-    static TelemetryConfig GetTelemetryConfig(string baseDir, out bool changed)
+    internal static TelemetryConfig ParseTelemetryConfig(string variablesText, string userSettingsText)
     {
-        string varPath = Path.Combine(baseDir, "Variables.inc");
-        string userPath = Path.Combine(baseDir, "UserSettings.inc");
-        DateTime varTime = DateTime.MinValue;
-        DateTime userTime = DateTime.MinValue;
-        try { varTime = File.GetLastWriteTimeUtc(varPath); } catch { }
-        try { userTime = File.GetLastWriteTimeUtc(userPath); } catch { }
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        ApplyIniVariables(variablesText, map);
+        ApplyIniVariables(userSettingsText, map);
+        return ParseTelemetryConfigMap(map);
+    }
 
-        if (!hasCachedConfig || varTime != lastVariablesWriteUtc || userTime != lastUserSettingsWriteUtc)
+    internal static TelemetryConfig GetTelemetryConfig(string baseDir, out bool changed)
+    {
+        long version;
+        Dictionary<string, string> map = GetMergedConfigVariables(baseDir, out version);
+        lock (iniConfigLock)
         {
-            changed = hasCachedConfig;
-            string varText = ReadTextSafe(varPath) ?? "";
-            string userText = ReadTextSafe(userPath) ?? "";
-            cachedTelemetryConfig = ParseTelemetryConfig(varText, userText);
-            lastVariablesWriteUtc = varTime;
-            lastUserSettingsWriteUtc = userTime;
-            hasCachedConfig = true;
+            if (!hasCachedConfig || cachedTelemetryConfigVersion != version)
+            {
+                changed = hasCachedConfig;
+                cachedTelemetryConfig = ParseTelemetryConfigMap(map);
+                cachedTelemetryConfigVersion = version;
+                hasCachedConfig = true;
+                return cachedTelemetryConfig;
+            }
+            changed = false;
             return cachedTelemetryConfig;
         }
-
-        changed = false;
-        return cachedTelemetryConfig;
     }
 
     static bool IsFiniteDouble(double value)
@@ -2042,6 +2120,30 @@ partial class SlateHUDHelper
         return combined;
     }
 
+    internal static ExternalPollOutcome TryReadFastExternalTelemetry(TelemetryConfig cfg, bool needExternalGpu, long nowUnixSeconds)
+    {
+        var outcome = new ExternalPollOutcome { Telemetry = EmptyTelemetryResult(), LhmTried = false, LhmReachable = false };
+        if (cfg.Provider == "hwinfo")
+        {
+            outcome.Telemetry = ReadHWiNFOTelemetry(nowUnixSeconds);
+            return outcome;
+        }
+        if (cfg.Provider == "afterburner")
+        {
+            outcome.Telemetry = ReadAfterburnerTelemetry(nowUnixSeconds);
+            return outcome;
+        }
+        if (cfg.Provider == "auto")
+        {
+            LhmTelemetryResult combined = EmptyTelemetryResult();
+            MergeExternalTelemetry(ref combined, ReadHWiNFOTelemetry(nowUnixSeconds), needExternalGpu);
+            if (!(combined.HasCpuTemp && combined.HasCpuPower && (!needExternalGpu || combined.HasGpu)))
+                MergeExternalTelemetry(ref combined, ReadAfterburnerTelemetry(nowUnixSeconds), needExternalGpu);
+            outcome.Telemetry = combined;
+        }
+        return outcome;
+    }
+
     static async Task<ExternalPollOutcome> ReadExternalTelemetryAsync(TelemetryConfig cfg, bool needExternalGpu, bool allowLhmNow, long nowUnixSeconds)
     {
         var outcome = new ExternalPollOutcome { Telemetry = EmptyTelemetryResult() };
@@ -2304,6 +2406,14 @@ partial class SlateHUDHelper
 
     internal static string ReadNetworkSnapshotBody()
     {
+        NetworkInterface[] nics = null;
+        try { nics = NetworkInterface.GetAllNetworkInterfaces(); }
+        catch { }
+        return ReadNetworkSnapshotBody(nics);
+    }
+
+    internal static string ReadNetworkSnapshotBody(NetworkInterface[] nics)
+    {
         string vpnName = "";
         string primaryDns = "";
         string primaryNicId = "";
@@ -2313,7 +2423,7 @@ partial class SlateHUDHelper
 
         try
         {
-            NetworkInterface[] nics = NetworkInterface.GetAllNetworkInterfaces();
+            if (nics == null) nics = NetworkInterface.GetAllNetworkInterfaces();
             int bestScore = -1;
             for (int i = 0; i < nics.Length; i++)
             {
@@ -3184,10 +3294,16 @@ partial class SlateHUDHelper
 
     internal static Dictionary<string, long[]> ReadPhysicalNetworkCounters()
     {
-        var result = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
         NetworkInterface[] nics;
         try { nics = NetworkInterface.GetAllNetworkInterfaces(); }
-        catch { return result; }
+        catch { return new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase); }
+        return ReadPhysicalNetworkCounters(nics);
+    }
+
+    internal static Dictionary<string, long[]> ReadPhysicalNetworkCounters(NetworkInterface[] nics)
+    {
+        var result = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
+        if (nics == null) return result;
         for (int i = 0; i < nics.Length; i++)
         {
             NetworkInterface nic = nics[i];
@@ -3208,36 +3324,46 @@ partial class SlateHUDHelper
         return result;
     }
 
-    static DateTime cachedResetVarWrite, cachedResetUserWrite;
-    static int cachedResetHour = 4;
-
     internal static int GetDailyResetHour(string resourcesDir)
     {
         try
         {
-            string varPath = Path.Combine(resourcesDir, "Variables.inc");
-            string userPath = Path.Combine(resourcesDir, "UserSettings.inc");
-            DateTime vWrite = File.Exists(varPath) ? File.GetLastWriteTimeUtc(varPath) : DateTime.MinValue;
-            DateTime uWrite = File.Exists(userPath) ? File.GetLastWriteTimeUtc(userPath) : DateTime.MinValue;
-            if (vWrite == cachedResetVarWrite && uWrite == cachedResetUserWrite)
-                return cachedResetHour;
-            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            string varText = ReadTextSafe(varPath);
-            if (varText != null) ApplyIniVariables(varText, map);
-            string userText = ReadTextSafe(userPath);
-            if (userText != null) ApplyIniVariables(userText, map);
-            int parsed = 4;
-            string raw;
-            if (map.TryGetValue("DailyResetHour", out raw))
-                int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed);
-            if (parsed < 0) parsed = 0;
-            else if (parsed > 23) parsed = 23;
-            cachedResetVarWrite = vWrite;
-            cachedResetUserWrite = uWrite;
-            cachedResetHour = parsed;
-            return parsed;
+            long version;
+            Dictionary<string, string> map = GetMergedConfigVariables(resourcesDir, out version);
+            lock (iniConfigLock)
+            {
+                if (cachedResetHourVersion == version) return cachedResetHour;
+                int parsed = 4;
+                string raw;
+                if (map.TryGetValue("DailyResetHour", out raw))
+                    int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed);
+                if (parsed < 0) parsed = 0;
+                else if (parsed > 23) parsed = 23;
+                cachedResetHour = parsed;
+                cachedResetHourVersion = version;
+                return parsed;
+            }
         }
         catch { return 4; }
+    }
+
+    internal static bool GetLayoutMoveOnMaximized(string resourcesDir)
+    {
+        try
+        {
+            long version;
+            Dictionary<string, string> map = GetMergedConfigVariables(resourcesDir, out version);
+            lock (iniConfigLock)
+            {
+                if (cachedMoveOnMaximizedVersion == version) return cachedMoveOnMaximized;
+                string raw;
+                bool enabled = map.TryGetValue("LayoutMoveOnMaximized", out raw) && raw.Trim() == "1";
+                cachedMoveOnMaximized = enabled;
+                cachedMoveOnMaximizedVersion = version;
+                return enabled;
+            }
+        }
+        catch { return false; }
     }
 
     internal static int CivilDayIndex(string dateStr)
@@ -3283,6 +3409,8 @@ partial class SlateHUDHelper
         bool loaded;
         bool hasBaseline;
         bool forceFlushPending;
+        bool pendingDeferredFlush;
+        long pendingDeferredFlushUnix;
 
         string usageDate = "";
         long savedBootUnix;
@@ -3665,6 +3793,20 @@ partial class SlateHUDHelper
             Dictionary<string, long[]> netRaw,
             double elapsedSec)
         {
+            return Step(nowUnix, bootUnix, localNow, rmPid, rmStartUnix, diskRaw, netRaw, elapsedSec, false);
+        }
+
+        internal string Step(
+            long nowUnix,
+            long bootUnix,
+            DateTime localNow,
+            uint rmPid,
+            long rmStartUnix,
+            Dictionary<string, long[]> diskRaw,
+            Dictionary<string, long[]> netRaw,
+            double elapsedSec,
+            bool deferFlush)
+        {
             EnsureLoaded(localNow, nowUnix);
             if (diskRaw == null) diskRaw = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
             if (netRaw == null) netRaw = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
@@ -3765,9 +3907,26 @@ partial class SlateHUDHelper
                 !string.Equals(usageDate, savedDate, StringComparison.Ordinal) ||
                 (nowUnix - lastFlushUnix >= SaveIntervalSeconds && (dirtyDelta >= DirtyThresholdBytes || sessionDirty)))
             {
-                FlushInternal(nowUnix);
+                if (deferFlush)
+                {
+                    pendingDeferredFlush = true;
+                    pendingDeferredFlushUnix = nowUnix;
+                }
+                else
+                {
+                    FlushInternal(nowUnix);
+                }
             }
             return BuildSnapshot(nowUnix);
+        }
+
+        internal bool HasPendingFlush { get { return pendingDeferredFlush; } }
+
+        internal void FlushPendingIfNeeded()
+        {
+            if (!pendingDeferredFlush || !loaded) return;
+            pendingDeferredFlush = false;
+            FlushInternal(pendingDeferredFlushUnix > 0 ? pendingDeferredFlushUnix : UnixSeconds(DateTimeOffset.UtcNow));
         }
 
         internal void Reset(string scope, string kind, long nowUnix, DateTime localNow)
@@ -3897,11 +4056,16 @@ partial class SlateHUDHelper
 
     static string PollUsageSnapshot(UsageTracker tracker, uint rmPid, long rmStartUnix, double elapsedSec)
     {
+        return PollUsageSnapshot(tracker, rmPid, rmStartUnix, elapsedSec, null, false);
+    }
+
+    static string PollUsageSnapshot(UsageTracker tracker, uint rmPid, long rmStartUnix, double elapsedSec, NetworkInterface[] sharedNics, bool deferFlush)
+    {
         long nowUnix = UnixSeconds(DateTimeOffset.UtcNow);
         long bootUnix = nowUnix - (long)(GetTickCount64() / 1000UL);
         Dictionary<string, long[]> diskRaw = ReadDiskVolumeCounters();
-        Dictionary<string, long[]> netRaw = ReadPhysicalNetworkCounters();
-        return tracker.Step(nowUnix, bootUnix, DateTime.Now, rmPid, rmStartUnix, diskRaw, netRaw, elapsedSec);
+        Dictionary<string, long[]> netRaw = sharedNics != null ? ReadPhysicalNetworkCounters(sharedNics) : ReadPhysicalNetworkCounters();
+        return tracker.Step(nowUnix, bootUnix, DateTime.Now, rmPid, rmStartUnix, diskRaw, netRaw, elapsedSec, deferFlush);
     }
 
     internal static bool HandleUsageCommand(string[] args, out string error)

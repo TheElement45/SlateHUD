@@ -132,39 +132,207 @@ local function availableAt(x,y)
     return fallback
 end
 
+local cachedAreas, cachedAreasPrimary, cachedAreasKey, cachedAreasAt
+
+local function monitorAreasKey(monitors)
+    if not monitors or #monitors == 0 then return '' end
+    local parts = {}
+    for i = 1, #monitors do
+        local m = monitors[i]
+        parts[i] = tostring(m.id or '') .. ':' .. tostring(m.x or '') .. ',' .. tostring(m.y or '') ..
+            ',' .. tostring(m.w or '') .. ',' .. tostring(m.h or '') .. ',' .. tostring(m.dpi or '')
+    end
+    return table.concat(parts, ';')
+end
+
+local function rainmeterAreas(monitors)
+    local now = os.time()
+    local key = monitorAreasKey(monitors)
+    if cachedAreas then
+        if key ~= '' and key == cachedAreasKey then
+            return cachedAreas, cachedAreasPrimary
+        elseif key == '' and cachedAreasKey == '' and cachedAreasAt and now >= cachedAreasAt and now - cachedAreasAt < 10 then
+            return cachedAreas, cachedAreasPrimary
+        end
+    end
+    local areas, seen = {}, {}
+    local primary = rainmeterArea(0)
+    if primary then
+        areas[1] = primary
+        seen[primary.x .. ',' .. primary.y .. ',' .. primary.w .. ',' .. primary.h] = true
+    end
+    for index = 1, 32 do
+        local bounds = rainmeterArea(index)
+        if bounds then
+            local bkey = bounds.x .. ',' .. bounds.y .. ',' .. bounds.w .. ',' .. bounds.h
+            if not seen[bkey] then
+                seen[bkey] = true
+                areas[#areas + 1] = bounds
+            end
+        end
+    end
+    cachedAreas, cachedAreasPrimary, cachedAreasKey, cachedAreasAt = areas, primary, key, now
+    return areas, primary
+end
+
+local function sideOf(a, ref)
+    local horiz, vert = 0, 0
+    if math.abs(a.x + a.w - ref.x) <= 64 or a.x + a.w <= ref.x + 16 then
+        horiz = -1
+    elseif math.abs(a.x - (ref.x + ref.w)) <= 64 or a.x >= ref.x + ref.w - 16 then
+        horiz = 1
+    end
+    if math.abs(a.y + a.h - ref.y) <= 64 or a.y + a.h <= ref.y + 16 then
+        vert = -1
+    elseif math.abs(a.y - (ref.y + ref.h)) <= 64 or a.y >= ref.y + ref.h - 16 then
+        vert = 1
+    end
+    return horiz, vert
+end
+
+local function sizeError(area, targetW, targetH)
+    return math.abs(area.w - targetW) / math.max(targetW, 1) +
+        math.abs(area.h - targetH) / math.max(targetH, 1)
+end
+
+-- Map DisplayProbe physical rects onto Rainmeter's logical work areas, even
+-- when mixed-DPI chains shift origins past 64px (left-of-primary or stacked).
+local function matchMonitorAreas(monitors, isStale)
+    local areas, primaryArea = rainmeterAreas(monitors)
+    local matched, used = {}, {}
+    if #areas == 0 then return matched end
+
+    -- 1. Exact origin match.
+    for i, m in ipairs(monitors) do
+        for j, r in ipairs(areas) do
+            if not used[j] and r.x == m.x and r.y == m.y then
+                matched[i], used[j] = r, true
+                break
+            end
+        end
+    end
+
+    -- 2. Nearby origin match (handles small DPI/taskbar drift).
+    for i, m in ipairs(monitors) do
+        if not matched[i] then
+            local bestJ, bestDist
+            for j, r in ipairs(areas) do
+                if not used[j] then
+                    local dx, dy = math.abs(r.x - m.x), math.abs(r.y - m.y)
+                    local dist = dx + dy
+                    if dx <= 64 and dy <= 64 and (not bestDist or dist < bestDist) then
+                        bestJ, bestDist = j, dist
+                    end
+                end
+            end
+            if bestJ then
+                matched[i], used[bestJ] = areas[bestJ], true
+            end
+        end
+    end
+
+    -- Anchor primary monitor in fresh snapshots before relative matching.
+    local primaryMon, primaryRm
+    for i, m in ipairs(monitors) do
+        if m.primary then
+            primaryMon = m
+            if matched[i] then
+                primaryRm = matched[i]
+            elseif not isStale and primaryArea and not used[1] then
+                matched[i], used[1] = primaryArea, true
+                primaryRm = primaryArea
+            end
+            break
+        end
+    end
+
+    -- 3. Relative-side + DPI-scaled dimension match for remaining monitors.
+    local rmRatio = (primaryMon and primaryRm and primaryMon.w > 0) and (primaryRm.w / primaryMon.w) or 1
+    local primaryDpi = (primaryMon and primaryMon.dpi and primaryMon.dpi > 0) and primaryMon.dpi or 100
+    while true do
+        local bestI, bestJ, bestScore
+        for i, m in ipairs(monitors) do
+            if not matched[i] then
+                local mDpi = (m.dpi and m.dpi > 0) and m.dpi or 100
+                local expW = m.w * rmRatio * (primaryDpi / mDpi)
+                local expH = m.h * rmRatio * (primaryDpi / mDpi)
+                for j, r in ipairs(areas) do
+                    if not used[j] then
+                        local sideOk = true
+                        if primaryMon and primaryRm and m ~= primaryMon then
+                            local mh, mv = sideOf(m, primaryMon)
+                            local rh, rv = sideOf(r, primaryRm)
+                            sideOk = (mh == rh and mv == rv)
+                        end
+                        if sideOk then
+                            local err = math.min(sizeError(r, m.w, m.h), sizeError(r, expW, expH))
+                            if err <= 0.25 then
+                                local posErr = 0
+                                if primaryMon and primaryRm and m ~= primaryMon then
+                                    posErr = math.abs((r.x - primaryRm.x) / math.max(primaryRm.w, 1) -
+                                            (m.x - primaryMon.x) / math.max(primaryMon.w, 1)) +
+                                        math.abs((r.y - primaryRm.y) / math.max(primaryRm.h, 1) -
+                                            (m.y - primaryMon.y) / math.max(primaryMon.h, 1))
+                                end
+                                local score = err * 1000 + posErr
+                                if not bestScore or score < bestScore then
+                                    bestI, bestJ, bestScore = i, j, score
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if not bestI then break end
+        matched[bestI], used[bestJ] = areas[bestJ], true
+    end
+    return matched
+end
+
 local function area()
     local source = SKIN:GetVariable('@')
     display = display or dofile(source .. 'DisplayState.lua')
     local monitors, updated, skins, stale = display.read(SKIN:GetVariable('MonitorSnapshotFile',source .. 'Cache/monitors.txt'))
+    local fromStale = false
     if stale then
-        -- Retain known display identities only for origins Rainmeter still
+        -- Retain known display identities only for monitors Rainmeter still
         -- reports as active. Manual placement can work during a helper restart.
-        for _, monitor in ipairs(stale) do
-            local bounds = availableAt(monitor.x,monitor.y)
+        local matched = matchMonitorAreas(stale, true)
+        for i, monitor in ipairs(stale) do
+            local bounds = matched[i]
             if bounds then
                 monitors = monitors or {}
                 monitor.x,monitor.y,monitor.w,monitor.h = bounds.x,bounds.y,bounds.w,bounds.h
                 monitors[#monitors + 1] = monitor
             end
         end
+        fromStale = monitors ~= nil
     end
     local previousRole = SKIN:GetVariable('LayoutDisplayRole', '')
     if fullscreen.active == nil then fullscreen.active = previousRole == 'laptop' end
     if monitors then
+        if not fromStale then
+            -- The helper detects fullscreen in physical pixels. Rainmeter can see a
+            -- smaller work area on a scaled monitor and clamps moves to that area.
+            local matched = matchMonitorAreas(monitors, false)
+            for i, monitor in ipairs(monitors) do
+                local bounds = matched[i]
+                if bounds then
+                    monitor.x, monitor.y, monitor.w, monitor.h = bounds.x, bounds.y, bounds.w, bounds.h
+                end
+            end
+        end
         local external, laptop, primary = display.roles(monitors,
             SKIN:GetVariable('LayoutExternalId',''):upper(), SKIN:GetVariable('LayoutLaptopId',''):upper())
-        local occupied = display.stabilize(fullscreen, external, updated)
-        local mode = SKIN:GetVariable('LayoutPlacement','auto')
+        local occupied = display.stabilize(fullscreen, external, updated, num('LayoutMoveOnMaximized', 0) == 1)
+        local mode = (SKIN:GetVariable('LayoutPlacement','auto') or 'auto'):lower()
         local selected
         if mode == 'laptop' then selected = laptop or external
         elseif mode == 'external' then selected = external or laptop
         elseif occupied then selected = laptop or external
         else selected = external or laptop end
         selected = selected or primary
-        -- The helper detects fullscreen in physical pixels. Rainmeter can see a
-        -- smaller work area on a scaled monitor and clamps moves to that area.
-        local bounds = availableAt(selected.x, selected.y)
-        if bounds then selected.x, selected.y, selected.w, selected.h = bounds.x, bounds.y, bounds.w, bounds.h end
         return selected, skins
     end
 

@@ -139,8 +139,10 @@ function RunNetworkTests(root, scratch)
     check(vars.NetPingText == 'Unavailable', 'Missing ping callback left a stale latency visible')
     values.measurePing = 25
     PingFinished()
+    check(vars.NetPingText == '25 ms', 'PingFinished did not apply immediately before Update()')
+    local tipBefore = vars.NetPingTooltip
     Update()
-    check(vars.NetPingText == '25 ms', 'Ping did not recover after failure')
+    check(vars.NetPingText == '25 ms' and vars.NetPingTooltip == tipBefore, 'Ping did not recover after failure or changed state on Update')
     check(options.Rainmeter and options.Rainmeter.ContextTitle20 == 'Toggle traffic history (Off)' and
         options.Rainmeter.ContextTitle21 == 'Toggle ping monitoring (Off)' and
         options.Rainmeter.ContextTitle22 == 'Switch traffic scale (Auto)',
@@ -167,8 +169,11 @@ function RunNetworkTests(root, scratch)
     check(vars.NetIPv4Text=='Offline' and vars.NetIPv6State=='Offline','Disconnected network was shown as lookup failure')
     values.measureConnectivityV4=1
     Update()
-    failBoth(6)
-    check(vars.NetIPv6State=='No IPv6','IPv4-only connection was shown as offline')
+    local v6CmdsBefore = count('!CommandMeasure', 'measureIPv6Lookup', 'Update')
+    LookupFailed(6)
+    Update()
+    check(vars.NetIPv6State=='No IPv6' and count('!CommandMeasure', 'measureIPv6Lookup', 'Update') == v6CmdsBefore,
+        'IPv4-only connection did not fast-fail IPv6 without retrying fallback')
     failBoth(4)
     check(vars.NetIPv4Text=='Lookup failed','Public lookup failure implied an offline connection')
     print('PASS: Offline, IPv4-only and public lookup failure states remain distinct')

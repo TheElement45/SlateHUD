@@ -15,6 +15,9 @@ LaptopUiScale=0.95
 LayoutMonitor=0
 ; auto moves to the laptop during external fullscreen use.
 LayoutPlacement=auto
+; 1 = also move to the laptop when a maximized window covers the entire monitor (e.g. auto-hide taskbar).
+; Keeps Visualizer running; true fullscreen apps/F11/games still move and pause Visualizer.
+LayoutMoveOnMaximized=0
 ; Optional display identities from Cache/monitors.txt for setups with multiple external displays.
 LayoutExternalId=
 LayoutLaptopId=

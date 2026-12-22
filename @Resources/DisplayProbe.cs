@@ -128,7 +128,7 @@ static class DisplayProbe
         public MonitorInfo Info;
         public string Id, Role;
         public int Scale;
-        public bool Occupied;
+        public int Occupancy; // 0 = clear, 1 = fullscreen, 2 = maximized covering full bounds
     }
 
     static Path[] ActivePaths()
@@ -203,25 +203,57 @@ static class DisplayProbe
             Math.Abs(frame.Bottom - monitor.Bottom) <= edgeTolerance;
     }
 
-    static bool Fullscreen(IntPtr window, Rect monitor, string cls, bool hasWindowRect, Rect windowRect, bool cloakedKnown, bool isCloaked)
+    internal static bool WorkEqualsBounds(Rect work, Rect bounds)
     {
-        if (cls == "RainmeterMeterWindow" || IsShellClass(cls)) return false;
+        const int edgeTolerance = 2;
+        return Math.Abs(work.Left - bounds.Left) <= edgeTolerance &&
+            Math.Abs(work.Top - bounds.Top) <= edgeTolerance &&
+            Math.Abs(work.Right - bounds.Right) <= edgeTolerance &&
+            Math.Abs(work.Bottom - bounds.Bottom) <= edgeTolerance;
+    }
+
+    internal static int ClassifyFullscreenOccupancy(bool isZoomed, uint style, bool workMatchesBounds, bool coversMonitor, bool includeMaximized)
+    {
+        if (!coversMonitor) return 0;
         const uint framed = 0x00c40000; // WS_CAPTION | WS_THICKFRAME
-        if (IsZoomed(window) && (GetWindowStyle(window, -16) & framed) != 0) return false;
-        if (hasWindowRect && !CaptureCoversMonitor(windowRect, monitor)) return false;
+        if (isZoomed && (style & framed) != 0)
+        {
+            // Visible taskbar (work != bounds): covering full bounds means it also covered the taskbar.
+            if (!workMatchesBounds) return 1;
+            // Auto-hide taskbar (work == bounds): maximized apps also cover full bounds; emit 2 only when opted in.
+            return includeMaximized ? 2 : 0;
+        }
+        return 1;
+    }
+
+    internal static bool IsClickThroughOverlay(uint exStyle)
+    {
+        const uint layered = 0x00080000u;     // WS_EX_LAYERED
+        const uint transparent = 0x00000020u; // WS_EX_TRANSPARENT
+        return (exStyle & (layered | transparent)) == (layered | transparent);
+    }
+
+    static int Fullscreen(IntPtr window, Rect monitor, Rect work, string cls, bool hasWindowRect, Rect windowRect,
+        bool cloakedKnown, bool isCloaked, bool includeMaximized)
+    {
+        if (cls == "RainmeterMeterWindow" || IsShellClass(cls)) return 0;
+        if (hasWindowRect && !CaptureCoversMonitor(windowRect, monitor)) return 0;
+        if (IsClickThroughOverlay(GetWindowStyle(window, -20))) return 0;
         Rect frame;
         if (DwmGetWindowAttribute(window, 9, out frame, 16) != 0)
         {
             if (hasWindowRect) frame = windowRect;
-            else if (!GetWindowRect(window, out frame)) return false;
+            else if (!GetWindowRect(window, out frame)) return 0;
         }
-        if (!CoversMonitor(frame, monitor)) return false;
+        int occupancy = ClassifyFullscreenOccupancy(IsZoomed(window), GetWindowStyle(window, -16),
+            WorkEqualsBounds(work, monitor), CoversMonitor(frame, monitor), includeMaximized);
+        if (occupancy == 0) return 0;
         if (!cloakedKnown)
         {
             uint cloaked;
             isCloaked = DwmGetWindowAttribute(window, 14, out cloaked, 4) == 0 && cloaked != 0;
         }
-        return !isCloaked;
+        return isCloaked ? 0 : occupancy;
     }
 
     internal static bool IsCaptureOverlay(string cls, string processName)
@@ -284,7 +316,7 @@ static class DisplayProbe
         return visible;
     }
 
-    internal static string Snapshot(long updated, uint rainmeterPid, string suitePath)
+    internal static string Snapshot(long updated, uint rainmeterPid, string suitePath, bool includeMaximized = false)
     {
         IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4)); // Per-monitor aware V2.
         try
@@ -358,8 +390,13 @@ static class DisplayProbe
                     bool cloakedKnown, isCloaked;
                     if (CaptureOverlay(window, cls, display.Info.Bounds, hasWinRect, winRect, out cloakedKnown, out isCloaked, procNames))
                         capturing = true;
-                    else if (!display.Occupied)
-                        display.Occupied = Fullscreen(window, display.Info.Bounds, cls, hasWinRect, winRect, cloakedKnown, isCloaked);
+                    else if (display.Occupancy != 1)
+                    {
+                        int occ = Fullscreen(window, display.Info.Bounds, display.Info.Work, cls, hasWinRect, winRect,
+                            cloakedKnown, isCloaked, includeMaximized);
+                        if (occ == 1 || (occ == 2 && display.Occupancy == 0))
+                            display.Occupancy = occ;
+                    }
                 }
                 return true;
             }, IntPtr.Zero);
@@ -370,7 +407,7 @@ static class DisplayProbe
                 var area = display.Info.Work;
                 snapshot.AppendFormat(CultureInfo.InvariantCulture, "{0}\t{1}\t{2}\t{3}\t{4}\t{5}\t{6}\t{7}\t{8}\n",
                     display.Id, display.Role, display.Info.Flags & 1, display.Scale, area.Left, area.Top,
-                    area.Width, area.Height, valid && !capturing ? (display.Occupied ? "1" : "0") : "?");
+                    area.Width, area.Height, valid && !capturing ? display.Occupancy.ToString(CultureInfo.InvariantCulture) : "?");
             }
             if (valid && rainmeterPid != 0)
             {

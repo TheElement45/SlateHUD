@@ -12,8 +12,27 @@ local hoverStep = 0
 local animPowerOk, animPowerCheckedAt = nil, -100
 local cachedAccentRgb, cachedColorSecondary, cachedColorAccent = nil, nil, nil
 local lastScanError, lastHeightLimit = '', nil
-local function option(meter,key,value) SKIN:Bang('!SetOption',meter,key,tostring(value)) end
-local function show(group,visible) SKIN:Bang(visible and '!ShowMeterGroup' or '!HideMeterGroup',group) end
+local optCache, groupCache, meterCache = {}, {}, {}
+local coldTiles = true
+local function option(meter,key,value)
+    value = tostring(value)
+    local id = meter .. ':' .. key
+    if optCache[id] == value then return end
+    optCache[id] = value
+    SKIN:Bang('!SetOption',meter,key,value)
+end
+local function show(group,visible)
+    visible = not not visible
+    if groupCache[group] == visible then return end
+    groupCache[group] = visible
+    SKIN:Bang(visible and '!ShowMeterGroup' or '!HideMeterGroup',group)
+end
+local function showMeter(meter,visible)
+    visible = not not visible
+    if meterCache[meter] == visible then return end
+    meterCache[meter] = visible
+    SKIN:Bang(visible and '!ShowMeter' or '!HideMeter',meter)
+end
 local function num(name, default)
     local raw = SKIN:GetVariable(name, tostring(default))
     return tonumber(raw) or (SKIN.ParseFormula and SKIN:ParseFormula(SKIN:ReplaceVariables(raw))) or default
@@ -80,7 +99,7 @@ local function positionTile(slot,app,col,y,sx,sy,colorSecondary,nowUsed)
     option(prefix..'Label','Text',app.label)
     option(prefix..'Label','FontColor',colorSecondary)
     show(prefix,true)
-    if app.secondary=='' then SKIN:Bang('!HideMeter',prefix..'Profile') end
+    if app.secondary=='' then showMeter(prefix..'Profile',false) end
 end
 local function favoriteApps()
     local list = {}
@@ -166,9 +185,9 @@ function Render(initialHint)
         (showingHidden and '  Search hidden apps...' or '  Search apps...'))
     option('MeterSearch','FontColor',hasSearch and colorPrimary or colorMuted)
     option('MeterSearch','W',(hasSearch and 264 or 288)*scale)
-    SKIN:Bang(hasSearch and '!ShowMeter' or '!HideMeter','MeterClearSearch')
-    SKIN:Bang('!HideMeter','MeterEmptyFavorites')
-    SKIN:Bang('!HideMeter','MeterEmpty')
+    showMeter('MeterClearSearch',hasSearch)
+    showMeter('MeterEmptyFavorites',false)
+    showMeter('MeterEmpty',false)
     local y=gridY
     if not filtering and not compactFavorites then
         for i,app in ipairs(favorites) do
@@ -177,7 +196,7 @@ function Render(initialHint)
         end
         if #favorites==0 then
             at('MeterEmptyFavorites',24,y+8,sx,sy); option('MeterEmptyFavorites','Text','No favorites yet. Right-click an app below to pin it.')
-            SKIN:Bang('!ShowMeter','MeterEmptyFavorites')
+            showMeter('MeterEmptyFavorites',true)
         end
         y=y+favRows*rowH+10
     end
@@ -188,7 +207,7 @@ function Render(initialHint)
         option(meter,'Text',(open==category and '- ' or '+ ')..category..'  '..#items)
         option(meter,'FontColor',open==category and colorAccent or colorSecondary)
         option(meter,'SolidColor',open==category and tint(32) or colorPill)
-        SKIN:Bang(filtering and '!HideMeter' or '!ShowMeter',meter)
+        showMeter(meter,not filtering)
         if not filtering and open==category then activeItems=items end
     end
     if not filtering then y=y+catHeight end
@@ -211,25 +230,32 @@ function Render(initialHint)
         if search~='' then message = 'No matching apps. Try another name or clear the search.'
         elseif showingHidden then message = 'No hidden apps.' end
         option('MeterEmpty','Text',message)
-        SKIN:Bang('!ShowMeter','MeterEmpty'); y=y+rowH+8
+        showMeter('MeterEmpty',true); y=y+rowH+8
     end
     for slot=1,maxTiles do
         if not nowUsed[slot] and lastUsedSlots[slot] ~= false then
             local prefix='AppTile'..slot
-            show(prefix,false)
-            -- Hidden meters must not retain the previous page's window bounds.
-            at(prefix..'Hit',25,gridY,sx,sy); at(prefix..'Icon',44,gridY+4,sx,sy)
-            at(prefix..'Label',60,gridY+40,sx,sy); at(prefix..'Profile',85,gridY+2,sx,sy)
-            setTileHit(prefix,'0,0,0,1')
-            option(prefix..'Label','FontColor',colorSecondary)
+            if coldTiles then
+                -- Tiles.inc initializes every pool slot with Hidden=1.
+                groupCache[prefix] = false
+                meterCache[prefix..'Profile'] = false
+            else
+                show(prefix,false)
+                -- Hidden meters must not retain the previous page's window bounds.
+                at(prefix..'Hit',25,gridY,sx,sy); at(prefix..'Icon',44,gridY+4,sx,sy)
+                at(prefix..'Label',60,gridY+40,sx,sy); at(prefix..'Profile',85,gridY+2,sx,sy)
+                setTileHit(prefix,'0,0,0,1')
+                option(prefix..'Label','FontColor',colorSecondary)
+            end
         end
     end
+    coldTiles = false
     lastUsedSlots = nowUsed
     for slot=1,maxTiles do if lastUsedSlots[slot] == nil then lastUsedSlots[slot] = false end end
     option('MeterFooter','Y',(y+4+sy)*scale); option('MeterHint','Y',(y+24+sy)*scale)
     for _,meter in ipairs({'MeterPrev','MeterPage','MeterNext'}) do
         option(meter,'Y',(y+4+sy)*scale)
-        SKIN:Bang(pageCount>1 and '!ShowMeter' or '!HideMeter',meter)
+        showMeter(meter,pageCount>1)
     end
     option('MeterPage','Text',page..' / '..pageCount)
     option('MeterPrev','FontColor',page>1 and colorSecondary or colorMuted)
@@ -244,6 +270,7 @@ function Setup()
     local raw=SKIN:GetVariable('UiScale','1')
     scale=tonumber(raw) or SKIN:ParseFormula(SKIN:ReplaceVariables(raw)) or 1
     lastUsedSlots = {}
+    optCache, groupCache, meterCache = {}, {}, {}
     store=dofile(SKIN:GetVariable('@')..'FileStore.lua')
     preferenceFile=SKIN:GetVariable('AppPreferencesFile',SKIN:GetVariable('CURRENTPATH')..'Preferences.txt')
     preferences={}
@@ -286,7 +313,7 @@ function Setup()
     if #apps==0 then initialHint='Add shortcuts to Desktop / Apps, then click REFRESH.'
     elseif warnings>0 then initialHint='Refreshed '..#apps..' apps; '..warnings..' icons use a fallback. All apps can still launch.' end
     Render(initialHint)
-    SKIN:Bang('!CommandMeasure','MeasureLayout','Apply()',SKIN:GetVariable('ROOTCONFIG','SlateHUD')..'\\System')
+    SKIN:Bang('!CommandMeasure','MeasureLayout','Update()',SKIN:GetVariable('ROOTCONFIG','SlateHUD')..'\\System')
 end
 function Toggle(category)
     if not validCategory(category) then return end

@@ -434,6 +434,20 @@ class HelperRegression
                 !DisplayProbe.CaptureCoversMonitor(work, monitor), "Spanning capture overlay or editor geometry failed");
             Check(DisplayProbe.CoversMonitor(monitor, monitor) && !DisplayProbe.CoversMonitor(work, monitor),
                 "Fullscreen geometry confused monitor bounds with work-area bounds");
+            Check(DisplayProbe.IsClickThroughOverlay(0x00080020u) &&
+                !DisplayProbe.IsClickThroughOverlay(0x00080000u) &&
+                !DisplayProbe.IsClickThroughOverlay(0x00000020u) &&
+                !DisplayProbe.IsClickThroughOverlay(0u),
+                "Click-through overlay extended-style check failed");
+            Check(DisplayProbe.WorkEqualsBounds(monitor, monitor) && !DisplayProbe.WorkEqualsBounds(work, monitor),
+                "WorkEqualsBounds failed to distinguish auto-hide vs visible taskbar");
+            Check(DisplayProbe.ClassifyFullscreenOccupancy(true, 0x17CF0000u, false, true, false) == 1 &&
+                DisplayProbe.ClassifyFullscreenOccupancy(true, 0x17CF0000u, true, true, false) == 0 &&
+                DisplayProbe.ClassifyFullscreenOccupancy(true, 0x17CF0000u, true, true, true) == 2 &&
+                DisplayProbe.ClassifyFullscreenOccupancy(false, 0x17CF0000u, true, true, false) == 1 &&
+                DisplayProbe.ClassifyFullscreenOccupancy(true, 0x17000000u, true, true, false) == 1 &&
+                DisplayProbe.ClassifyFullscreenOccupancy(true, 0x17CF0000u, true, false, true) == 0,
+                "ClassifyFullscreenOccupancy misclassified fullscreen or maximized window");
             string monitors = DisplayProbe.Snapshot(100, (uint)Process.GetCurrentProcess().Id, @"C:\Suite\");
             Check(monitors == null || (monitors.StartsWith("UPDATED=100\n") && monitors.Contains("\t") && monitors.Contains("\nSKINS=1\n")),
                 "Malformed native display snapshot or missing skin inventory header");
@@ -1520,6 +1534,39 @@ class HelperRegression
             string sb = t2.Step(nowUnix, nowUnix - 12 * 3600L, nowLocal, 50u, nowUnix - 100L, disk1, net1, 1.0);
             Check(sb.Contains("DAY_DISK_R=111") && sb.Contains("DAY_DISK_W=222"),
                 "Pre-rollover boot dragged prior-day raw bytes into today on migration: " + sb);
+
+            // deferFlush publishes initial snapshot without synchronous disk writes until FlushPendingIfNeeded().
+            string dir3 = Path.Combine(dir, "deferred");
+            Directory.CreateDirectory(dir3);
+            var t3 = new SlateHUDHelper.UsageTracker(dir3, dir3, 4);
+            string sd = t3.Step(nowUnix, bootUnix, nowLocal, 100u, nowUnix - 3000L, disk1, net1, 1.0, true);
+            Check(sd.Contains("DAY_DISK_W=10000") && t3.HasPendingFlush && !File.Exists(Path.Combine(dir3, "usage-state.txt")),
+                "deferFlush wrote usage-state.txt synchronously or missed pending flag");
+            t3.FlushPendingIfNeeded();
+            Check(!t3.HasPendingFlush && File.Exists(Path.Combine(dir3, "usage-state.txt")),
+                "FlushPendingIfNeeded did not persist deferred usage state");
+
+            // Unified INI config cache reads all settings and invalidates on UserSettings.inc change.
+            string cfgDir = Path.Combine(dir, "cfg");
+            Directory.CreateDirectory(cfgDir);
+            File.WriteAllText(Path.Combine(cfgDir, "Variables.inc"), "[Variables]\nDailyResetHour=4\nLayoutMoveOnMaximized=0\nSysLhmEnabled=0\n");
+            File.WriteAllText(Path.Combine(cfgDir, "UserSettings.inc"), "[Variables]\nDailyResetHour=6\nLayoutMoveOnMaximized=1\nSysLhmEnabled=1\n");
+            SlateHUDHelper.ResetConfigCacheForTest();
+            bool cfgChanged;
+            var tc1 = SlateHUDHelper.GetTelemetryConfig(cfgDir, out cfgChanged);
+            Check(!cfgChanged && tc1.ExternalEnabled && SlateHUDHelper.GetDailyResetHour(cfgDir) == 6 &&
+                SlateHUDHelper.GetLayoutMoveOnMaximized(cfgDir),
+                "Unified INI config cache did not read initial merged settings");
+            File.WriteAllText(Path.Combine(cfgDir, "UserSettings.inc"), "[Variables]\nDailyResetHour=3\nLayoutMoveOnMaximized=0\nSysLhmEnabled=0\nSysSensorProvider=nvml\n");
+            var tc2 = SlateHUDHelper.GetTelemetryConfig(cfgDir, out cfgChanged);
+            Check(cfgChanged && !tc2.ExternalEnabled && tc2.Provider == "nvml" &&
+                SlateHUDHelper.GetDailyResetHour(cfgDir) == 3 && !SlateHUDHelper.GetLayoutMoveOnMaximized(cfgDir),
+                "Unified INI config cache did not invalidate on UserSettings.inc update");
+
+            // Fast SHM telemetry helper must return cleanly without invoking LHM HTTP/WMI.
+            var fastOutcome = SlateHUDHelper.TryReadFastExternalTelemetry(
+                new SlateHUDHelper.TelemetryConfig { Provider = "lhm", ExternalEnabled = true }, true, nowUnix);
+            Check(!fastOutcome.LhmTried, "TryReadFastExternalTelemetry unexpectedly invoked LHM");
         }
         finally
         {

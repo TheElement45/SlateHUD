@@ -261,7 +261,7 @@ partial class SlateHUDHelper
                         if (refresh.WaitOne(0)) InvalidateArtwork();
                         if (mgr == null) mgr = await AsTask(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
                         TrackManagerEvents(mgr);
-                        string media = await BuildMediaStatus(mgr);
+                        string media = await BuildMediaStatus(mgr, lastMedia == null);
                         connected = (media == lastMedia && (ShouldSkipDiskForStream(mediaPath) || File.Exists(mediaPath))) || WriteFast(mediaPath, media);
                         if (connected) lastMedia = media;
                     }
@@ -551,7 +551,12 @@ partial class SlateHUDHelper
     }
 
     // Same line format the NowPlaying skin has always parsed.
-    static async Task<string> BuildMediaStatus(GlobalSystemMediaTransportControlsSessionManager mgr)
+    static Task<string> BuildMediaStatus(GlobalSystemMediaTransportControlsSessionManager mgr)
+    {
+        return BuildMediaStatus(mgr, false);
+    }
+
+    static async Task<string> BuildMediaStatus(GlobalSystemMediaTransportControlsSessionManager mgr, bool deferCoverRead)
     {
         if (mgr == null) return NoTrack;
         PlayerPreference pref = ReadCachedPlayerPreference(CacheDir);
@@ -635,7 +640,93 @@ partial class SlateHUDHelper
         }
 
         bool smtcHighResSquare = false;
-        if (shouldCheckCover && props != null && title != "No Track Playing")
+        bool deferredCoverStarted = false;
+        if (deferCoverRead && shouldCheckCover && needSmtcRead && props != null && props.Thumbnail != null && title != "No Track Playing")
+        {
+            deferredCoverStarted = true;
+            var thumbRef = props.Thumbnail;
+            int reqGen = smtcRequestGen;
+            string reqTrackKey = trackKey;
+            bool reqIsBrowser = isBrowser;
+            DateTime reqCoverTime = coverTime;
+            string reqTitle = title;
+            string reqArtist = artist;
+            Task.Run(async () =>
+            {
+                try
+                {
+                    byte[] smtcBytes = await ReadCoverBytes(thumbRef);
+                    string publishedPath = null;
+                    string smtcHash = null;
+                    string smtcAccent = "";
+                    bool highResSquare = false;
+                    bool unchangedValidCover = false;
+                    if (smtcBytes != null && smtcBytes.Length > 0)
+                    {
+                        smtcHash = HashBytes(smtcBytes);
+                        bool isStale;
+                        lock (artworkLock)
+                        {
+                            isStale = !string.IsNullOrEmpty(staleCoverHash) &&
+                                      string.Equals(smtcHash, staleCoverHash, StringComparison.OrdinalIgnoreCase);
+                            unchangedValidCover = !isStale &&
+                                                  !string.IsNullOrEmpty(activeCoverPath) &&
+                                                  string.Equals(smtcHash, lastCoverHash, StringComparison.OrdinalIgnoreCase);
+                        }
+                        if (!isStale && !unchangedValidCover)
+                        {
+                            publishedPath = PublishCover(CoverCacheDir, smtcBytes, smtcHash);
+                            if (!string.IsNullOrEmpty(publishedPath))
+                                AnalyzeCoverImage(smtcBytes, reqIsBrowser, out smtcAccent, out highResSquare);
+                        }
+                    }
+
+                    bool triggerOnlineAsync = false;
+                    lock (artworkLock)
+                    {
+                        if (reqGen == artworkGeneration && string.Equals(reqTrackKey, lastTrackKey, StringComparison.Ordinal))
+                        {
+                            if (reqTrackKey != onlineArtworkTrack || string.IsNullOrEmpty(activeCoverPath))
+                            {
+                                if (smtcBytes != null && smtcBytes.Length > 0)
+                                {
+                                    if (!string.IsNullOrEmpty(staleCoverHash) && string.Equals(smtcHash, staleCoverHash, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        activeCoverPath = "";
+                                        activeCoverAccent = "";
+                                    }
+                                    else if (!unchangedValidCover)
+                                    {
+                                        activeCoverPath = publishedPath ?? "";
+                                        activeCoverAccent = !string.IsNullOrEmpty(activeCoverPath) ? smtcAccent : "";
+                                        lastCoverHash = smtcHash;
+                                        staleCoverHash = "";
+                                        staleCoverSourceTrack = "";
+                                        if (reqIsBrowser && highResSquare && !string.IsNullOrEmpty(activeCoverPath))
+                                            onlineLookupKey = reqTrackKey;
+                                    }
+                                }
+                                else
+                                {
+                                    activeCoverPath = "";
+                                    activeCoverAccent = "";
+                                }
+                            }
+                            coverSchedule.Attempted(reqCoverTime);
+                            if ((string.IsNullOrEmpty(activeCoverPath) || reqIsBrowser) && reqTrackKey != onlineLookupKey)
+                            {
+                                onlineLookupKey = reqTrackKey;
+                                triggerOnlineAsync = true;
+                            }
+                        }
+                    }
+                    if (triggerOnlineAsync) TriggerOnlineArtworkLookup(reqTitle, reqArtist, reqTrackKey);
+                    SignalMediaWake(MediaWakeName);
+                }
+                catch { }
+            });
+        }
+        else if (shouldCheckCover && props != null && title != "No Track Playing")
         {
             byte[] smtcBytes = needSmtcRead ? await ReadCoverBytes(props.Thumbnail) : null;
             string publishedPath = null;
@@ -707,7 +798,7 @@ partial class SlateHUDHelper
         string accentResult;
         lock (artworkLock)
         {
-            if (title != "No Track Playing" && (string.IsNullOrEmpty(activeCoverPath) || isBrowser) && trackKey != onlineLookupKey)
+            if (!deferredCoverStarted && title != "No Track Playing" && (string.IsNullOrEmpty(activeCoverPath) || isBrowser) && trackKey != onlineLookupKey)
             {
                 onlineLookupKey = trackKey;
                 triggerOnline = true;

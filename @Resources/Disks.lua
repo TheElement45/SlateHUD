@@ -8,7 +8,7 @@ local CSV_HEADER = 'Date,ReadBytes,WriteBytes,ReadGiB,WriteGiB'
 local DAYS_IN_MONTH = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
 local DRIVE_SUFFIXES = {'C', 'D', 'E'}
 local SEVERITY_COLORS = {missing = '#ColorMuted#', critical = '#ColorCrit#', warning = '#ColorWarn#', normal = '#colorText#'}
-local cachedUsageDay, cachedUsageHour, nextUsageDayCheck, lastTooltipAt = nil, nil, 0, nil
+local cachedUsageDay, cachedUsageHour, nextUsageDayCheck, lastTooltipAt, loadedAt = nil, nil, 0, nil, nil
 local driveTick, lastDriveKey, menuSynced = 0, nil, false
 local scriptDir = type(debug) == 'table' and debug.getinfo and (debug.getinfo(1, 'S').source:match('^@?(.*[/\\])') or '') or ''
 
@@ -282,9 +282,9 @@ function Initialize()
     cachedUsageDay, cachedUsageHour, nextUsageDayCheck, lastTooltipAt = nil, nil, 0, nil
     driveTick, lastDriveKey, menuSynced = 0, nil, false
     helperUsageLive, lastUsageRaw, lastUsageSnap, lastDrivesText = false, nil, nil, ''
-    sessionRead, sessionWrite = 0, 0
-    lastUsageSave = os.time()
-    loadDailyUsage()
+    sessionRead, sessionWrite, usageLoaded = 0, 0, false
+    loadedAt = os.time()
+    lastUsageSave = loadedAt
     contextMenu().syncSuite(SKIN, option)
     menuSynced = true
 end
@@ -345,6 +345,7 @@ end
 local function updateDiskIOUsage(binary, accumulate)
     if accumulate == nil then accumulate = true end
     local now = os.time()
+    loadedAt = loadedAt or now
     local snap = readHelperUsage(now)
     if snap then
         helperUsageLive = true
@@ -370,6 +371,11 @@ local function updateDiskIOUsage(binary, accumulate)
     end
     helperUsageLive = false
     lastDrivesText = ''
+    local customUsage = SKIN.GetVariable and SKIN:GetVariable('DiskUsageFile', '') or ''
+    local usageBridge = SKIN.GetMeasure and SKIN:GetMeasure('MeasureUsageBridge')
+    if customUsage == '' and usageBridge ~= nil and not usageLoaded and now - loadedAt < 3 then
+        return
+    end
     if not usageLoaded then
         loadDailyUsage()
         lastUsageSave = now

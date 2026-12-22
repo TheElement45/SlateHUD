@@ -27,6 +27,7 @@ function ParsePageFile(text, now)
 end
 
 local options, variables, ctxMenu, externalPendingUntil, swapMeasureDisabled = {}, {}, nil, nil, false
+local loadedAt, seenSnapshot = nil, false
 local lastGpuText, lastGpuStamp, lastBatteryPaused, lastSuitePlacement
 local lastNvml, lastNvmlReason, lastExtGpu, lastExtReason, lastPagefile
 local lastCpuTemp, lastCpuTempName, lastCpuSource, lastCpuPower, lastCpuPowerName, lastCpuPowerSource
@@ -406,13 +407,14 @@ end
 
 function Update()
     local now = os.time()
+    loadedAt = loadedAt or now
     local provider = normalizeProvider(SKIN:GetVariable('SysSensorProvider', 'auto'))
     local externalActive = (provider == 'hwinfo' or provider == 'afterburner' or provider == 'lhm') or
         (provider == 'auto' and trim(SKIN:GetVariable('SysLhmEnabled', '0')) == '1')
     local bridge = SKIN and SKIN.GetMeasure and SKIN:GetMeasure('MeasureGpuBridge')
     local text = bridge and bridge.GetStringValue and bridge:GetStringValue() or ''
+    local customPath = SKIN:GetVariable('GpuSnapshotFile', '')
     if text == '' then
-        local customPath = SKIN:GetVariable('GpuSnapshotFile', '')
         local source = SKIN:GetVariable('@', '')
         local file
         if customPath ~= '' then
@@ -425,6 +427,8 @@ function Update()
         text = file and file:read('*a') or ''
         if file then file:close() end
     end
+    if text ~= '' then seenSnapshot = true end
+    local coldStartGrace = (text == '' and not seenSnapshot and customPath == '' and bridge ~= nil and now - loadedAt < 3)
 
     local fresh = ensureSnapshotParsed(text, now)
     if SKIN.GetMeasure then
@@ -482,6 +486,8 @@ function Update()
         option('meterValueSWAP', 'Text', (pagefile.total > 0 and
             string.format('%.0f%% (%.1f / %.1f GB)', pagefile.pct, pagefile.used, pagefile.total) or '0% (0.0 / 0.0 GB)') .. alertSuffix(swapColor))
         applySeverity('SWAP', swapColor)
+    elseif coldStartGrace then
+        variable('PagefilePct', '-1')
     else
         if swapMeasureDisabled and SKIN and SKIN.Bang then
             swapMeasureDisabled = false
@@ -499,7 +505,14 @@ function Update()
         end
         option('meterValueSWAP', 'Text', '[measureSWAPPct:0]%' .. swapSuffix)
     end
-    updateGpu(fresh, provider, externalActive, now)
+    if not coldStartGrace then
+        updateGpu(fresh, provider, externalActive, now)
+    else
+        for _, name in ipairs({'meterValueGPU', 'meterValueVRAM'}) do
+            option(name, 'Text', 'Checking...')
+            option(name, 'FontColor', '#ColorMuted#')
+        end
+    end
     updateContextMenu(provider)
 
     return 0
