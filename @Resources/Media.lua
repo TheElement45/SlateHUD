@@ -216,6 +216,13 @@ local function syncVisualizerAccent()
     SKIN:Bang('!CommandMeasure', 'MeasureVisualState', "SetCoverAccent('" .. push .. "')", root .. '\\Visualizer')
 end
 
+local function contrastInk(rgbString)
+    local r, g, b = tostring(rgbString or ''):match('(%d+),%s*(%d+),%s*(%d+)')
+    if not r then return '16,15,13,255' end
+    local lum = 0.299 * tonumber(r) + 0.587 * tonumber(g) + 0.114 * tonumber(b)
+    return lum > 145 and '16,15,13,255' or '255,255,255,255'
+end
+
 local function applyArtBorder()
     local accent = activeAccentRgb()
     local stroke = '#CardStroke#'
@@ -225,7 +232,7 @@ local function applyArtBorder()
         stroke = accent .. ',120'
     end
     option('MeterAlbumArtBorder', 'Shape',
-        'Rectangle 0,0,(92*#UiScale#),(92*#UiScale#),(8*#UiScale#)| Fill Color 0,0,0,1 | StrokeWidth 1 | Stroke Color ' .. stroke)
+        'Rectangle 0,0,(68*#UiScale#),(68*#UiScale#),(8*#UiScale#)| Fill Color 0,0,0,1 | StrokeWidth 1 | Stroke Color ' .. stroke)
 end
 
 local function applyBackgroundStroke(compact)
@@ -237,9 +244,9 @@ local function applyBackgroundStroke(compact)
 end
 
 local function updateProgressShape()
-    local progPx = (currentProgress > 0) and math.max(4, math.floor(192 * currentProgress / 100 + 0.5)) or 0
+    local progPx = (currentProgress > 0) and math.max(4, math.floor(208 * currentProgress / 100 + 0.5)) or 0
     local barH = seekPulsing and 6 or 4
-    local trackY = seekPulsing and 4 or 5
+    local trackY = seekPulsing and 2 or 3
     local radius = seekPulsing and 3 or 2
     local barColor = '#ColorMuted#'
     if progPx == 0 then
@@ -250,16 +257,16 @@ local function updateProgressShape()
         barColor = accentRgba()
     end
     local knobColor = (seekHover and capabilities.seek and not seekPulsing) and '#ColorPrimary#' or '0,0,0,0'
-    local knobX = math.max(4, math.min(188, progPx))
+    local knobX = math.max(4, math.min(204, progPx))
 
     option('MeterProgressBar', 'Shape', string.format(
-        'Rectangle 0,(%d*#UiScale#),(192*#UiScale#),(%d*#UiScale#),(%d*#UiScale#)| Fill Color #BarBack# | StrokeWidth 0',
+        'Rectangle 0,(%d*#UiScale#),(208*#UiScale#),(%d*#UiScale#),(%d*#UiScale#)| Fill Color #BarBack# | StrokeWidth 0',
         trackY, barH, radius))
     option('MeterProgressBar', 'Shape2', string.format(
         'Rectangle 0,(%d*#UiScale#),(%d*#UiScale#),(%d*#UiScale#),(%d*#UiScale#)| Fill Color %s | StrokeWidth 0',
         trackY, progPx, barH, radius, barColor))
     option('MeterProgressBar', 'Shape3', string.format(
-        'Ellipse (%d*#UiScale#),(7*#UiScale#),(4*#UiScale#)| Fill Color %s | StrokeWidth 0',
+        'Ellipse (%d*#UiScale#),(5*#UiScale#),(4*#UiScale#)| Fill Color %s | StrokeWidth 0',
         knobX, knobColor))
 end
 
@@ -289,6 +296,8 @@ local function applyVolumeColors()
 end
 
 local function updateAudioPillMeters()
+    SKIN:Bang('!UpdateMeter', 'MeterSourceText')
+    SKIN:Bang('!UpdateMeter', 'MeterSourceIcon')
     SKIN:Bang('!UpdateMeter', 'MeterAudioPillBg')
     SKIN:Bang('!UpdateMeter', 'MeterAudioPillIcon')
     SKIN:Bang('!UpdateMeter', 'MeterAudioPillText')
@@ -334,10 +343,43 @@ local function currentHoverHint()
         if currentRepeat == 1 then return 'Repeat: Track' end
         if currentRepeat == 2 then return 'Repeat: All' end
         return 'Repeat: Off'
+    elseif hoverControl == 'source' then
+        if not connected then return 'Media helper is offline' end
+        if not active then return 'Click to open ' .. musicApp end
+        return 'Click: next player | Mid: lock | Icon: picker'
     elseif hoverControl == 'volume' then
         return 'Scroll: volume | Click: mute | Mid: switch'
     end
     return nil
+end
+
+local function updateSourceRow()
+    local hint = currentHoverHint()
+    if hint and not compactActive then
+        option('MeterSourceText', 'Text', hint)
+        option('MeterSourceText', 'FontColor', '#ColorSecondary#')
+        option('MeterSourceText', 'W', '(208*#UiScale#)')
+        show('MeterSourceIcon', false)
+    else
+        local label = ''
+        if not connected then
+            label = 'OFFLINE'
+        elseif active then
+            label = (currentSessionName ~= '' and currentSessionName or 'MEDIA') .. (currentLocked and ' [Locked]' or '')
+        else
+            label = 'NOW PLAYING'
+        end
+        option('MeterSourceText', 'Text', label)
+        option('MeterSourceText', 'FontColor', (not connected) and '#ColorWarn#' or '#ColorMuted#')
+        local showIcon = (not compactActive) and connected and (currentLocked or #currentSessions > 1)
+        option('MeterSourceText', 'W', showIcon and '(188*#UiScale#)' or '(208*#UiScale#)')
+        option('MeterSourceText', 'MouseActionCursor', (connected and active) and '1' or '0')
+        if showIcon then
+            option('MeterSourceIcon', 'Text', currentLocked and '[\\xE72E]' or '[\\xE8AB]')
+            option('MeterSourceIcon', 'FontColor', currentLocked and accentRgba() or '#ColorMuted#')
+        end
+        show('MeterSourceIcon', showIcon)
+    end
 end
 
 function SyncAudio()
@@ -382,6 +424,7 @@ function SyncAudio()
     end
 
     applyVolumeColors()
+    updateSourceRow()
 
     local accent = accentRgba()
     if errorMessage then
@@ -395,7 +438,7 @@ function SyncAudio()
         option('MeterAudioPillIcon', 'FontColor', '#ColorCrit#')
         option('MeterAudioPillSwitchIcon', 'FontColor', '#ColorCrit#')
         option('MeterAudioPillBg', 'Shape',
-            'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color #ColorCrit#')
+            'Rectangle 0,0,(288*#UiScale#),(20*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color #ColorCrit#')
     elseif pillHover then
         option('MeterAudioPillIcon', 'Text', pillIcon)
         option('MeterAudioPillText', 'Text', 'Click: switch output | Mid-click: mute')
@@ -403,56 +446,46 @@ function SyncAudio()
         option('MeterAudioPillIcon', 'FontColor', volUnavailable and '#ColorMuted#' or accent)
         option('MeterAudioPillSwitchIcon', 'FontColor', accent)
         option('MeterAudioPillBg', 'Shape',
-            'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color ' .. accent)
+            'Rectangle 0,0,(288*#UiScale#),(20*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color ' .. accent)
     else
-        local hint = currentHoverHint()
-        if hint then
-            option('MeterAudioPillIcon', 'Text', '[\\xE946]')
-            option('MeterAudioPillIcon', 'FontColor', '#ColorMuted#')
-            option('MeterAudioPillText', 'Text', hint)
-            option('MeterAudioPillText', 'FontColor', '#ColorSecondary#')
-            option('MeterAudioPillSwitchIcon', 'FontColor', '0,0,0,0')
-            option('MeterAudioPillBg', 'Shape',
-                'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color #ColorDivider#')
-        else
-            if device ~= lastAudioDevice then
-                lastAudioDevice = device
-                lastSafeDevice = SanitizeMediaText(device)
-            end
-            local pillText = hasAudioMeasure and (volUnavailable and 'No audio device' or lastSafeDevice) or '%1'
-            local txtColor = volUnavailable and '#ColorMuted#' or '#ColorSecondary#'
-            local iconColor = volUnavailable and '#ColorMuted#' or '#ColorSecondary#'
-            option('MeterAudioPillIcon', 'Text', pillIcon)
-            option('MeterAudioPillText', 'Text', pillText)
-            option('MeterAudioPillText', 'FontColor', txtColor)
-            option('MeterAudioPillIcon', 'FontColor', iconColor)
-            option('MeterAudioPillSwitchIcon', 'FontColor', '#ColorMuted#')
-            option('MeterAudioPillBg', 'Shape',
-                'Rectangle 0,0,(296*#UiScale#),(22*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color #ColorDivider#')
+        if device ~= lastAudioDevice then
+            lastAudioDevice = device
+            lastSafeDevice = SanitizeMediaText(device)
         end
+        local pillText = hasAudioMeasure and (volUnavailable and 'No audio device' or lastSafeDevice) or '%1'
+        local txtColor = volUnavailable and '#ColorMuted#' or '#ColorSecondary#'
+        local iconColor = volUnavailable and '#ColorMuted#' or '#ColorSecondary#'
+        option('MeterAudioPillIcon', 'Text', pillIcon)
+        option('MeterAudioPillText', 'Text', pillText)
+        option('MeterAudioPillText', 'FontColor', txtColor)
+        option('MeterAudioPillIcon', 'FontColor', iconColor)
+        option('MeterAudioPillSwitchIcon', 'FontColor', '#ColorMuted#')
+        option('MeterAudioPillBg', 'Shape',
+            'Rectangle 0,0,(288*#UiScale#),(20*#UiScale#),(6*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color #ColorDivider#')
     end
 end
 
 local function applyControlButtons()
     local accent = accentRgba()
     local playAccent = activeAccentRgb()
-    if not connected then
-        option('MeterPlayBg', 'Shape',
-            'Ellipse (12*#UiScale#),(12*#UiScale#),(12*#UiScale#)| Fill Color #ColorPill# | StrokeWidth 1 | Stroke Color #CardStroke#')
-    elseif playAccent then
-        option('MeterPlayBg', 'Shape',
-            'Ellipse (12*#UiScale#),(12*#UiScale#),(12*#UiScale#)| Fill Color ' .. playAccent .. ',42 | StrokeWidth 1 | Stroke Color ' .. playAccent .. ',120')
-    else
-        option('MeterPlayBg', 'Shape',
-            'Ellipse (12*#UiScale#),(12*#UiScale#),(12*#UiScale#)| Fill Color #ColorSwitchFill# | StrokeWidth 1 | Stroke Color #CardStroke#')
-    end
+    local playFill = (not connected) and '#ColorPill#' or accent
+    local playStroke = (not connected) and '| StrokeWidth 1 | Stroke Color #CardStroke#' or '| StrokeWidth 0'
+    local effectiveRgb = playAccent or getVar('ColorAccent', '245,190,45')
+    local playInk = (not connected) and '#ColorMuted#' or contrastInk(effectiveRgb)
+    option('MeterPlayBg', 'Shape',
+        'Ellipse (14*#UiScale#),(14*#UiScale#),(14*#UiScale#)| Fill Color ' .. playFill .. ' ' .. playStroke)
 
     for command, meter in pairs({prev = 'MeterPrevButton', playpause = 'MeterPlayPauseButton', next = 'MeterNextButton'}) do
         local available = connected and (active and capabilities[command] or command == 'playpause' and not active)
-        local color = available and (command == 'playpause' and accent or '#ColorPrimary#') or '#ColorMuted#'
+        local color
+        if command == 'playpause' then
+            color = available and playInk or '#ColorMuted#'
+        else
+            color = available and '#ColorPrimary#' or '#ColorMuted#'
+        end
         option(meter, 'FontColor', color)
         option(meter, 'MouseActionCursor', available and '1' or '0')
-        local hoverColor = command == 'playpause' and '#ColorPrimary#' or accent
+        local hoverColor = command == 'playpause' and playInk or accent
         local hoverHintBang = '[!CommandMeasure MeasureMedia "HoverControl(\'' .. command .. '\')"]'
         option(meter, 'MouseOverAction', available and
             ('[!SetOption ' .. meter .. ' FontColor "' .. hoverColor .. '"][!UpdateMeter ' .. meter .. ']' .. hoverHintBang .. '[!Redraw]') or
@@ -512,7 +545,7 @@ end
 local function syncContextMenu()
     local extras = mediaExtraMenuItems()
     for i = 1, #extras do
-        local slot = 19 + i
+        local slot = 12 + i
         if slot <= 25 then
             option('Rainmeter', 'ContextTitle' .. slot, extras[i][1])
             option('Rainmeter', 'ContextAction' .. slot, extras[i][2])
@@ -532,27 +565,28 @@ local function applyCardMode(musicAppName)
             show('MediaFull', false, true)
             show('MediaCompact', true, true)
             option('MeterPad', 'Y', '((#MediaCompactCardH#+#ActiveFrameH#-1)*#UiScale#)')
-            option('MeterVolIcon', 'Y', '((40+#CardShiftY#)*#UiScale#)')
-            option('MeterVolume', 'Y', '((40+#CardShiftY#)*#UiScale#)')
+            option('MeterVolIcon', 'Y', '((39+#CardShiftY#)*#UiScale#)')
+            option('MeterVolume', 'Y', '((39+#CardShiftY#)*#UiScale#)')
             option('MeterAudioPillBg', 'Y', '((62+#CardShiftY#)*#UiScale#)')
-            option('MeterAudioPillIcon', 'Y', '((73+#CardShiftY#)*#UiScale#)')
-            option('MeterAudioPillText', 'Y', '((73+#CardShiftY#)*#UiScale#)')
-            option('MeterAudioPillSwitchIcon', 'Y', '((73+#CardShiftY#)*#UiScale#)')
+            option('MeterAudioPillIcon', 'Y', '((72+#CardShiftY#)*#UiScale#)')
+            option('MeterAudioPillText', 'Y', '((72+#CardShiftY#)*#UiScale#)')
+            option('MeterAudioPillSwitchIcon', 'Y', '((72+#CardShiftY#)*#UiScale#)')
         else
             show('MediaCompact', false, true)
             show('MediaFull', true, true)
             visibility['MediaTimeline'] = nil
             visibility['MeterAlbumArt'] = nil
             visibility['MeterAlbumArtNote'] = nil
+            visibility['MeterSourceIcon'] = nil
             visibility['MeterShuffleButton'] = nil
             visibility['MeterRepeatButton'] = nil
             option('MeterPad', 'Y', '((#MediaCardH#+#ActiveFrameH#-1)*#UiScale#)')
-            option('MeterVolIcon', 'Y', '((106+#CardShiftY#)*#UiScale#)')
-            option('MeterVolume', 'Y', '((106+#CardShiftY#)*#UiScale#)')
-            option('MeterAudioPillBg', 'Y', '((125+#CardShiftY#)*#UiScale#)')
-            option('MeterAudioPillIcon', 'Y', '((136+#CardShiftY#)*#UiScale#)')
-            option('MeterAudioPillText', 'Y', '((136+#CardShiftY#)*#UiScale#)')
-            option('MeterAudioPillSwitchIcon', 'Y', '((136+#CardShiftY#)*#UiScale#)')
+            option('MeterVolIcon', 'Y', '((110+#CardShiftY#)*#UiScale#)')
+            option('MeterVolume', 'Y', '((110+#CardShiftY#)*#UiScale#)')
+            option('MeterAudioPillBg', 'Y', '((128+#CardShiftY#)*#UiScale#)')
+            option('MeterAudioPillIcon', 'Y', '((138+#CardShiftY#)*#UiScale#)')
+            option('MeterAudioPillText', 'Y', '((138+#CardShiftY#)*#UiScale#)')
+            option('MeterAudioPillSwitchIcon', 'Y', '((138+#CardShiftY#)*#UiScale#)')
         end
     end
 
@@ -707,8 +741,8 @@ function Update()
 
     local timeline = active and currentDurStr ~= '00:00'
     show('MediaTimeline', (not compact) and timeline, true)
-    option('MeterTrackTitle', 'Y', timeline and '((27+#CardShiftY#)*#UiScale#)' or '((36+#CardShiftY#)*#UiScale#)')
-    option('MeterArtistName', 'Y', timeline and '((47+#CardShiftY#)*#UiScale#)' or '((58+#CardShiftY#)*#UiScale#)')
+    option('MeterTrackTitle', 'Y', timeline and '((38+#CardShiftY#)*#UiScale#)' or '((46+#CardShiftY#)*#UiScale#)')
+    option('MeterArtistName', 'Y', timeline and '((56+#CardShiftY#)*#UiScale#)' or '((66+#CardShiftY#)*#UiScale#)')
 
     option('MeterSeekTarget', 'MouseActionCursor', capabilities.seek and '1' or '0')
     updateProgressShape()
@@ -860,7 +894,7 @@ function ResetHover()
     for _, meter in ipairs({
         'MeterProgressBar', 'MeterAlbumArtBorder', 'MeterVolume', 'MeterVolIcon',
         'MeterShuffleButton', 'MeterPrevButton', 'MeterPlayBg', 'MeterPlayPauseButton',
-        'MeterNextButton', 'MeterRepeatButton',
+        'MeterNextButton', 'MeterRepeatButton', 'MeterSourceText', 'MeterSourceIcon',
         'MeterAudioPillBg', 'MeterAudioPillIcon', 'MeterAudioPillText', 'MeterAudioPillSwitchIcon'
     }) do
         SKIN:Bang('!UpdateMeter', meter)

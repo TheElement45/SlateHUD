@@ -27,7 +27,7 @@ function ParsePageFile(text, now)
 end
 
 local options, variables, ctxMenu, externalPendingUntil, swapMeasureDisabled = {}, {}, nil, nil, false
-local loadedAt, seenSnapshot = nil, false
+local loadedAt, seenSnapshot, lastStyle = nil, nil, nil
 local lastGpuText, lastGpuStamp, lastBatteryPaused, lastSuitePlacement
 local lastNvml, lastNvmlReason, lastExtGpu, lastExtReason, lastPagefile
 local lastCpuTemp, lastCpuTempName, lastCpuSource, lastCpuPower, lastCpuPowerName, lastCpuPowerSource
@@ -130,12 +130,18 @@ function ParseCpuPower(text, now)
     return val, name, normalizeSource(srcRaw)
 end
 
-local function formatLoadDetails(tempC, powerW)
+local function formatLoadParts(tempC, powerW)
     local parts = {}
     if tempC then parts[#parts + 1] = string.format('%.0f[\\x00B0]C', tempC) end
     if powerW and powerW >= 0 then parts[#parts + 1] = string.format('%.0fW', powerW) end
     if #parts == 0 then return '' end
-    return ' (' .. table.concat(parts, ' [\\x00B7] ') .. ')'
+    return table.concat(parts, ' [\\x00B7] ')
+end
+
+local function formatLoadDetails(tempC, powerW)
+    local inner = formatLoadParts(tempC, powerW)
+    if inner == '' then return '' end
+    return ' (' .. inner .. ')'
 end
 
 function ParseExternalGpu(text, now)
@@ -212,8 +218,75 @@ local function alertSuffix(color)
     return ''
 end
 local function applySeverity(meter, color)
+    local barColor = color == '#colorText#' and '#colorBar#' or color
     option('meterValue' .. meter, 'FontColor', color)
-    option('meterBar' .. meter, 'BarColor', color == '#colorText#' and '#colorBar#' or color)
+    option('meterBar' .. meter, 'BarColor', barColor)
+    variable('BarFillColor' .. meter, barColor)
+end
+
+local function isModern()
+    return tostring(SKIN and SKIN.GetVariable and SKIN:GetVariable('StatCardStyle', 'modern') or 'modern'):lower() ~= 'classic'
+end
+
+local function setMetricSplit(name, primary, sub, fullW, tooltip)
+    option('meterValue' .. name, 'Text', primary)
+    option('meterValue' .. name, 'StringAlign', 'Right')
+    if sub and sub ~= '' then
+        option('meterValue' .. name, 'X', '((122+#CardShiftX#)*#UiScale#)')
+        option('meterValue' .. name, 'W', '(46*#UiScale#)')
+        option('meterSub' .. name, 'Text', sub)
+        option('meterSub' .. name, 'StringAlign', 'Right')
+        option('meterSub' .. name, 'Hidden', '0')
+    else
+        option('meterValue' .. name, 'X', '((212+#CardShiftX#)*#UiScale#)')
+        option('meterValue' .. name, 'W', fullW)
+        option('meterSub' .. name, 'Text', '')
+        option('meterSub' .. name, 'Hidden', '1')
+    end
+    if tooltip ~= nil then
+        option('meterValue' .. name, 'ToolTipText', tooltip)
+        option('meterSub' .. name, 'ToolTipText', tooltip)
+    end
+end
+
+local THEME_ITEMS = {
+    {'Default', 'Amber (Default)'},
+    {'CatppuccinMocha', 'Catppuccin Mocha'},
+    {'Cyberpunk', 'Cyberpunk'},
+    {'Daylight', 'Daylight'},
+    {'GruvboxDark', 'Gruvbox Dark'},
+    {'Monochrome', 'Monochrome Stealth'},
+    {'NordFrost', 'Nord Frost'},
+    {'TokyoNight', 'Tokyo Night'},
+    {'WindowsAccent', 'Windows Accent Sync'}
+}
+local function applyStyleLayout(modern)
+    if lastStyle == modern then return false end
+    lastStyle = modern
+    option('meterBtnStyle', 'Text', modern and '[\\xE8FD]' or '[\\xE80A]')
+    option('meterBtnStyle', 'ToolTipText', modern and 'Switch telemetry cards to Classic layout' or 'Switch telemetry cards to Modern layout')
+    local headerY = modern and 34 or 36
+    option('meterTitle', 'Y', '((' .. headerY .. '+#CardShiftY#)*#UiScale#)')
+    option('meterBtnTheme', 'Y', '((' .. headerY .. '+#CardShiftY#)*#UiScale#)')
+    option('meterBtnStyle', 'Y', '((' .. headerY .. '+#CardShiftY#)*#UiScale#)')
+    option('meterBtnTaskMgr', 'Y', '((' .. headerY .. '+#CardShiftY#)*#UiScale#)')
+    local rows = modern and {
+        {'CPU', 48, 62}, {'GPU', 70, 84},
+        {'VRAM', 112, 126}, {'RAM', 134, 148}, {'SWAP', 156, 170}
+    } or {
+        {'CPU', 54, 69}, {'GPU', 76, 91},
+        {'VRAM', 105, 120}, {'RAM', 127, 142}, {'SWAP', 149, 164}
+    }
+    for i = 1, #rows do
+        local r = rows[i]
+        option('meterLabel' .. r[1], 'Y', '((' .. r[2] .. '+#CardShiftY#)*#UiScale#)')
+        option('meterBar' .. r[1], 'Y', '((' .. r[3] .. '+#CardShiftY#)*#UiScale#)')
+        option('meterBarShape' .. r[1], 'Y', '((' .. r[3] .. '+#CardShiftY#)*#UiScale#)')
+    end
+    local divY = modern and 95 or 99
+    option('meterMemoryDivider', 'Shape', 'Line ((26+#CardShiftX#)*#UiScale#),((' .. divY .. '+#CardShiftY#)*#UiScale#),((212+#CardShiftX#)*#UiScale#),((' .. divY .. '+#CardShiftY#)*#UiScale#)| StrokeWidth 1 | Stroke Color #ColorDivider#')
+    option('meterMemSectionLabel', 'Hidden', modern and '0' or '1')
+    return true
 end
 
 local function contextMenu()
@@ -251,31 +324,39 @@ function ToggleLhm()
     SKIN:Bang('!Redraw')
 end
 
-local function applyGpu(data)
-    local details = formatLoadDetails(data.tempC >= 0 and data.tempC or nil, data.powerW >= 0 and data.powerW or nil)
+local function applyGpu(data, modern)
+    local detailInner = formatLoadParts(data.tempC >= 0 and data.tempC or nil, data.powerW >= 0 and data.powerW or nil)
     local color = severity(data.usage, 'WarnUsage', 'CritUsage')
     if data.tempC >= 0 then color = maxSeverity(color, severity(data.tempC, 'WarnTemp', 'CritTemp')) end
-    option('meterValueGPU', 'Text', string.format('%.0f%%', data.usage) .. details .. alertSuffix(color))
-    applySeverity('GPU', color)
-    local memory = 0
-    if data.usedMiB and data.totalMiB and data.totalMiB > 0 then
-        memory = data.usedMiB / data.totalMiB * 100
-        local memColor = severity(memory, 'WarnMem', 'CritMem')
-        option('meterValueVRAM', 'Text', string.format('%.0f%% (%.1f / %.1f GB)', memory, data.usedMiB / 1024, data.totalMiB / 1024) .. alertSuffix(memColor))
-        option('meterValueVRAM', 'ToolTipText', string.format('%.0f%% dedicated GPU memory used', memory))
-        applySeverity('VRAM', memColor)
-    else
-        option('meterValueVRAM', 'Text', 'Unavailable')
-        option('meterValueVRAM', 'FontColor', '#ColorMuted#')
-        option('meterValueVRAM', 'ToolTipText', 'GPU VRAM telemetry unavailable or unconfigured.')
-        option('meterBarVRAM', 'BarColor', '#ColorMuted#')
-    end
     local power = data.powerW >= 0 and string.format('%.0f W', data.powerW) or 'Unavailable'
     local fan = data.fan and (data.fanUnit == 'RPM' and string.format('%.0f RPM', data.fan) or string.format('%.0f%%', data.fan)) or 'Unavailable'
     local tooltip = data.provider ~= 'NVML'
         and ('Source: ' .. sourceDisplayName(data.provider) .. '#CRLF#GPU power: ' .. power .. '#CRLF#Fan: ' .. fan .. '#CRLF#Sample age: ' .. data.age .. ' s')
         or ('GPU power: ' .. power .. '#CRLF#Fan: ' .. fan .. '#CRLF#Sample age: ' .. data.age .. ' s')
-    option('meterValueGPU', 'ToolTipText', tooltip)
+    if modern then
+        setMetricSplit('GPU', string.format('%.0f%%', data.usage) .. alertSuffix(color), detailInner, '(148*#UiScale#)', tooltip)
+    else
+        local details = detailInner ~= '' and (' (' .. detailInner .. ')') or ''
+        setMetricSplit('GPU', string.format('%.0f%%', data.usage) .. details .. alertSuffix(color), nil, '(148*#UiScale#)', tooltip)
+    end
+    applySeverity('GPU', color)
+    local memory = 0
+    if data.usedMiB and data.totalMiB and data.totalMiB > 0 then
+        memory = data.usedMiB / data.totalMiB * 100
+        local memColor = severity(memory, 'WarnMem', 'CritMem')
+        local vTip = string.format('%.0f%% dedicated GPU memory used', memory)
+        if modern then
+            setMetricSplit('VRAM', string.format('%.0f%%', memory) .. alertSuffix(memColor), string.format('%.1f / %.1f GB', data.usedMiB / 1024, data.totalMiB / 1024), '(134*#UiScale#)', vTip)
+        else
+            setMetricSplit('VRAM', string.format('%.0f%% (%.1f / %.1f GB)', memory, data.usedMiB / 1024, data.totalMiB / 1024) .. alertSuffix(memColor), nil, '(134*#UiScale#)', vTip)
+        end
+        applySeverity('VRAM', memColor)
+    else
+        setMetricSplit('VRAM', 'Unavailable', nil, '(134*#UiScale#)', 'GPU VRAM telemetry unavailable or unconfigured.')
+        option('meterValueVRAM', 'FontColor', '#ColorMuted#')
+        option('meterBarVRAM', 'BarColor', '#ColorMuted#')
+        variable('BarFillColorVRAM', '#ColorMuted#')
+    end
     variable('GpuUsage', data.usage)
     variable('GpuMemoryPct', memory)
     option('meterHistory', 'MeasureName2', 'measureGPU')
@@ -283,12 +364,8 @@ local function applyGpu(data)
     option('meterHistoryLabel', 'Text', 'Recent load (CPU / GPU)')
 end
 
-local function updateContextMenu(provider)
-    local placement = SKIN:GetVariable('LayoutPlacement', '')
-    if lastSuitePlacement ~= placement then
-        lastSuitePlacement = placement
-        contextMenu().syncSuite(SKIN, option)
-    end
+local function systemExtraMenuItems(provider)
+    provider = provider or normalizeProvider(SKIN:GetVariable('SysSensorProvider', 'auto'))
     local hist = SKIN:GetVariable('SysHistory', '0') == '1' and 'On' or 'Off'
     local anim = SKIN:GetVariable('UiAnimations', '0') == '1' and 'On' or 'Off'
     local ext = trim(SKIN:GetVariable('SysLhmEnabled', '0')) == '1' and 'On' or 'Off'
@@ -297,13 +374,59 @@ local function updateContextMenu(provider)
     elseif provider == 'afterburner' then provLabel = 'Afterburner'
     elseif provider == 'lhm' then provLabel = 'LHM'
     elseif provider == 'nvml' then provLabel = 'NVML' end
-    option('Rainmeter', 'ContextTitle20', 'Toggle CPU/GPU history (' .. hist .. ')')
-    option('Rainmeter', 'ContextTitle21', 'Toggle UI animations (' .. anim .. ')')
-    option('Rainmeter', 'ContextTitle22', 'Toggle external sensors (' .. ext .. ')')
-    option('Rainmeter', 'ContextTitle23', 'Sensor priority: ' .. provLabel)
+    return {
+        {'Toggle CPU/GPU history (' .. hist .. ')', '[!CommandMeasure measureSystem "ToggleHistory()"]'},
+        {'Toggle UI animations (' .. anim .. ')', '[!CommandMeasure measureSystem "ToggleAnimations()"]'},
+        {'Toggle external sensors (' .. ext .. ')', '[!CommandMeasure measureSystem "ToggleLhm()"]'},
+        {'Sensor priority: ' .. provLabel, '[!CommandMeasure measureSystem "CycleSensorProvider()"]'}
+    }
 end
 
-local function updateGpu(fresh, provider, externalActive, now)
+local function updateContextMenu(provider)
+    local placement = SKIN:GetVariable('LayoutPlacement', '')
+    if lastSuitePlacement ~= placement then
+        lastSuitePlacement = placement
+        contextMenu().syncSuite(SKIN, option)
+    end
+    local extras = systemExtraMenuItems(provider)
+    for i = 1, #extras do
+        option('Rainmeter', 'ContextTitle' .. tostring(12 + i), extras[i][1])
+    end
+end
+
+function SuiteMenu()
+    local cm = contextMenu()
+    if cm and cm.openSuite then
+        cm.openSuite(SKIN, systemExtraMenuItems())
+    end
+end
+
+function OpenThemeMenu()
+    local cm = contextMenu()
+    if not cm or not cm.openCustom then return end
+    local current = SKIN:GetVariable('CurrentTheme', 'Default')
+    local items = {}
+    for i = 1, #THEME_ITEMS do
+        local id, name = THEME_ITEMS[i][1], THEME_ITEMS[i][2]
+        local label = current == id and ('* ' .. name) or name
+        items[#items + 1] = {label, '[!CommandMeasure measureSystem "SetTheme(\'' .. id .. '\')"]'}
+    end
+    cm.openCustom(SKIN, items)
+end
+
+function SetTheme(themeId)
+    local valid = false
+    for i = 1, #THEME_ITEMS do
+        if THEME_ITEMS[i][1] == themeId then valid = true; break end
+    end
+    if not valid then return end
+    SKIN:Bang('!WriteKeyValue', 'Variables', 'CurrentTheme', themeId, userSettingsPath())
+    SKIN:Bang('!SetVariable', 'CurrentTheme', themeId)
+    SKIN:Bang('!Delay', '100')
+    SKIN:Bang('!RefreshGroup', 'SlateHUD')
+end
+
+local function updateGpu(fresh, provider, externalActive, now, modern)
     local gpuData, reason = nil, nil
     if provider == 'auto' or provider == 'nvml' then
         if fresh and lastNvml then
@@ -329,19 +452,19 @@ local function updateGpu(fresh, provider, externalActive, now)
     end
     if gpuData then
         externalPendingUntil = nil
-        applyGpu(gpuData)
+        applyGpu(gpuData, modern)
         return
     end
     if (provider == 'auto' or provider == 'nvml') and fresh and lastBatteryPaused then
         externalPendingUntil = nil
-        option('meterValueGPU', 'Text', 'Paused (battery)')
-        option('meterValueVRAM', 'Text', 'Paused')
         local pausedHint = 'NVML GPU polling paused on battery to let laptop dGPUs sleep.#CRLF#Set SysGpuBatterySaver=0 in UserSettings.inc to always poll.'
-        for _, name in ipairs({'meterValueGPU', 'meterValueVRAM'}) do
-            option(name, 'FontColor', '#ColorMuted#')
-            option(name, 'ToolTipText', pausedHint)
+        setMetricSplit('GPU', 'Paused (battery)', nil, '(148*#UiScale#)', pausedHint)
+        setMetricSplit('VRAM', 'Paused', nil, '(134*#UiScale#)', pausedHint)
+        for _, name in ipairs({'meterValueGPU', 'meterValueVRAM'}) do option(name, 'FontColor', '#ColorMuted#') end
+        for _, name in ipairs({'GPU', 'VRAM'}) do
+            option('meterBar' .. name, 'BarColor', '#ColorMuted#')
+            variable('BarFillColor' .. name, '#ColorMuted#')
         end
-        for _, name in ipairs({'meterBarGPU', 'meterBarVRAM'}) do option(name, 'BarColor', '#ColorMuted#') end
         option('meterHistory', 'MeasureName2', '')
         option('meterHistory', 'LineColor2', '0,0,0,0')
         option('meterHistoryLabel', 'Text', 'Recent load (CPU / GPU paused)')
@@ -352,11 +475,10 @@ local function updateGpu(fresh, provider, externalActive, now)
     if (provider == 'hwinfo' or provider == 'afterburner' or provider == 'lhm') and
         externalPendingUntil and now <= externalPendingUntil and fresh then
         local waitName = provider == 'hwinfo' and 'HWiNFO' or (provider == 'afterburner' and 'MSI Afterburner' or 'LibreHardwareMonitor')
-        for _, name in ipairs({'meterValueGPU', 'meterValueVRAM'}) do
-            option(name, 'Text', 'Checking...')
-            option(name, 'FontColor', '#ColorMuted#')
-            option(name, 'ToolTipText', 'Waiting for ' .. waitName .. ' sample...')
-        end
+        local waitTip = 'Waiting for ' .. waitName .. ' sample...'
+        setMetricSplit('GPU', 'Checking...', nil, '(148*#UiScale#)', waitTip)
+        setMetricSplit('VRAM', 'Checking...', nil, '(134*#UiScale#)', waitTip)
+        for _, name in ipairs({'meterValueGPU', 'meterValueVRAM'}) do option(name, 'FontColor', '#ColorMuted#') end
         return
     end
     externalPendingUntil = nil
@@ -365,17 +487,44 @@ local function updateGpu(fresh, provider, externalActive, now)
     elseif provider == 'afterburner' then suffix = '. Run MSI Afterburner with GPU graphs enabled.'
     elseif provider == 'lhm' then suffix = '. Enable LibreHardwareMonitor (WMI or HTTP server).' end
     local hint = (reason or 'GPU unavailable') .. suffix
-    for _, name in ipairs({'meterValueGPU', 'meterValueVRAM'}) do
-        option(name, 'Text', 'Unavailable')
-        option(name, 'FontColor', '#ColorMuted#')
-        option(name, 'ToolTipText', hint)
+    setMetricSplit('GPU', 'Unavailable', nil, '(148*#UiScale#)', hint)
+    setMetricSplit('VRAM', 'Unavailable', nil, '(134*#UiScale#)', hint)
+    for _, name in ipairs({'meterValueGPU', 'meterValueVRAM'}) do option(name, 'FontColor', '#ColorMuted#') end
+    for _, name in ipairs({'GPU', 'VRAM'}) do
+        option('meterBar' .. name, 'BarColor', '#ColorMuted#')
+        variable('BarFillColor' .. name, '#ColorMuted#')
     end
-    for _, name in ipairs({'meterBarGPU', 'meterBarVRAM'}) do option(name, 'BarColor', '#ColorMuted#') end
     option('meterHistory', 'MeasureName2', '')
     option('meterHistory', 'LineColor2', '0,0,0,0')
     option('meterHistoryLabel', 'Text', 'Recent load (CPU / GPU unavailable)')
     variable('GpuUsage', 0)
     variable('GpuMemoryPct', 0)
+end
+
+function ApplyStyle()
+    lastStyle = nil
+    Update()
+    SKIN:Bang('!UpdateMeter', '*')
+    SKIN:Bang('!Redraw')
+end
+
+function ToggleStyle()
+    local nextStyle = isModern() and 'classic' or 'modern'
+    SKIN:Bang('!WriteKeyValue', 'Variables', 'StatCardStyle', nextStyle, userSettingsPath())
+    SKIN:Bang('!SetVariable', 'StatCardStyle', nextStyle)
+    ApplyStyle()
+    local rootCfg = SKIN:GetVariable('ROOTCONFIG', 'SlateHUD')
+    if rootCfg and rootCfg ~= '' then
+        for _, target in ipairs({
+            {'\\Disks', 'MeasureDriveStatus'},
+            {'\\Network', 'measureNetwork'},
+            {'\\Battery', 'measureBatteryDisplay'}
+        }) do
+            local cfg = rootCfg .. target[1]
+            SKIN:Bang('!SetVariable', 'StatCardStyle', nextStyle, cfg)
+            SKIN:Bang('!CommandMeasure', target[2], 'ApplyStyle()', cfg)
+        end
+    end
 end
 
 function CycleSensorProvider()
@@ -408,6 +557,8 @@ end
 function Update()
     local now = os.time()
     loadedAt = loadedAt or now
+    local modern = isModern()
+    applyStyleLayout(modern)
     local provider = normalizeProvider(SKIN:GetVariable('SysSensorProvider', 'auto'))
     local externalActive = (provider == 'hwinfo' or provider == 'afterburner' or provider == 'lhm') or
         (provider == 'auto' and trim(SKIN:GetVariable('SysLhmEnabled', '0')) == '1')
@@ -448,30 +599,38 @@ function Update()
             local cpuColor = severity(cpuUsage, 'WarnUsage', 'CritUsage')
             if cpuTemp then cpuColor = maxSeverity(cpuColor, severity(cpuTemp, 'WarnTemp', 'CritTemp')) end
             if cpuTemp or cpuPower then
-                option('meterValueCPU', 'Text', string.format('%.0f%%', cpuUsage) .. formatLoadDetails(cpuTemp, cpuPower) .. alertSuffix(cpuColor))
                 local prefix = cpuSource == 'HWiNFO' and 'HWiNFO' or (cpuSource == 'Afterburner' and 'MSI Afterburner' or 'LHM')
                 local powerPrefix = cpuPowerSource == 'HWiNFO' and 'HWiNFO' or (cpuPowerSource == 'Afterburner' and 'MSI Afterburner' or 'LHM')
+                local tip
                 if cpuTemp and cpuPower then
                     local powerLine = string.format('CPU power: %.0f W (%s)', cpuPower, cpuPowerName)
                     if cpuPowerSource ~= cpuSource then
                         powerLine = powerLine .. ' [' .. powerPrefix .. ']'
                     end
-                    option('meterValueCPU', 'ToolTipText', string.format('%s: %s (%.0f[\\x00B0]C)#CRLF#%s', prefix, cpuTempName, cpuTemp, powerLine))
+                    tip = string.format('%s: %s (%.0f[\\x00B0]C)#CRLF#%s', prefix, cpuTempName, cpuTemp, powerLine)
                 elseif cpuTemp then
-                    option('meterValueCPU', 'ToolTipText', string.format('%s: %s (%.0f[\\x00B0]C)', prefix, cpuTempName, cpuTemp))
+                    tip = string.format('%s: %s (%.0f[\\x00B0]C)', prefix, cpuTempName, cpuTemp)
                 else
-                    option('meterValueCPU', 'ToolTipText', string.format('%s: %s (%.0f W)', powerPrefix, cpuPowerName, cpuPower))
+                    tip = string.format('%s: %s (%.0f W)', powerPrefix, cpuPowerName, cpuPower)
+                end
+                if modern then
+                    setMetricSplit('CPU', string.format('%.0f%%', cpuUsage) .. alertSuffix(cpuColor), formatLoadParts(cpuTemp, cpuPower), '(148*#UiScale#)', tip)
+                else
+                    setMetricSplit('CPU', string.format('%.0f%%', cpuUsage) .. formatLoadDetails(cpuTemp, cpuPower) .. alertSuffix(cpuColor), nil, '(148*#UiScale#)', tip)
                 end
             else
-                option('meterValueCPU', 'Text', '%1%' .. alertSuffix(cpuColor))
-                option('meterValueCPU', 'ToolTipText', '')
+                setMetricSplit('CPU', '%1%' .. alertSuffix(cpuColor), nil, '(148*#UiScale#)', '')
             end
             applySeverity('CPU', cpuColor)
         end
         local ramMeasure = SKIN:GetMeasure('measureRAMPct')
         if ramMeasure and ramMeasure.GetValue then
             local ramColor = severity(ramMeasure:GetValue(), 'WarnMem', 'CritMem')
-            option('meterValueRAM', 'Text', '[measureRAMPct:0]% ([measureRAMUsedGB:1] / [measureRAMTotalGB:1] GB)' .. alertSuffix(ramColor))
+            if modern then
+                setMetricSplit('RAM', '[measureRAMPct:0]%' .. alertSuffix(ramColor), '[measureRAMUsedGB:1] / [measureRAMTotalGB:1] GB', '(134*#UiScale#)')
+            else
+                setMetricSplit('RAM', '[measureRAMPct:0]% ([measureRAMUsedGB:1] / [measureRAMTotalGB:1] GB)' .. alertSuffix(ramColor), nil, '(134*#UiScale#)')
+            end
             applySeverity('RAM', ramColor)
         end
     end
@@ -483,8 +642,14 @@ function Update()
         end
         variable('PagefilePct', string.format('%.1f', pagefile.pct))
         local swapColor = severity(pagefile.pct, 'WarnMem', 'CritMem')
-        option('meterValueSWAP', 'Text', (pagefile.total > 0 and
-            string.format('%.0f%% (%.1f / %.1f GB)', pagefile.pct, pagefile.used, pagefile.total) or '0% (0.0 / 0.0 GB)') .. alertSuffix(swapColor))
+        if modern then
+            local pctStr = pagefile.total > 0 and string.format('%.0f%%', pagefile.pct) or '0%'
+            local subStr = pagefile.total > 0 and string.format('%.1f / %.1f GB', pagefile.used, pagefile.total) or '0.0 / 0.0 GB'
+            setMetricSplit('SWAP', pctStr .. alertSuffix(swapColor), subStr, '(130*#UiScale#)')
+        else
+            setMetricSplit('SWAP', (pagefile.total > 0 and
+                string.format('%.0f%% (%.1f / %.1f GB)', pagefile.pct, pagefile.used, pagefile.total) or '0% (0.0 / 0.0 GB)') .. alertSuffix(swapColor), nil, '(130*#UiScale#)')
+        end
         applySeverity('SWAP', swapColor)
     elseif coldStartGrace then
         variable('PagefilePct', '-1')
@@ -503,13 +668,14 @@ function Update()
                 applySeverity('SWAP', swapColor)
             end
         end
-        option('meterValueSWAP', 'Text', '[measureSWAPPct:0]%' .. swapSuffix)
+        setMetricSplit('SWAP', '[measureSWAPPct:0]%' .. swapSuffix, nil, '(130*#UiScale#)')
     end
     if not coldStartGrace then
-        updateGpu(fresh, provider, externalActive, now)
+        updateGpu(fresh, provider, externalActive, now, modern)
     else
+        setMetricSplit('GPU', 'Checking...', nil, '(148*#UiScale#)')
+        setMetricSplit('VRAM', 'Checking...', nil, '(134*#UiScale#)')
         for _, name in ipairs({'meterValueGPU', 'meterValueVRAM'}) do
-            option(name, 'Text', 'Checking...')
             option(name, 'FontColor', '#ColorMuted#')
         end
     end

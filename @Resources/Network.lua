@@ -14,7 +14,7 @@ local lastVpnDnsLabel, lastVpnDnsText, lastVpnDnsTooltip, lastVpnActive
 local lastNetRaw, lastNetCustomDns, lastIdentityAt, cachedVars = nil, nil, nil, {}
 local cachedUsageDay, cachedUsageHour, nextUsageDayCheck, loadedAt = nil, nil, 0, nil
 local DAYS_IN_MONTH = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
-local activeDnsRaw, activeDnsMode = '', ''
+local activeDnsRaw, activeDnsMode, lastStyle = '', '', nil
 local MAX_CUSTOM_DNS = 10
 local DNS_PRESETS = {
     {name = 'Automatic (DHCP)', mode = 'auto'},
@@ -422,7 +422,7 @@ local function syncContextMenu(skipSuite)
     if not skipSuite then contextMenu().syncSuite(SKIN, setOption) end
     local extras = networkExtraMenuItems()
     for i = 1, #extras do
-        setOption('Rainmeter', 'ContextTitle' .. tostring(19 + i), extras[i][1])
+        setOption('Rainmeter', 'ContextTitle' .. tostring(12 + i), extras[i][1])
     end
 end
 
@@ -657,6 +657,100 @@ local function syncTrafficScale(updateBars)
     end
 end
 
+local function isModern()
+    return tostring(SKIN and SKIN.GetVariable and SKIN:GetVariable('StatCardStyle', 'modern') or 'modern'):lower() ~= 'classic'
+end
+
+local function stylePos(x, y)
+    return '((' .. x .. '+#CardShiftX#)*#UiScale#)', '((' .. y .. '+#CardShiftY#)*#UiScale#)'
+end
+
+local function syncPingLayout(modern)
+    local pingOn = SKIN:GetVariable('NetPingEnabled', '0') == '1'
+    local hasJitter = modern and (SKIN:GetVariable('NetPingJitterShort', '') ~= '')
+    local pingText = cachedVars['NetPingText'] or SKIN:GetVariable('NetPingText', 'Checking...')
+    local suffix = lastJitterSuffix or ''
+    setOption('meterPingValue', 'X', hasJitter and '((184+#CardShiftX#)*#UiScale#)' or '((212+#CardShiftX#)*#UiScale#)')
+    setOption('meterPingValue', 'W', hasJitter and '(68*#UiScale#)' or '(96*#UiScale#)')
+    setOption('meterPingValue', 'Text', modern and pingText or (pingText .. suffix))
+    setOption('meterPingSub', 'Hidden', (pingOn and hasJitter) and '0' or '1')
+    setOption('meterPingValue', 'StringAlign', 'Right')
+    setOption('meterPingSub', 'StringAlign', 'Right')
+end
+
+local function syncDataDisplay(modern)
+    if modern then
+        local sess = cachedVars['NetDataSess'] or SKIN:GetVariable('NetDataSess', '0.0 MB')
+        setOption('meterDataValue', 'Text', sess)
+    else
+        local full = cachedVars['NetDataText'] or SKIN:GetVariable('NetDataText', '0.0 MB / 0.0 MB')
+        setOption('meterDataValue', 'Text', full)
+    end
+end
+
+local function applyStyleLayout(modern)
+    if lastStyle == modern then return false end
+    lastStyle = modern
+    setOption('meterConnSectionLabel', 'Hidden', modern and '0' or '1')
+
+    if modern then
+        local ux, uy = stylePos(26, 54)
+        setOption('meterUploadLabel', 'X', ux); setOption('meterUploadLabel', 'Y', uy)
+        setOption('meterUploadBar', 'Y', '((' .. 69 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterBarShapeUpload', 'Y', '((' .. 69 .. '+#CardShiftY#)*#UiScale#)')
+        local dx, dy = stylePos(26, 78)
+        setOption('meterDownloadLabel', 'X', dx); setOption('meterDownloadLabel', 'Y', dy)
+        setOption('meterDownloadBar', 'Y', '((' .. 93 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterBarShapeDownload', 'Y', '((' .. 93 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterSeperator', 'Shape', 'Line ((26+#CardShiftX#)*#UiScale#),((104+#CardShiftY#)*#UiScale#),((212+#CardShiftX#)*#UiScale#),((104+#CardShiftY#)*#UiScale#)| StrokeWidth 1 | Stroke Color #ColorDivider#')
+        setOption('meterIPLabel', 'Y', '((' .. 123 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterLANLabel', 'Y', '((' .. 138 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterIPv6Label', 'Y', '((' .. 153 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterVpnDnsLabel', 'Y', '((' .. 168 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterPingLabel', 'Y', '((' .. 183 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('MeasureDnsInput', 'Y', '((' .. 166 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterDataLabel', 'Y', '((188+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterDataTag', 'Y', '((190+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterDataValue', 'X', '((152+#CardShiftX#)*#UiScale#)')
+        setOption('meterDataValue', 'Y', '((188+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterDataValue', 'W', '(64*#UiScale#)')
+        syncDataDisplay(true)
+        setOption('meterSubData', 'Y', '((189+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterSubData', 'Hidden', '0')
+    else
+        setOption('meterIPLabel', 'Y', '((' .. 54 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterLANLabel', 'Y', '((' .. 69 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterIPv6Label', 'Y', '((' .. 84 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterVpnDnsLabel', 'Y', '((' .. 99 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterPingLabel', 'Y', '((' .. 114 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('MeasureDnsInput', 'Y', '((' .. 97 .. '+#CardShiftY#)*#UiScale#)')
+        setOption('meterSeperator', 'Shape', 'Line ((26+#CardShiftX#)*#UiScale#),((126+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#),((212+#CardShiftX#)*#UiScale#),((126+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)| StrokeWidth 1 | Stroke Color #ColorDivider#')
+        setOption('meterUploadLabel', 'Y', '((133+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterUploadBar', 'Y', '((148+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterBarShapeUpload', 'Y', '((148+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterDownloadLabel', 'Y', '((157+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterDownloadBar', 'Y', '((172+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterBarShapeDownload', 'Y', '((172+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterDataLabel', 'Y', '((183+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterDataTag', 'Y', '((185+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterDataValue', 'X', '((212+#CardShiftX#)*#UiScale#)')
+        setOption('meterDataValue', 'Y', '((183+15*#NetPingEnabled#+#CardShiftY#)*#UiScale#)')
+        setOption('meterDataValue', 'W', '(126*#UiScale#)')
+        syncDataDisplay(false)
+        setOption('meterSubData', 'Hidden', '1')
+    end
+    setOption('meterDataValue', 'StringAlign', 'Right')
+    setOption('meterSubData', 'StringAlign', 'Right')
+    syncPingLayout(modern)
+    return true
+end
+
+function ApplyStyle()
+    lastStyle = nil
+    applyStyleLayout(isModern())
+    render()
+end
+
 function Initialize()
     failures = {[4] = 0, [6] = 0}
     providers, selected, attempted, pending = {}, {}, {}, {}
@@ -677,14 +771,16 @@ function Initialize()
     helperUsageLive, lastUsageRaw, lastUsageSnap, usageLoaded = false, nil, nil, false
     cachedUsageDay, cachedUsageHour, nextUsageDayCheck = nil, nil, 0
     loadedAt = os.time()
-    activeDnsRaw, activeDnsMode = '', ''
+    activeDnsRaw, activeDnsMode, lastStyle = '', '', nil
     pingEnabled = SKIN:GetVariable('NetPingEnabled', '1') == '1'
     pingStarted = pingEnabled and os.time() or nil
     set('NetScaleText', SKIN:GetVariable('NetAutoScale', '1') == '1' and 'Auto' or 'Fixed')
     set('NetPingJitterSuffix', '')
+    set('NetPingJitterShort', '')
     local host = SKIN:GetVariable('NetPingHost', SKIN:GetVariable('pingHost', '1.1.1.1'))
     set('pingHost', host)
     set('NetPingTooltip', 'Latency to ' .. host .. ' | Click to switch target')
+    applyStyleLayout(isModern())
     syncContextMenu(true)
 end
 
@@ -752,6 +848,7 @@ function RefreshAll(networkChanged)
     set('NetIPv6State', 'Checking...')
     if pingEnabled then
         set('NetPingText', 'Checking...')
+        syncPingLayout(isModern())
         SKIN:Bang('!SetOption', 'meterPingValue', 'FontColor', SKIN:GetVariable('colorText'))
         pingReady, pingStarted = false, now
         -- Ping has no force-update command. A temporary one-tick rate makes the next
@@ -834,6 +931,8 @@ function CyclePingHost()
     pingSamples = {}
     lastJitterSuffix = ''
     set('NetPingJitterSuffix', '')
+    set('NetPingJitterShort', '')
+    syncPingLayout(isModern())
     set('NetPingTooltip', 'Latency to ' .. nextHost .. ' | Click to switch target')
     lastPingTooltip = 'Latency to ' .. nextHost .. ' | Click to switch target'
     SKIN:Bang('!SetOption', 'meterPingLabel', 'Text', 'Ping (' .. nextHost .. ')')
@@ -841,6 +940,7 @@ function CyclePingHost()
     syncContextMenu()
     if pingEnabled then
         set('NetPingText', 'Checking...')
+        syncPingLayout(isModern())
         SKIN:Bang('!SetOption', 'meterPingValue', 'FontColor', SKIN:GetVariable('colorText'))
         pingReady, pingStarted = false, os.time()
         SKIN:Bang('!SetOption', 'measurePing', 'UpdateRate', '1')
@@ -887,6 +987,9 @@ function ResetSessionData()
     local text = sessStr .. ' / ' .. dayStr
     lastDataText = text
     set('NetDataText', text)
+    set('NetDataSess', sessStr)
+    set('NetDataDay', dayStr)
+    syncDataDisplay(isModern())
     local tip = buildDataTooltip(binary)
     lastDataTooltip = tip
     set('NetDataTooltip', tip)
@@ -910,6 +1013,9 @@ function ResetDailyData()
     local text = zeroStr .. ' / ' .. zeroStr
     lastDataText = text
     set('NetDataText', text)
+    set('NetDataSess', zeroStr)
+    set('NetDataDay', zeroStr)
+    syncDataDisplay(isModern())
     local tip = buildDataTooltip(binary)
     lastDataTooltip = tip
     set('NetDataTooltip', tip)
@@ -983,6 +1089,9 @@ local function updateDataUsage(now)
     if textChanged then
         lastDataText = text
         set('NetDataText', text)
+        set('NetDataSess', sessStr)
+        set('NetDataDay', dayStr)
+        syncDataDisplay(isModern())
     end
     if textChanged or not lastDataTooltipAt or now - lastDataTooltipAt >= 15 or now < lastDataTooltipAt then
         lastDataTooltipAt = now
@@ -1109,9 +1218,12 @@ local function recordPingSample(ok, rtt)
     local jitter = deltaCount > 0 and math.floor((deltaSum / deltaCount) + 0.5) or nil
     local lossPct = total > 0 and math.floor((lost / total) * 100 + 0.5) or 0
     local suffix = jitter and (' [\\x00B7] [\\x00B1]' .. tostring(jitter)) or ''
+    local shortJitter = jitter and ('[\\x00B1]' .. tostring(jitter)) or ''
     if lastJitterSuffix ~= suffix then
         lastJitterSuffix = suffix
         set('NetPingJitterSuffix', suffix)
+        set('NetPingJitterShort', shortJitter)
+        syncPingLayout(isModern())
     end
     local host = SKIN:GetVariable('NetPingHost', SKIN:GetVariable('pingHost', '1.1.1.1'))
     local tip = 'Target: ' .. host ..
@@ -1144,6 +1256,7 @@ local function applyPingResult(now)
         recordPingSample(true, value)
     end
     set('NetPingText', pingText)
+    syncPingLayout(isModern())
     SKIN:Bang('!SetOption', 'meterPingValue', 'FontColor', SKIN:GetVariable(color))
     SKIN:Bang('!SetOption', 'measurePing', 'UpdateRate', '5')
     pingReady, pingStarted = false, now
@@ -1158,6 +1271,7 @@ end
 function Update()
     local now = os.time()
     loadedAt = loadedAt or now
+    applyStyleLayout(isModern())
     syncTrafficScale(false)
     updateDataUsage(now)
     updateVpnDns(now)
@@ -1196,6 +1310,7 @@ function Update()
         SKIN:Bang('!SetOption', 'meterPingValue', 'FontColor', SKIN:GetVariable('ColorCrit'))
         SKIN:Bang('!SetOption', 'measurePing', 'UpdateRate', '5')
         recordPingSample(false, 0)
+        syncPingLayout(isModern())
         pingStarted = nil
     end
     return 0

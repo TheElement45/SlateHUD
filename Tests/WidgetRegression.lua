@@ -48,7 +48,7 @@ function RunWidgetTests(root,scratch)
         write(scratch .. '/GameList.inc',table.concat(lines,'\n'))
     end
     local variables={CURRENTPATH=scratch .. '/',ROOTCONFIG='SlateHUD',['@']=root .. '/@Resources/',
-        GameCardH='500',GameCardW='320',StatCardW='222',NotesGap='24',GameMaxCardH='540'}
+        GameCardH='500',GameCardW='320',StatCardW='222',NotesGap='24',GameMaxCardH='540',GameHubStyle='classic'}
     local options,hidden,calls,moves,measures={},{},{},{},{}
     SKIN={x=1504,y=21}
     function SKIN:GetVariable(name,default) return variables[name] or default end
@@ -66,7 +66,8 @@ function RunWidgetTests(root,scratch)
         elseif command=='!Move' then moves[#moves+1]={a,b,c}
         elseif command=='!HideMeter' or command=='!ShowMeter' then hidden[a]=command=='!HideMeter'
         elseif command=='!HideMeterGroup' or command=='!ShowMeterGroup' then
-            for _,part in ipairs({'Hit','Back','Icon','Initial','Label'}) do hidden[a .. part]=command=='!HideMeterGroup' end
+            local parts = a:match('^GameRail') and {'Hit','Mask','Icon','Initial'} or {'Hit','Back','Mask','Icon','Initial','Label'}
+            for _,part in ipairs(parts) do hidden[a .. part]=command=='!HideMeterGroup' end
         end
     end
     local function commands(measure)
@@ -100,7 +101,7 @@ function RunWidgetTests(root,scratch)
     check(options.GameTile9Hit.Shape:find('Rectangle 0,0,70.00,70.00,8.00 | Fill Color 0,0,0,1',1,true) and
         options.GameTile9Back.Shape:find('38.00,38.00,8.00',1,true),
         'Rounded tile hit or icon backdrop shapes missing')
-    check(options.MeterCategory1.W=='278' and options.MeterCategory1.Text=='+ All Games 12',
+    check(options.MeterCategory1.W=='272' and options.MeterCategory1.Text=='+ All Games 12',
         'Lone All Games pill should span full width')
     check(tonumber(variables.GameCardH)<=540,'Expanded grid exceeded height cap')
     check(moves[#moves][1]==1602 and moves[#moves][2]==SKIN.y+tonumber(variables.GameCardH)+24,'Notes dock incorrect')
@@ -135,14 +136,14 @@ function RunWidgetTests(root,scratch)
     reload(); check(options.MeterHint.Text:find('8/8',1,true),'Pins not saved')
     local initialOrder=contents(favoritePath)
     OpenTileMenu(1)
-    check(options.Rainmeter.ContextTitle5=='Change launch target...' and
-        options.Rainmeter.ContextTitle12=='Move favorite right' and options.Rainmeter.ContextTitle13=='',
+    check(options.Rainmeter.ContextTitle3=='Change launch target...' and
+        options.Rainmeter.ContextTitle10=='Move favorite right' and options.Rainmeter.ContextTitle11=='',
         'First favorite slot menu mismatch')
     MoveFavorite(-1)
     check(options.GameTile1Label.Text=='The Witcher 3: Wild Hunt - Complete Edition' and contents(favoritePath)==initialOrder,
         'Boundary MoveFavorite(-1) on first slot altered visible or saved order')
     OpenTileMenu(8)
-    check(options.Rainmeter.ContextTitle12=='Move favorite left' and options.Rainmeter.ContextTitle13=='',
+    check(options.Rainmeter.ContextTitle10=='Move favorite left' and options.Rainmeter.ContextTitle11=='',
         'Last favorite slot offered Move favorite right')
     MoveFavorite(1)
     check(options.GameTile8Label.Text=='Game 8' and contents(favoritePath)==initialOrder,
@@ -152,10 +153,9 @@ function RunWidgetTests(root,scratch)
     OpenTileMenu(5); MoveFavorite(-1)
     check(options.GameTile4Label.Text=='Game 4' and options.GameTile5Label.Text=='Game 5','Cross-row MoveFavorite left failed')
     SuiteMenu()
-    check(options.Rainmeter.ContextTitle=='Size: Compact' and options.Rainmeter.ContextTitle18=='Blur: Off' and
-        options.Rainmeter.ContextTitle19=='---' and options.Rainmeter.ContextTitle20=='Show hidden games' and
-        options.Rainmeter.ContextTitle21=='',
-        'SuiteMenu did not restore shared slots or append skin action cleanly')
+    check(options.Rainmeter.ContextTitle=='Size: Compact' and options.Rainmeter.ContextTitle11=='Blur: Off' and
+        options.Rainmeter.ContextTitle12=='',
+        'SuiteMenu did not restore shared slots or remove duplicate skin actions cleanly')
     local realOpen=io.open
     io.open=function(p,m) if p==favoritePath .. '.tmp' and m=='wb' then return nil,'denied' end return realOpen(p,m) end
     OpenTileMenu(1); MoveFavorite(1); io.open=realOpen
@@ -224,12 +224,12 @@ function RunWidgetTests(root,scratch)
     check(tonumber(options.GameTile9Hit.Y)==108,'Focused search result did not move up to gridY 108')
     check(options.MeterSubtitle.Text=='1 match' and hidden.MeterClearSearch==false,'Search count or clear control missing')
     measures.MeasureSearchValue.text='Missing [literal] #title'; Filter()
-    check(options.MeterSearch.Text=='  Missing \239\188\187literal\239\188\189 \239\188\131title','GameHub display did not escape brackets/hashes as valid UTF-8 fullwidth')
-    check(options.MeterSubtitle.Text=='0 matches' and hidden.GameTile9Hit and hidden.MeterEmpty==false,'Empty search left stale tiles')
-    ClearSearch(); check(visible('Discord')==9 and hidden.MeterClearSearch,'Search did not restore category')
+    check(options.MeterSearch.Text=='Missing \239\188\187literal\239\188\189 \239\188\131title','GameHub display did not escape brackets/hashes as valid UTF-8 fullwidth')
+    check(options.MeterSearch.W=='236' and options.MeterSubtitle.Text=='0 matches' and hidden.GameTile9Hit and hidden.MeterEmpty==false,'Empty search left stale tiles or did not shrink search width')
+    ClearSearch(); check(visible('Discord')==9 and hidden.MeterClearSearch and options.MeterSearch.W=='260','Search did not restore category or search width')
     check(not hidden.MeterCategory1 and options.MeterFavoritesTitle.Text:find('FAVORITES',1,true),'ClearSearch did not restore categories and favorites header')
     variables.GameShowRecent='1'; reload()
-    check(options.MeterCategory1.W=='130' and options.MeterCategory2.W=='130' and options.MeterCategory2.Text:find('All Games',1,true),
+    check(options.MeterCategory1.W=='124' and options.MeterCategory2.W=='124' and options.MeterCategory2.Text:find('All Games',1,true),
         'Recent and All Games did not pair on row 1')
     Launch(2); FinishLaunch(); ToggleCategory(category('Recent'))
     check(visible('The Witcher 3: Wild Hunt - Complete Edition')==9,'Recent category did not update after successful launch')
@@ -296,6 +296,8 @@ function RunWidgetTests(root,scratch)
 
     local scans=commands('MeasureScan'); BeginScan(); BeginScan()
     check(commands('MeasureScan')==scans+1,'Repeated click started concurrent scan')
+    check(tonumber(options.MeterBtnScan.X)==284 and options.MeterBtnScan.StringAlign=='CenterCenter',
+        'SCAN... text was not centered inside MeterBtnScanBg')
     measures.MeasureScan={value=1,text='GAMEHUB:FAILED simulated failure'}; FinishScan()
     check(options.MeterBtnScan.Text=='SCAN' and options.MeterHint.Text:find('simulated failure',1,true),'Scan failure feedback missing')
     BeginScan(); measures.MeasureScan={value=103,text=''}; Update()
@@ -307,8 +309,8 @@ function RunWidgetTests(root,scratch)
     variables.GameStatusFile=scratch .. '/scan_status.txt'
     write(variables.GameStatusFile,'State=Warning\nSummary=21 games - updated 2026-11-18 10:00\nDetail=1 launch target needs review in Overrides.txt.\nLastSuccess=2026-11-18 10:00\n')
     reload()
-    check(options.MeterSubtitle.Text=='21 games' and options.MeterSubtitle.FontColor=='#ColorSecondary#',
-        'Plain game count subtitle should stay secondary color when no scan errors/offline games occurred')
+    check(options.MeterSubtitle.Text=='12 games' and options.MeterSubtitle.FontColor=='#ColorSecondary#',
+        'Plain game count subtitle did not align with visible catalog count')
     write(variables.GameStatusFile,'State=Warning\nSummary=3 games - scan warnings\nDetail=Drive unavailable\nLastSuccess=2026-10-29 12:00\n')
     reload(); ScanHint()
     check(options.MeterSubtitle.Text=='3 games - scan warnings' and options.MeterSubtitle.FontColor=='#ColorWarn#',
@@ -382,7 +384,7 @@ function RunWidgetTests(root,scratch)
         reload()
         check(visible('Steam')==9,'Platforms category missing Steam')
         OpenTileMenu(9)
-        check(options.Rainmeter.ContextTitle3=='Pin to favorites' and options.Rainmeter.ContextTitle4=='',
+        check(options.Rainmeter.ContextTitle=='Pin to favorites' and options.Rainmeter.ContextTitle2=='',
             'Platform menu offered Pin or game-only actions incorrectly')
         PinSelectedGame()
         check(visible('Steam')==1 and hidden.GameTile9Hit,'Pinned Steam did not move to Favorites shelf')
@@ -427,6 +429,138 @@ function RunWidgetTests(root,scratch)
     end
     print('PASS: Durable game hide/restore, data-only GameList.inc loading, platform/utility pinning and category overrides without rescanning')
 
+    -- Modern Shelf (default) layout, icon-only pinned dock, rounded masks, launcher rail, live toggle, and compact Shelf
+    do
+        local shelfLines = {'[Variables]','GameCardH=348','GameLibraryRevision=' .. string.rep('d',32),'GameEntryCount=10'}
+        for i = 1, 10 do
+            shelfLines[#shelfLines + 1] = 'Game' .. i .. 'Category=' .. (i <= 6 and 'Action' or 'RPG')
+            shelfLines[#shelfLines + 1] = 'Game' .. i .. 'Title=Shelf Game ' .. i
+            shelfLines[#shelfLines + 1] = 'Game' .. i .. 'GameId=steam:' .. (500 + i)
+            shelfLines[#shelfLines + 1] = 'Game' .. i .. 'GamePath=D:\\Games\\Shelf' .. i .. '\\game.exe'
+            shelfLines[#shelfLines + 1] = 'Game' .. i .. 'GameAvailable=1'
+            shelfLines[#shelfLines + 1] = 'Game' .. i .. 'GameConfidence=platform'
+        end
+        shelfLines[#shelfLines + 1] = 'PlatformCount=1'
+        shelfLines[#shelfLines + 1] = 'Platform1Title=Steam'
+        shelfLines[#shelfLines + 1] = 'Platform1Action=["steam://open/main"]'
+        shelfLines[#shelfLines + 1] = 'UtilityCount=1'
+        shelfLines[#shelfLines + 1] = 'Utility1Title=Discord'
+        shelfLines[#shelfLines + 1] = 'Utility1Action=["#pathDiscord#"]'
+        write(scratch .. '/GameList.inc', table.concat(shelfLines, '\n'))
+        local pinLines = {'# GameHub favorites v2'}
+        for i = 1, 8 do
+            pinLines[#pinLines + 1] = 'steam:' .. (500 + i) .. '\tShelf Game ' .. i .. '\tD:\\Games\\Shelf' .. i .. '\\game.exe'
+        end
+        write(favoritePath, table.concat(pinLines, '\n'))
+        local iconFixture = scratch .. '/GameIcons.inc'
+        write(iconFixture, 'GameIconsteam501=C:\\icons\\g1.png\nGameIconSteam=C:\\icons\\steam.png\n')
+        local origOpen = io.open
+        io.open = function(p, m)
+            if p == root .. '/@Resources/Cache/GameIcons.inc' then return origOpen(iconFixture, m) end
+            return origOpen(p, m)
+        end
+        variables.GameHubStyle = nil
+        variables.GameShowRecent = '1'
+        variables.GameMaxCardH = '540'
+        variables.WORKAREAHEIGHT = '1080'
+        variables.GameStatusFile = scratch .. '/shelf_status.txt'
+        write(variables.GameStatusFile, 'State=Success\nSummary=10 games\nDetail=All good\n')
+        local savedAt = variables['@']
+        reload()
+        check(hidden.MeterCountBadge == false and options.MeterCountBadge.Text == '10', 'Shelf count badge missing or incorrect')
+        check(hidden.MeterTabRule == false and hidden.MeterTabIndicator == false and hidden.MeterCatBg1 == true, 'Shelf tab strip or hidden Classic pill bgs wrong')
+        check(hidden.MeterCategory7 and hidden.MeterCategory8, 'Shelf should hide extra Classic category slots 7 and 8')
+        check(hidden.GameTile1Label == true and options.GameTile1Icon.ImageName == 'C:\\icons\\g1.png' and hidden.GameTile1Mask == false,
+            'Shelf pinned tile with icon should hide label and show rounded mask')
+        check(options.GameTile1Back.Shape:find('Fill Color 0,0,0,0', 1, true) ~= nil,
+            'Shelf icon tile should use transparent hairline rim instead of solid dark box')
+        check(hidden.GameTile2Label == true and hidden.GameTile2Mask == true and hidden.GameTile2Initial == false,
+            'Shelf pinned tile without icon should show initial fallback and hide mask')
+        check(options.GameTile2Back.Shape:find('Fill Color 255,245,220,12', 1, true) ~= nil,
+            'Shelf initial fallback should keep filled pill backdrop')
+        check(hidden.GameRail1Hit == false and hidden.GameRail2Hit == false and hidden.GameRail1Mask == false,
+            'Shelf launcher utility rail missing Steam/Discord slots')
+        check(tonumber(variables.GameCardH) <= 505, 'Shelf card exceeded expected height: ' .. tostring(variables.GameCardH))
+        -- Switching from a small tab (<=4 items) to a full 8-item tab must keep Initial fallbacks hidden behind icons
+        local fullIconLines = {'GameIconSteam=C:\\icons\\steam.png'}
+        for i = 1, 10 do fullIconLines[#fullIconLines + 1] = 'GameIconsteam' .. (500 + i) .. '=C:\\icons\\g' .. i .. '.png' end
+        write(iconFixture, table.concat(fullIconLines, '\n'))
+        reload()
+        -- Start on RPG (2 unpinned items -> row 2 slots 13..16 cold/hidden), then switch to All (8 items -> row 2 slots 13..16 shown)
+        ToggleCategory(category('RPG'))
+        check(hidden.GameTile13Hit == true, 'RPG tab should leave row 2 slot 13 hidden')
+        ToggleCategory(category('All'))
+        for slot = 13, 16 do
+            check(hidden['GameTile' .. slot .. 'Icon'] == false and hidden['GameTile' .. slot .. 'Mask'] == false and hidden['GameTile' .. slot .. 'Initial'] == true,
+                'Expanding 2-row grid left Initial fallback visible on slot ' .. slot)
+        end
+        write(iconFixture, 'GameIconsteam501=C:\\icons\\g1.png\nGameIconSteam=C:\\icons\\steam.png\n')
+        reload()
+        HoverTile(1); check(options.MeterHint.Text == 'Shelf Game 1', 'Shelf icon-only pinned hover lost full title')
+        check(options.GameTile1Hit.Shape:find('Rectangle 0,0,52.00,50.00,12.00 | Fill Color', 1, true) ~= nil and
+            tonumber(options.GameTile1Hit.X) == 33,
+            'Game Hub Shelf pinned hover box should be tight centered 52x50 at X=33')
+        LeaveTile(1)
+        HoverRail(1); check(options.MeterHint.Text == 'Steam', 'Shelf rail hover lost launcher title')
+        local callsBeforeRail = #calls
+        LaunchRail(1)
+        check(calls[callsBeforeRail + 1][1] == '["steam://open/main"]', 'Shelf rail click did not launch Steam')
+        LeaveRail(1)
+        -- Filtering in Shelf reclaims pinned dock/tabs/rail and places inline pager next to RESULTS header
+        measures.MeasureSearchValue = {value = 0, text = 'Shelf'}
+        Filter()
+        check(hidden.MeterTabRule == true and hidden.GameRail1Hit == true and hidden.GameTile1Hit == true,
+            'Shelf filtering did not reclaim pinned dock, tab bar, and rail')
+        check(options.MeterFavoritesTitle.Text:find('RESULTS', 1, true) and options.MeterFavoritesTitle.Text:find('10', 1, true) and
+            hidden.MeterPageNext == false and
+            tonumber(options.MeterPageNext.Y) == tonumber(options.MeterFavoritesTitle.Y),
+            'Shelf filtering did not show RESULTS count and inline pager aligned with header')
+        check(tonumber(options.GameTile9Hit.Y) > tonumber(options.MeterPageNext.Y) and tonumber(options.GameTile9Hit.Y) < 150,
+            'Shelf filtering grid did not reclaim vertical space')
+        ClearSearch()
+        -- Compact Shelf with 8 pinned games: All stays safe & <= 300px; open RPG folds Pinned into tab strip
+        variables.GameMaxCardH = '300'; variables.WORKAREAHEIGHT = '620'; SKIN.y = 21; Update()
+        check(tonumber(variables.GameCardH) <= 300, 'Compact Shelf with All open exceeded cap: ' .. tostring(variables.GameCardH))
+        ToggleCategory(category('RPG'))
+        check(tonumber(variables.GameCardH) <= 300 and hidden.MeterFavoritesTitle == true and options.MeterCategory1.Text == 'Pinned',
+            'Compact Shelf did not fold Pinned into tab strip within cap')
+        variables.GameMaxCardH = '540'; variables.WORKAREAHEIGHT = '1080'; Update()
+        -- Live ToggleStyle() persists GameHubStyle into UserSettings.inc and switches immediately
+        variables['@'] = scratch .. '/'
+        local callsBeforeToggle = #calls
+        ToggleStyle()
+        local wroteClassic = false
+        for i = callsBeforeToggle + 1, #calls do
+            local c = calls[i]
+            if c[1] == '!WriteKeyValue' and c[2] == 'Variables' and c[3] == 'GameHubStyle' and c[4] == 'classic' then wroteClassic = true end
+        end
+        check(wroteClassic and variables.GameHubStyle == 'classic', 'ToggleStyle did not write GameHubStyle=classic')
+        check(hidden.MeterTabRule == true and hidden.GameRail1Hit == true and hidden.MeterCatBg1 == false and hidden.GameTile1Label == false,
+            'Live switch to Classic did not restore rounded pill grid and pinned labels')
+        check(options.MeterCategory1.StringAlign == 'LeftCenter' and options.MeterCategory1.Padding == '0,0,0,0' and
+            tonumber(options.MeterCategory1.Y) == tonumber(options.MeterCatBg1.Y) + 12 and
+            options.MeterCategory7.StringAlign == 'LeftCenter' and
+            tonumber(options.MeterCategory7.Y) == tonumber(options.MeterCatBg7.Y) + 12,
+            'Shelf->Classic switch did not reset category vertical alignment and centering')
+        ToggleStyle()
+        check(variables.GameHubStyle == 'shelf' and hidden.MeterTabRule == false and hidden.GameRail1Hit == false and hidden.GameTile1Label == true,
+            'Live switch back to Shelf did not restore tab strip, rail, and icon-only dock')
+        -- Warning badge in Shelf surfaces scan warnings on badge and hint line
+        write(variables.GameStatusFile, 'State=Warning\nSummary=10 games - scan warnings\nDetail=Drive offline\n')
+        variables['@'] = savedAt
+        reload()
+        check(options.MeterCountBadge.Text == '10 !' and options.MeterCountBadge.FontColor == '#ColorWarn#',
+            'Shelf count badge did not highlight scan warning')
+        check(options.MeterHint.Text == '10 games - scan warnings' and options.MeterHint.FontColor == '#ColorWarn#',
+            'Shelf footer hint did not surface scan warning')
+        local shelfPlan = planner.plan{style='shelf',favorites=8,categoryKeys={'Recent','All','RPG','Action','Strategy','Other'},count=8,selected=true,maximum=540,railCount=5}
+        check(shelfPlan.height <= 505 and shelfPlan.tabPositions[6].x > shelfPlan.tabPositions[1].x and
+            shelfPlan.tabPositions[6].x + shelfPlan.tabPositions[6].w <= 320,
+            'Shelf planner width/height math invalid')
+        io.open = origOpen
+        print('PASS: Modern Shelf layout, rounded masks, icon-only pinned dock, launcher rail, filtering, compact fold, warnings and live Shelf/Classic toggle')
+    end
+
     dofile(root .. '/@Resources/Battery.lua')
     local power, label, text, present = DescribeBattery(76, 1, 1, -1, 'Unknown')
     check(power == 'Plugged in' and label == 'Status' and text == 'Charging' and present, 'Charging status incorrect')
@@ -453,18 +587,33 @@ function RunWidgetTests(root,scratch)
         text = 'PRESENT=1\nDESIGNMWH=50000\nFULLMWH=45000\nHEALTHPCT=90\nWEARPCT=10\nRATEMW=-14200\nPOWERMODE=Balanced\nPOWERKIND=overlay'
     }
     Update()
-    check(options.meterValueBattPct.Text == '76% (-14.2 W)', 'Battery wattage formatting failed: ' .. tostring(options.meterValueBattPct.Text))
-    check(options.meterValueBattAC.Text == 'On battery [\\x00B7] Balanced', 'Battery power mode formatting failed: ' .. tostring(options.meterValueBattAC.Text))
-    check(options.meterValueBattHealth.Text == '90% (10% wear)' and options.meterValueBattHealth.FontColor == '#colorText#',
-        'Battery health formatting failed: ' .. tostring(options.meterValueBattHealth.Text))
+    check(options.meterValueBattPct.Text == '76%' and options.meterBattWatts.Text == '-14.2 W',
+        'Battery modern wattage formatting failed: ' .. tostring(options.meterValueBattPct.Text))
+    check(variables.BatteryModeText == 'Balanced' and options.meterPowerPillBg.Hidden == '0',
+        'Battery power mode pill failed: ' .. tostring(variables.BatteryModeText))
+    check(options.meterValueBattLife.Text == 'On battery [\\x00B7] 02:05',
+        'Battery modern combined status failed: ' .. tostring(options.meterValueBattLife.Text))
+    check(options.meterValueBattHealth.Text == '90%' and options.meterSubBattHealth.Text == '10% wear' and
+        options.meterValueBattHealth.FontColor == '#colorText#',
+        'Battery modern health formatting failed: ' .. tostring(options.meterValueBattHealth.Text))
 
     measures.MeasureBatteryBridge.text = 'PRESENT=1\nDESIGNMWH=50000\nFULLMWH=28000\nHEALTHPCT=56\nWEARPCT=44\nRATEMW=42500\nPOWERMODE=Performance\nPOWERKIND=overlay'
     measures.measureBattAC.value = 1
     measures.measureBattStatus.value = 1
     Update()
-    check(options.meterValueBattPct.Text == '76% (+42.5 W)', 'Charging wattage formatting failed')
-    check(options.meterValueBattAC.Text == 'Plugged in [\\x00B7] Perf', 'Plugged-in short power mode formatting failed')
+    check(options.meterValueBattPct.Text == '76%' and options.meterBattWatts.Text == '+42.5 W',
+        'Charging modern wattage formatting failed')
+    check(variables.BatteryModeText == 'Perf' and options.meterValueBattLife.Text == 'Plugged in [\\x00B7] Charging',
+        'Plugged-in short power mode or status formatting failed')
     check(options.meterValueBattHealth.FontColor == '#ColorCrit#', 'High wear did not use ColorCrit')
+
+    variables.StatCardStyle = 'classic'
+    ApplyStyle()
+    check(options.meterValueBattPct.Text == '76% (+42.5 W)' and options.meterValueBattAC.Text == 'Plugged in' and
+        options.meterValueBattHealth.Text == '56% (44% wear)' and options.meterSubBattHealth.Hidden == '1',
+        'Battery classic quick-win layout failed')
+    variables.StatCardStyle = 'modern'
+    ApplyStyle()
 
     local cmdsBefore = #calls
     CyclePowerMode()

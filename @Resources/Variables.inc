@@ -70,7 +70,7 @@ VisualizerCardH=44
 CardFrameW=16
 CardFrameH=24
 CardGap=8
-IconRailW=80
+IconRailW=0
 
 ; --- Drives monitored by Disks widget (override in UserSettings.inc) ---
 disk1=C:
@@ -140,6 +140,12 @@ GameNotesReserve=260
 GameFavoriteLimit=8
 ; Show the Recent category (up to four successful launches from this widget).
 GameShowRecent=1
+; Game Hub layout style: shelf (modern tab strip + icon-only pinned dock) or classic (2x4 accordion pills).
+GameHubStyle=shelf
+; Apps Hub layout style: shelf (modern tab strip + icon-only pinned dock) or classic (2x3 rounded pills).
+AppHubStyle=shelf
+; Telemetry card style (Disks, Network, System, Battery): modern (Option A split hierarchy) or classic (original layout with quick wins).
+StatCardStyle=modern
 ; Optional extra launcher shown in the Game Hub platform list (leave empty or missing to hide it).
 ; Example override in UserSettings.inc: XXMILauncher=D:\Application\XXMI\Resources\Bin\XXMI Launcher.exe
 XXMILauncher=
@@ -201,9 +207,8 @@ CardPadX=(#BlurTightFrame#=1 ? 0 : Floor(#CardFrameW#/2))
 CardPadY=(#BlurTightFrame#=1 ? 0 : (#CardFrameH#-Floor(#CardFrameW#/2)))
 CardShiftX=(#CardPadX#-Floor(#CardFrameW#/2))
 CardShiftY=(#CardPadY#-(#CardFrameH#-Floor(#CardFrameW#/2)))
-ActiveIconRailW=(#DesktopTidy#=1 ? 0 : #IconRailW#)
-; Logical row width covers two wide cards, three stat cards, six gaps, and the active icon rail (1514 at defaults, 1434 when tidied).
-LayoutRowWidth=(((#WideCardW#+#CardFrameW#)*2)+((#StatCardW#+#CardFrameW#)*3)+(#CardGap#*6)+#ActiveIconRailW#)
+; Logical row width covers two wide cards, three stat cards, six gaps, and optional icon rail (1434 at default IconRailW=0).
+LayoutRowWidth=(((#WideCardW#+#CardFrameW#)*2)+((#StatCardW#+#CardFrameW#)*3)+(#CardGap#*6)+#IconRailW#)
 ; Leave two pixels for integer window rounding. Mode 1 keeps manual shelf wrapping.
 UiScale=(#LayoutMode#=1 ? #PreferredUiScale# : Min(Min(#PreferredUiScale#,((#LayoutIsLaptop#=1) || (#LayoutWorkWidth#<1700) ? #LaptopUiScale# : #PreferredUiScale#)),Max(0.75,Floor(((#LayoutWorkWidth#-2)/#LayoutRowWidth#)*1000)/1000)))
 textSize=(8*#UiScale#)

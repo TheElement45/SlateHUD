@@ -9,7 +9,7 @@ local DAYS_IN_MONTH = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
 local DRIVE_SUFFIXES = {'C', 'D', 'E'}
 local SEVERITY_COLORS = {missing = '#ColorMuted#', critical = '#ColorCrit#', warning = '#ColorWarn#', normal = '#colorText#'}
 local cachedUsageDay, cachedUsageHour, nextUsageDayCheck, lastTooltipAt, loadedAt = nil, nil, 0, nil, nil
-local driveTick, lastDriveKey, menuSynced = 0, nil, false
+local driveTick, lastDriveKey, menuSynced, lastStyle = 0, nil, false, nil
 local scriptDir = type(debug) == 'table' and debug.getinfo and (debug.getinfo(1, 'S').source:match('^@?(.*[/\\])') or '') or ''
 
 local function option(meter, key, value)
@@ -25,6 +25,99 @@ local function variable(name, value)
     if variables[name] == value then return end
     variables[name] = value
     SKIN:Bang('!SetVariable', name, value)
+end
+
+local function syncWrittenDisplay(modern)
+    if modern then
+        local sess = variables['DiskWrittenSess'] or SKIN:GetVariable('DiskWrittenSess', '0.0 MB')
+        option('meterValueWritten', 'Text', sess)
+    else
+        local full = variables['DiskWrittenText'] or SKIN:GetVariable('DiskWrittenText', '0.0 MB / 0.0 MB')
+        option('meterValueWritten', 'Text', full)
+    end
+end
+
+local function isModern()
+    return tostring(SKIN and SKIN.GetVariable and SKIN:GetVariable('StatCardStyle', 'modern') or 'modern'):lower() ~= 'classic'
+end
+
+local function stylePos(x, y)
+    return '((' .. x .. '+#CardShiftX#)*#UiScale#)', '((' .. y .. '+#CardShiftY#)*#UiScale#)'
+end
+
+local function applyStyleLayout(modern)
+    if lastStyle == modern then return false end
+    lastStyle = modern
+
+    local driveYs = modern and {52, 74, 96} or {54, 78, 102}
+    local barYs = modern and {66, 88, 110} or {68, 92, 116}
+    for i = 1, 3 do
+        local s = DRIVE_SUFFIXES[i]
+        local lx, ly = stylePos(26, driveYs[i])
+        option('meterLabelDisk' .. s, 'X', lx)
+        option('meterLabelDisk' .. s, 'Y', ly)
+        option('meterValueDisk' .. s, 'Y', '0r')
+        option('meterSubDisk' .. s, 'Y', '(1*#UiScale#)r')
+        option('meterSubDisk' .. s, 'X', '((' .. 212 .. '+#CardShiftX#)*#UiScale#)')
+        option('meterSubDisk' .. s, 'Hidden', modern and '0' or '1')
+        local bx, by = stylePos(26, barYs[i])
+        option('meterBarDisk' .. s, 'X', bx)
+        option('meterBarDisk' .. s, 'Y', by)
+        option('meterBarShapeDisk' .. s, 'X', bx)
+        option('meterBarShapeDisk' .. s, 'Y', by)
+    end
+
+    local divY = modern and 121 or 126
+    option('meterActivityDivider', 'Shape', 'Line ((26+#CardShiftX#)*#UiScale#),((' .. divY .. '+#CardShiftY#)*#UiScale#),((212+#CardShiftX#)*#UiScale#),((' .. divY .. '+#CardShiftY#)*#UiScale#)| StrokeWidth 1 | Stroke Color #ColorDivider#')
+    option('meterIoSectionLabel', 'Hidden', modern and '0' or '1')
+
+    if modern then
+        local px, py = stylePos(184, 125)
+        option('meterIoScaleBg', 'X', px)
+        option('meterIoScaleBg', 'Y', py)
+        local tx, ty = stylePos(198, 132)
+        option('meterIoScaleText', 'X', tx)
+        option('meterIoScaleText', 'Y', ty)
+        option('meterLabelRead', 'X', '((' .. 26 .. '+#CardShiftX#)*#UiScale#)')
+        option('meterLabelRead', 'Y', '((' .. 141 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterBarRead', 'Y', '((' .. 155 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterBarShapeRead', 'Y', '((' .. 155 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterLabelWrite', 'Y', '((' .. 163 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterBarWrite', 'Y', '((' .. 177 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterBarShapeWrite', 'Y', '((' .. 177 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterLabelWritten', 'Y', '((' .. 185 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterWrittenTag', 'Y', '((' .. 187 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterValueWritten', 'X', '((' .. 152 .. '+#CardShiftX#)*#UiScale#)')
+        option('meterValueWritten', 'Y', '((' .. 185 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterValueWritten', 'W', '(64*#UiScale#)')
+        syncWrittenDisplay(true)
+        option('meterSubWritten', 'Y', '((' .. 186 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterSubWritten', 'Hidden', '0')
+    else
+        local px, py = stylePos(60, 133)
+        option('meterIoScaleBg', 'X', px)
+        option('meterIoScaleBg', 'Y', py)
+        local tx, ty = stylePos(74, 140)
+        option('meterIoScaleText', 'X', tx)
+        option('meterIoScaleText', 'Y', ty)
+        option('meterLabelRead', 'X', '((' .. 26 .. '+#CardShiftX#)*#UiScale#)')
+        option('meterLabelRead', 'Y', '((' .. 133 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterBarRead', 'Y', '((' .. 148 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterBarShapeRead', 'Y', '((' .. 148 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterLabelWrite', 'Y', '((' .. 157 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterBarWrite', 'Y', '((' .. 172 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterBarShapeWrite', 'Y', '((' .. 172 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterLabelWritten', 'Y', '((' .. 182 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterWrittenTag', 'Y', '((' .. 184 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterValueWritten', 'X', '((' .. 212 .. '+#CardShiftX#)*#UiScale#)')
+        option('meterValueWritten', 'Y', '((' .. 182 .. '+#CardShiftY#)*#UiScale#)')
+        option('meterValueWritten', 'W', '(114*#UiScale#)')
+        syncWrittenDisplay(false)
+        option('meterSubWritten', 'Hidden', '1')
+    end
+    option('meterValueWritten', 'StringAlign', 'Right')
+    option('meterSubWritten', 'StringAlign', 'Right')
+    return true
 end
 
 local function contextMenu()
@@ -280,11 +373,12 @@ end
 function Initialize()
     resolvedUsagePath, legacyUsagePath, resolvedHistoryPath = nil, nil, nil
     cachedUsageDay, cachedUsageHour, nextUsageDayCheck, lastTooltipAt = nil, nil, 0, nil
-    driveTick, lastDriveKey, menuSynced = 0, nil, false
+    driveTick, lastDriveKey, menuSynced, lastStyle = 0, nil, false, nil
     helperUsageLive, lastUsageRaw, lastUsageSnap, lastDrivesText = false, nil, nil, ''
     sessionRead, sessionWrite, usageLoaded = 0, 0, false
     loadedAt = os.time()
     lastUsageSave = loadedAt
+    applyStyleLayout(isModern())
     contextMenu().syncSuite(SKIN, option)
     menuSynced = true
 end
@@ -334,12 +428,12 @@ local function updateContextMenu(mode, binary, logScale)
         contextMenu().syncSuite(SKIN, option)
         menuSynced = true
     end
-    option('Rainmeter', 'ContextTitle20', mode == 'free' and 'Disk display: Free only' or 'Disk display: % + free')
-    option('Rainmeter', 'ContextTitle21', binary and 'Disk units: Binary (GiB)' or 'Disk units: Decimal (GB)')
-    option('Rainmeter', 'ContextTitle22', logScale and 'Disk I/O scale: Log' or 'Disk I/O scale: Linear')
-    option('Rainmeter', 'ContextTitle23', 'Reset session disk I/O')
-    option('Rainmeter', 'ContextTitle24', "Reset today's disk I/O")
-    option('Rainmeter', 'ContextTitle25', 'Open disk usage log')
+    option('Rainmeter', 'ContextTitle13', mode == 'free' and 'Disk display: Free only' or 'Disk display: % + free')
+    option('Rainmeter', 'ContextTitle14', binary and 'Disk units: Binary (GiB)' or 'Disk units: Decimal (GB)')
+    option('Rainmeter', 'ContextTitle15', logScale and 'Disk I/O scale: Log' or 'Disk I/O scale: Linear')
+    option('Rainmeter', 'ContextTitle16', 'Reset session disk I/O')
+    option('Rainmeter', 'ContextTitle17', "Reset today's disk I/O")
+    option('Rainmeter', 'ContextTitle18', 'Open disk usage log')
 end
 
 local function updateDiskIOUsage(binary, accumulate)
@@ -360,9 +454,14 @@ local function updateDiskIOUsage(binary, accumulate)
             d30a = snap.h30r, d30b = snap.h30w,
             alla = snap.hallr, allb = snap.hallw
         }
-        local text = FormatDiskIO(sessionWrite, binary) .. ' / ' .. FormatDiskIO(dailyWrite, binary)
+        local sessStr = FormatDiskIO(sessionWrite, binary)
+        local dayStr = FormatDiskIO(dailyWrite, binary)
+        local text = sessStr .. ' / ' .. dayStr
         local textChanged = variables['DiskWrittenText'] ~= text
         variable('DiskWrittenText', text)
+        variable('DiskWrittenSess', sessStr)
+        variable('DiskWrittenDay', dayStr)
+        syncWrittenDisplay(isModern())
         if not accumulate or textChanged or not lastTooltipAt or now - lastTooltipAt >= 15 or now < lastTooltipAt then
             lastTooltipAt = now
             variable('DiskWrittenTooltip', buildWrittenTooltip(binary))
@@ -405,9 +504,14 @@ local function updateDiskIOUsage(binary, accumulate)
         (accumulate and (not lastUsageSave or now - lastUsageSave >= USAGE_SAVE_INTERVAL) and dirtyDelta >= USAGE_DIRTY_BYTES) then
         saveDailyUsage(now)
     end
-    local text = FormatDiskIO(sessionWrite, binary) .. ' / ' .. FormatDiskIO(dailyWrite, binary)
+    local sessStr = FormatDiskIO(sessionWrite, binary)
+    local dayStr = FormatDiskIO(dailyWrite, binary)
+    local text = sessStr .. ' / ' .. dayStr
     local textChanged = variables['DiskWrittenText'] ~= text
     variable('DiskWrittenText', text)
+    variable('DiskWrittenSess', sessStr)
+    variable('DiskWrittenDay', dayStr)
+    syncWrittenDisplay(isModern())
     if not accumulate or textChanged or not lastTooltipAt or now - lastTooltipAt >= 15 or now < lastTooltipAt then
         lastTooltipAt = now
         variable('DiskWrittenTooltip', buildWrittenTooltip(binary))
@@ -415,6 +519,8 @@ local function updateDiskIOUsage(binary, accumulate)
 end
 
 local function refresh(accumulate)
+    local modern = isModern()
+    local styleChanged = applyStyleLayout(modern)
     local mode = tostring(SKIN:GetVariable('DiskDisplayMode', 'both')):lower() == 'free' and 'free' or 'both'
     local binary = tostring(SKIN:GetVariable('DiskBinaryUnits', '1')) ~= '0'
     local logScale = tostring(SKIN:GetVariable('DiskLogScale', '1')) ~= '0'
@@ -423,11 +529,12 @@ local function refresh(accumulate)
     option('meterValueRead', 'AutoScale', autoScaleMode)
     option('meterValueWrite', 'AutoScale', autoScaleMode)
     variable('DiskIoScaleText', logScale and 'Log' or 'Linear')
+    variable('DiskIoScaleShort', logScale and 'Log' or 'Lin')
     updateContextMenu(mode, binary, logScale)
     updateDiskIOUsage(binary, accumulate)
 
-    local driveKey = mode .. (binary and '1' or '0') .. (logScale and '1' or '0')
-    local needDrives = (not accumulate) or (lastDriveKey ~= driveKey) or (driveTick == 0)
+    local driveKey = (modern and 'M' or 'C') .. mode .. (binary and '1' or '0') .. (logScale and '1' or '0')
+    local needDrives = styleChanged or (not accumulate) or (lastDriveKey ~= driveKey) or (driveTick == 0)
     driveTick = (driveTick + 1) % 15
     if not needDrives then return 0 end
     lastDriveKey = driveKey
@@ -437,8 +544,10 @@ local function refresh(accumulate)
     local warnGB = tonumber(SKIN:GetVariable('WarnDiskFreeGB', '20')) or 20
     local critGB = tonumber(SKIN:GetVariable('CritDiskFreeGB', '5')) or 5
     local unitDiv = binary and 1073741824 or 1000000000
-    local labelW = mode == 'free' and '(100*#UiScale#)' or '(78*#UiScale#)'
-    local valueW = mode == 'free' and '(84*#UiScale#)' or '(106*#UiScale#)'
+    local splitMode = modern and mode ~= 'free'
+    local labelW = mode == 'free' and '(100*#UiScale#)' or (splitMode and '(70*#UiScale#)' or '(78*#UiScale#)')
+    local valueW = splitMode and '(44*#UiScale#)' or (mode == 'free' and '(84*#UiScale#)' or '(106*#UiScale#)')
+    local valueX = splitMode and '((142+#CardShiftX#)*#UiScale#)' or '((212+#CardShiftX#)*#UiScale#)'
 
     for i = 1, 3 do
         local suffix = DRIVE_SUFFIXES[i]
@@ -455,10 +564,21 @@ local function refresh(accumulate)
         local missing = state == 'missing'
         local labelMeter = 'meterLabelDisk' .. suffix
         local valueMeter = 'meterValueDisk' .. suffix
+        local subMeter = 'meterSubDisk' .. suffix
         local barMeter = 'meterBarDisk' .. suffix
+        local barShapeMeter = 'meterBarShapeDisk' .. suffix
 
         local labelText = missing and (drive .. '\\') or FormatDriveLabel(drive, rawLabel)
-        local valueText = missing and 'Not present' or FormatDiskValue(used, free, mode, binary)
+        local valueText, subText, useSplit = '', '', false
+        if missing then
+            valueText = 'Not present'
+        elseif splitMode then
+            useSplit = true
+            valueText = string.format('%.0f%%', math.max(0, tonumber(used) or 0))
+            subText = FormatDiskSize(free, binary) .. ' free'
+        else
+            valueText = FormatDiskValue(used, free, mode, binary)
+        end
         if not missing and SKIN:GetVariable('AlertSymbols', '0') == '1' then
             if state == 'critical' then valueText = valueText .. ' !!'
             elseif state == 'warning' then valueText = valueText .. ' !' end
@@ -472,26 +592,32 @@ local function refresh(accumulate)
                 labelText, used, FormatDiskSize(usedBytes, binary), FormatDiskSize(total, binary), drive)
         end
 
+        local barColor = state == 'normal' and '#colorBar#' or SEVERITY_COLORS[state]
         option(labelMeter, 'W', labelW)
-        option(valueMeter, 'W', valueW)
+        option(valueMeter, 'X', useSplit and valueX or '((212+#CardShiftX#)*#UiScale#)')
+        option(valueMeter, 'W', useSplit and valueW or (missing and '(106*#UiScale#)' or valueW))
         option(labelMeter, 'Text', labelText)
         option(labelMeter, 'FontColor', missing and '#ColorMuted#' or '#ColorSecondary#')
         option(valueMeter, 'Text', valueText)
         option(valueMeter, 'FontColor', SEVERITY_COLORS[state])
-        option(barMeter, 'BarColor', state == 'normal' and '#colorBar#' or SEVERITY_COLORS[state])
+        option(subMeter, 'Text', subText)
+        option(subMeter, 'W', '(68*#UiScale#)')
+        option(subMeter, 'Hidden', useSplit and '0' or '1')
+        option(barMeter, 'BarColor', barColor)
+        variable('BarFillColorDisk' .. suffix, barColor)
         option(labelMeter, 'ToolTipText', tooltip)
         option(valueMeter, 'ToolTipText', tooltip)
+        option(subMeter, 'ToolTipText', tooltip)
         option(barMeter, 'ToolTipText', tooltip)
+        option(barShapeMeter, 'ToolTipText', tooltip)
 
         if lastMissing[suffix] ~= missing then
             local actionBang = missing and '!DisableMouseAction' or '!EnableMouseAction'
             local cursor = missing and '0' or '1'
-            SKIN:Bang(actionBang, labelMeter, 'LeftMouseUpAction')
-            option(labelMeter, 'MouseActionCursor', cursor)
-            SKIN:Bang(actionBang, valueMeter, 'LeftMouseUpAction')
-            option(valueMeter, 'MouseActionCursor', cursor)
-            SKIN:Bang(actionBang, barMeter, 'LeftMouseUpAction')
-            option(barMeter, 'MouseActionCursor', cursor)
+            for _, m in ipairs({labelMeter, valueMeter, subMeter, barMeter, barShapeMeter}) do
+                SKIN:Bang(actionBang, m, 'LeftMouseUpAction')
+                option(m, 'MouseActionCursor', cursor)
+            end
             lastMissing[suffix] = missing
         end
     end
@@ -543,6 +669,13 @@ function ToggleIoScale()
     toggleSetting('DiskLogScale', current and '0' or '1')
 end
 
+function ApplyStyle()
+    lastStyle = nil
+    refresh(false)
+    SKIN:Bang('!UpdateMeter', '*')
+    SKIN:Bang('!Redraw')
+end
+
 function OpenUsageMenu()
     local cm = contextMenu()
     if not cm or not cm.openCustom then return end
@@ -564,12 +697,18 @@ function ResetSessionIO()
         sessionRead, sessionWrite = 0, 0
     end
     local binary = tostring(SKIN:GetVariable('DiskBinaryUnits', '1')) ~= '0'
-    local text = FormatDiskIO(0, binary) .. ' / ' .. FormatDiskIO(dailyWrite, binary)
+    local sessStr = FormatDiskIO(0, binary)
+    local dayStr = FormatDiskIO(dailyWrite, binary)
+    local text = sessStr .. ' / ' .. dayStr
     local tip = buildWrittenTooltip(binary)
     variable('DiskWrittenText', text)
+    variable('DiskWrittenSess', sessStr)
+    variable('DiskWrittenDay', dayStr)
+    syncWrittenDisplay(isModern())
     variable('DiskWrittenTooltip', tip)
     SKIN:Bang('!UpdateMeter', 'meterLabelWritten')
     SKIN:Bang('!UpdateMeter', 'meterValueWritten')
+    SKIN:Bang('!UpdateMeter', 'meterSubWritten')
     SKIN:Bang('!Redraw')
 end
 
@@ -589,12 +728,17 @@ function ResetDailyIO()
         saveDailyUsage(os.time())
     end
     local binary = tostring(SKIN:GetVariable('DiskBinaryUnits', '1')) ~= '0'
-    local text = FormatDiskIO(0, binary) .. ' / ' .. FormatDiskIO(0, binary)
+    local zeroStr = FormatDiskIO(0, binary)
+    local text = zeroStr .. ' / ' .. zeroStr
     local tip = buildWrittenTooltip(binary)
     variable('DiskWrittenText', text)
+    variable('DiskWrittenSess', zeroStr)
+    variable('DiskWrittenDay', zeroStr)
+    syncWrittenDisplay(isModern())
     variable('DiskWrittenTooltip', tip)
     SKIN:Bang('!UpdateMeter', 'meterLabelWritten')
     SKIN:Bang('!UpdateMeter', 'meterValueWritten')
+    SKIN:Bang('!UpdateMeter', 'meterSubWritten')
     SKIN:Bang('!Redraw')
 end
 

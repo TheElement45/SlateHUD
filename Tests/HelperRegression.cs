@@ -109,7 +109,7 @@ class HelperRegression
             Check(SlateHUDHelper.ExtractCoverAccent(monoPng) == "", "ExtractCoverAccent returned accent for monochrome cover");
             Check(!SlateHUDHelper.IsHighResSquareImage(monoPng), "IsHighResSquareImage accepted 128x128 PNG");
             Check(SlateHUDHelper.ExtractCoverAccent(new byte[] { 1, 2, 3 }) == "", "ExtractCoverAccent failed on invalid bytes");
-            foreach (string allowed in new[] { "playpause", "next", "prev", "seek", "shuffle", "repeat", "nextplayer", "lockplayer", "resetplayer", "refetchcover", "selectplayer", "focusplayer", "powermode", "setdns" })
+            foreach (string allowed in new[] { "playpause", "next", "prev", "seek", "shuffle", "repeat", "nextplayer", "lockplayer", "resetplayer", "refetchcover", "selectplayer", "focusplayer", "powermode", "setdns", "usageflush", "usagereset", "usageopen" })
                 Check(SlateHUDHelper.IsAllowedPipeCommand(allowed), "Allowed pipe command rejected: " + allowed);
             Check(!SlateHUDHelper.IsAllowedPipeCommand("unknowncmd") && !SlateHUDHelper.IsAllowedPipeCommand("ping") && !SlateHUDHelper.IsAllowedPipeCommand(""),
                 "Invalid command accepted by pipe allowlist");
@@ -421,7 +421,7 @@ class HelperRegression
             TestHWiNFOTelemetry();
             TestAfterburnerTelemetry();
             TestAutoExternalPriority();
-            TestNetworkAndBatteryHelpers();
+            TestNetworkAndBatteryHelpers(args[0]);
             Console.WriteLine("PASS: HWiNFO, MSI Afterburner, and auto-priority external telemetry");
 
             var monitor = new DisplayProbe.Rect { Left = -1920, Top = 0, Right = 0, Bottom = 1080 };
@@ -1335,7 +1335,7 @@ class HelperRegression
             "Auto priority per-metric fallback (LHM CPU + Afterburner GPU) failed");
     }
 
-    static void TestNetworkAndBatteryHelpers()
+    static void TestNetworkAndBatteryHelpers(string scratch)
     {
         Check(SlateHUDHelper.ClassifyDnsServer("1.1.1.1") == "Cloudflare", "Cloudflare DNS classification failed");
         Check(SlateHUDHelper.ClassifyDnsServer("8.8.8.8") == "Google", "Google DNS classification failed");
@@ -1410,18 +1410,18 @@ class HelperRegression
         {
             SlateHUDHelper.CloseSharedState(memName);
         }
-        CheckUsageTracker();
+        CheckUsageTracker(scratch);
         Console.WriteLine("PASS: DNS/VPN classification, battery health/power mode helpers, 8-slot shared memory, and UsageTracker");
     }
 
-    static void CheckUsageTracker()
+    static void CheckUsageTracker(string scratch)
     {
         Check(SlateHUDHelper.CivilDayIndex("2024-03-01") - SlateHUDHelper.CivilDayIndex("2024-02-28") == 2,
             "CivilDayIndex failed leap year check");
         Check(SlateHUDHelper.CivilDayIndex("2026-01-01") - SlateHUDHelper.CivilDayIndex("2025-12-31") == 1,
             "CivilDayIndex failed year boundary check");
 
-        string dir = Path.Combine(Path.GetTempPath(), "SlateHUDUsageTest-" + Guid.NewGuid().ToString("N"));
+        string dir = Path.Combine(scratch, "usage-test-" + Guid.NewGuid().ToString("N"));
         string legacy = Path.Combine(dir, "legacy");
         Directory.CreateDirectory(dir);
         Directory.CreateDirectory(legacy);

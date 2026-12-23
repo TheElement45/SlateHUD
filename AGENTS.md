@@ -70,8 +70,8 @@ SlateHUD/
 │   ├── Variables.inc             # Portable defaults, geometry metrics, thresholds & theme/blur wiring
 │   ├── UserSettings.inc          # Local user overrides overlay (git-ignored; auto-seeded by helper/Lua)
 │   ├── Styles.inc                # Shared card, typography, bar & separator styles
-│   ├── Context.inc               # Shared suite context menu (slots 1–18) & DefaultDraggable=0
-│   ├── ContextMenu.lua           # Dynamic suite (1–18+) & custom menu builder + ensureUserSettings
+│   ├── Context.inc               # Shared suite context menu (slots 1–11) & DefaultDraggable=0
+│   ├── ContextMenu.lua           # Dynamic suite (1–11+) & custom menu builder + ensureUserSettings
 │   ├── Blur.inc                  # DWM Acrylic/Blur plugin measure (#BlurPlugin#: FrostBehind.dll default, FrostedGlass.dll fallback)
 │   ├── Themes/                   # Default, Cyberpunk, NordFrost, TokyoNight, Monochrome, WindowsAccent, CatppuccinMocha, GruvboxDark, Daylight
 │   ├── SlateHUDHelper.cs         # Daemon entry, lifecycle, SnapshotPublisher, WriteFast, EnsureUserSettings
@@ -177,10 +177,10 @@ Save time by using these exact mappings rather than grepping across skins, C#, C
 - All runtime/menu `!WriteKeyValue` writes (scale, opacity, theme, blur, `BlurTightFrame`, display placement, `LayoutMode`, `UiAnimations`, `SysHistory`, `SysLhmEnabled`, `SysSensorProvider`, `NetAutoScale`, `NetHistory`, `NetPingEnabled`) **must write to `#@#UserSettings.inc`**, never to `#@#Variables.inc` or skin `.ini` files. Ensure `UserSettings.inc` exists with `[Variables]` first via `ContextMenu.ensureUserSettings(SKIN)` in Lua or `SlateHUDHelper.EnsureUserSettings` in C#.
 - Theme files in `@Resources/Themes/` must define `[Variables]` with `ThemeName`, `ColorAccent`, `CardFill`, `CardStroke`, `BarBack`, `VisualizerGradient`, `ColorHistory2`, `ColorDivider`, `ColorPill`, `ColorSwitchFill`, `ColorInputFill`, `ColorCoverFill`, `ColorCoverNote`, and `ColorCheckboxEmpty`.
 
-### B. Context Menu Slot Contract (`1–18` vs `19–25`)
+### B. Context Menu Slot Contract (`1–11` vs `12–25`)
 - Rainmeter enforces a **25-slot limit** (`ContextTitle` / `ContextTitle2..25`).
-- Slots **1–18** belong to the shared suite menu. [`@Resources/Context.inc`](@Resources/Context.inc) and `SUITE_ITEMS` in [`@Resources/ContextMenu.lua`](@Resources/ContextMenu.lua) **must stay strictly identical**.
-- Skin-specific menu extensions (`System/System.ini` slots `19–23`, `Network/Network.ini` slots `19–25`, `Disks/Disks.ini` slots `19–25`, and `ContextMenu.openSuite(SKIN, extraItems)`) **must use slots 19–25**.
+- Slots **1–11** belong to the shared suite menu (Themes moved to the `System` header palette button so every widget gains 7 free slots). [`@Resources/Context.inc`](@Resources/Context.inc) and `SUITE_ITEMS` in [`@Resources/ContextMenu.lua`](@Resources/ContextMenu.lua) **must stay strictly identical**.
+- Skin-specific menu extensions (`NowPlaying.ini` slots `12–18`, `System/System.ini` slots `12–16`, `Network/Network.ini` slots `12–18`, `Disks/Disks.ini` slots `12–18`, and `ContextMenu.openSuite(SKIN, extraItems)`) **must use slots 12–25**.
 - Contextual item menus (`ContextMenu.openCustom(SKIN, items)`) write from slot `1` and clear the trailing slot (`N + 1`).
 - `Context.inc` sets `DefaultDraggable=0` and `OnRefreshAction=[!Draggable 0]`. Skins defining their own `OnRefreshAction` must retain the leading `[!Draggable 0]`.
 

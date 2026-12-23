@@ -10,9 +10,15 @@ function TestLayout(root, scratch)
             if w==1920 then check(fitted==s,'External monitor preferred size changed')
             else check(fitted<s,'Laptop widgets were not reduced to fit') end
             s=fitted
-            check(p[''].x>=origin+88*s-0.01,'Music covers the desktop icon rail')
+            check(math.abs((p[''].x - origin) - 8 * s) < 0.01, 'Left sidebar did not align to outer margin')
+            check(math.abs((p[''].x - origin) - ((origin + w) - (p.Games.x + 336 * s))) < 0.01, 'Sidebars are not symmetric')
+            check(math.abs((p.Network.x + 238 * s / 2) - (origin + w / 2)) < 0.01, 'Top status cluster is not centered')
             check(p.Apps.x==p[''].x,'Laptop Apps lost sidebar alignment')
-            check(p.Apps.y+(540+24)*s<=40+h,'Expanded six-category Apps falls outside the work area')
+            if w >= 1536 then
+                check(p.Apps.y+(540+24)*s<=40+h,'Expanded six-category Apps falls outside the work area')
+            else
+                check(p.Apps.y+388*s<=40+h,'Compact Apps falls outside the narrow work area')
+            end
             local boxes={}
             for name,size in pairs({['']={336,208},Disks={238,192},Network={238,192},System={238,334},Games={336,220}}) do
                 local point=p[name]
@@ -228,19 +234,21 @@ function TestLayout(root, scratch)
             'SetMediaHeight(140) did not restore docked Visualizer and Apps Y positions')
     end
     do
+        -- Layout stays symmetric regardless of DesktopTidy; opt-in IconRailW override still works.
         vars.DesktopTidy = '0'
         local plan0, _, s0 = PlanLayout({x=0,y=0,w=1920,h=1040}, 1.125, false, false)
         local narrow0 = FitScale(1280, 1.125, false)
         vars.DesktopTidy = '1'
         local plan1, _, s1 = PlanLayout({x=0,y=0,w=1920,h=1040}, 1.125, false, false)
         local narrow1 = FitScale(1280, 1.125, false)
-        check(plan0[''].x > 9, 'DesktopTidy=0 should reserve left IconRailW margin')
-        check(math.abs(plan1[''].x - 8 * s1) < 0.01, 'DesktopTidy=1 did not move left sidebar to outer margin')
-        check(math.abs(plan1[''].x - (1920 - (plan1.Games.x + 336 * s1))) < 0.01,
-            'DesktopTidy=1 sidebars are not symmetric')
-        check(math.abs((plan1.Network.x + 238 * s1 / 2) - 960) < 0.01,
-            'DesktopTidy=1 did not center Network card')
-        check(narrow1 > narrow0, 'DesktopTidy=1 did not free horizontal space on 1280px width')
+        check(s0 == s1 and narrow0 == narrow1, 'DesktopTidy must not change layout scale')
+        check(math.abs(plan0[''].x - plan1[''].x) < 0.01 and math.abs(plan0.Network.x - plan1.Network.x) < 0.01,
+            'DesktopTidy must not shift cards')
+        check(math.abs(plan0[''].x - 8 * s0) < 0.01, 'Default layout did not align left sidebar to outer margin')
+        check(math.abs(plan0[''].x - (1920 - (plan0.Games.x + 336 * s0))) < 0.01,
+            'Default sidebars are not symmetric')
+        check(math.abs((plan0.Network.x + 238 * s0 / 2) - 960) < 0.01,
+            'Default layout did not center Network card')
 
         local prevPlacement, prevPreferred = vars.LayoutPlacement, vars.PreferredUiScale
         vars.LayoutPlacement = 'external'
@@ -248,15 +256,19 @@ function TestLayout(root, scratch)
         vars.DesktopTidy = '0'; Update(); Update()
         local beforeTidy = #calls
         vars.DesktopTidy = '1'; Update()
-        local movedRoot, movedApps, tidyRefresh
+        local tidyMovedOrRefreshed = false
         for i = beforeTidy + 1, #calls do
             local c = calls[i]
-            if c[1] == '!Move' and c[4] == 'SlateHUD' then movedRoot = c[2] end
-            if c[1] == '!Move' and c[4] == 'SlateHUD\\Apps' then movedApps = c[2] end
-            if c[1] == '!Refresh' or c[1] == '!RefreshGroup' then tidyRefresh = true end
+            if c[1] == '!Move' or c[1] == '!Refresh' or c[1] == '!RefreshGroup' then tidyMovedOrRefreshed = true end
         end
-        check(movedRoot ~= nil and movedApps ~= nil and movedRoot == math.floor(plan1[''].x) and not tidyRefresh,
-            'Live DesktopTidy transition did not move Root/Apps left without refreshing on 1920px')
+        check(not tidyMovedOrRefreshed, 'Toggling DesktopTidy must not move or refresh skins')
+
+        vars.IconRailW = '80'
+        local railPlan = PlanLayout({x=0,y=0,w=1920,h=1040}, 1.125, false, false)
+        local railNarrow = FitScale(1280, 1.125, false)
+        check(railPlan[''].x > plan0[''].x + 80, 'Opt-in IconRailW=80 did not reserve left icon rail')
+        check(railNarrow < narrow0, 'Opt-in IconRailW=80 did not tighten FitScale on 1280px')
+        vars.IconRailW = nil
         vars.DesktopTidy = nil; vars.LayoutPlacement = prevPlacement; vars.PreferredUiScale = prevPreferred; Update()
     end
     do
@@ -455,7 +467,7 @@ function TestGpu(root,scratch)
     check(store.write(varsFile,'[Variables]\nSysHistory=0\n'),'System variables fixture failed')
     local now=os.time()
     check(store.write(gpuPath,('25, 2048, 8192, 55, 45, 30\nUPDATED=%d'):format(now)),'GPU fixture failed')
-    local vars={['@']=scratch .. '/',WarnUsage='80',CritUsage='95',WarnTemp='75',CritTemp='85',WarnMem='80',CritMem='92',SysHistory='0'}
+    local vars={['@']=scratch .. '/',WarnUsage='80',CritUsage='95',WarnTemp='75',CritTemp='85',WarnMem='80',CritMem='92',SysHistory='0',StatCardStyle='classic'}
     local measures={measureCPU=30,measureRAMPct=50,measureSWAPPct=40}
     local options,calls={},{}
     local realOpen=io.open
@@ -640,8 +652,8 @@ function TestGpu(root,scratch)
         local beforeLhm = #calls
         vars.SysLhmEnabled = '0'; ToggleLhm()
         check(vars.SysLhmEnabled == '1', 'ToggleLhm did not enable SysLhmEnabled')
-        check(options.Rainmeter and options.Rainmeter.ContextTitle22 == 'Toggle external sensors (On)',
-            'ToggleLhm did not update ContextTitle22 state')
+        check(options.Rainmeter and options.Rainmeter.ContextTitle15 == 'Toggle external sensors (On)',
+            'ToggleLhm did not update ContextTitle15 state')
         local wroteLhm = false
         for i = beforeLhm + 1, #calls do
             local c = calls[i]
@@ -654,35 +666,35 @@ function TestGpu(root,scratch)
         check(store.write(gpuPath, ('10, 1024, 8192, 45, 25, 0\nUPDATED=%d'):format(now)),
             'NVML transition fixture failed')
         vars.SysSensorProvider = 'auto'; vars.SysLhmEnabled = '0'; Update()
-        check(options.Rainmeter.ContextTitle20 == 'Toggle CPU/GPU history (On)' and
-            options.Rainmeter.ContextTitle21 == 'Toggle UI animations (On)' and
-            options.Rainmeter.ContextTitle22 == 'Toggle external sensors (Off)' and
-            options.Rainmeter.ContextTitle23 == 'Sensor priority: Auto',
+        check(options.Rainmeter.ContextTitle13 == 'Toggle CPU/GPU history (On)' and
+            options.Rainmeter.ContextTitle14 == 'Toggle UI animations (On)' and
+            options.Rainmeter.ContextTitle15 == 'Toggle external sensors (Off)' and
+            options.Rainmeter.ContextTitle16 == 'Sensor priority: Auto',
             'System context menu titles did not reflect live state')
         CycleSensorProvider()
         check(vars.SysSensorProvider == 'hwinfo' and vars.SysLhmEnabled == '0',
             'CycleSensorProvider did not advance auto -> hwinfo without mutating SysLhmEnabled')
-        check(options.Rainmeter.ContextTitle23 == 'Sensor priority: HWiNFO' and
+        check(options.Rainmeter.ContextTitle16 == 'Sensor priority: HWiNFO' and
             options.meterValueGPU.Text == 'Checking...',
             'CycleSensorProvider auto -> hwinfo missed live label or Checking transition grace')
         CycleSensorProvider()
         check(vars.SysSensorProvider == 'afterburner' and
-            options.Rainmeter.ContextTitle23 == 'Sensor priority: Afterburner' and
+            options.Rainmeter.ContextTitle16 == 'Sensor priority: Afterburner' and
             options.meterValueGPU.Text == 'Checking...',
             'CycleSensorProvider hwinfo -> afterburner missed live label or Checking transition grace')
         CycleSensorProvider()
         check(vars.SysSensorProvider == 'lhm' and
-            options.Rainmeter.ContextTitle23 == 'Sensor priority: LHM' and
+            options.Rainmeter.ContextTitle16 == 'Sensor priority: LHM' and
             options.meterValueGPU.Text == 'Checking...',
             'CycleSensorProvider afterburner -> lhm missed live label or Checking transition grace')
         CycleSensorProvider()
         check(vars.SysSensorProvider == 'nvml' and
-            options.Rainmeter.ContextTitle23 == 'Sensor priority: NVML' and
+            options.Rainmeter.ContextTitle16 == 'Sensor priority: NVML' and
             options.meterValueGPU.Text == '10% (45[\\x00B0]C [\\x00B7] 25W)',
             'CycleSensorProvider did not advance lhm -> nvml')
         CycleSensorProvider()
         check(vars.SysSensorProvider == 'auto' and
-            options.Rainmeter.ContextTitle23 == 'Sensor priority: Auto',
+            options.Rainmeter.ContextTitle16 == 'Sensor priority: Auto',
             'CycleSensorProvider did not wrap nvml -> auto')
         vars.PreferredUiScale = '1.125'; vars.CardOpacity = '85'; vars.LayoutPlacement = 'auto'
         vars.CurrentTheme = 'Cyberpunk'; vars.AcrylicBlur = 'None'
@@ -691,9 +703,29 @@ function TestGpu(root,scratch)
             options.Rainmeter.ContextTitle2 == '* Size: Readable' and
             options.Rainmeter.ContextTitle5 == '* Background: Frosted Glass' and
             options.Rainmeter.ContextTitle6 == '* Display: Auto' and
-            options.Rainmeter.ContextTitle11 == '* Theme: Cyberpunk' and
-            options.Rainmeter.ContextTitle18 == '* Blur: Off',
+            options.Rainmeter.ContextTitle11 == '* Blur: Off',
             'System suite menu presets did not mark active choices with * ')
+        OpenThemeMenu()
+        check(options.Rainmeter.ContextTitle3 == '* Cyberpunk' and
+            options.Rainmeter.ContextTitle10 == '' and
+            calls[#calls][1] == '!SkinCustomMenu',
+            'OpenThemeMenu did not list all 9 themes or mark active theme')
+        local beforeSetTheme = #calls
+        SetTheme('TokyoNight')
+        local wroteTheme, refreshedSuite = false, false
+        for i = beforeSetTheme + 1, #calls do
+            local c = calls[i]
+            if c[1] == '!WriteKeyValue' and c[3] == 'CurrentTheme' and c[4] == 'TokyoNight' and
+                c[5] == scratch .. '/UserSettings.inc' then wroteTheme = true end
+            if c[1] == '!RefreshGroup' and c[2] == 'SlateHUD' then refreshedSuite = true end
+        end
+        check(wroteTheme and refreshedSuite and vars.CurrentTheme == 'TokyoNight',
+            'SetTheme did not persist CurrentTheme and refresh SlateHUD')
+        SuiteMenu()
+        check(options.Rainmeter.ContextTitle11 == '* Blur: Off' and options.Rainmeter.ContextTitle12 == '---' and
+            options.Rainmeter.ContextTitle16 == 'Sensor priority: Auto' and options.Rainmeter.ContextTitle17 == '' and
+            calls[#calls][1] == '!SkinMenu',
+            'System SuiteMenu did not restore freed slots 1..16 cleanly')
         vars.PreferredUiScale = nil; vars.CardOpacity = nil; vars.LayoutPlacement = nil
         vars.CurrentTheme = nil; vars.AcrylicBlur = nil
 
@@ -738,6 +770,25 @@ function TestGpu(root,scratch)
         end
         check(enabledSwap, 'System.lua did not re-enable measureSWAP when helper PAGEFILE expired')
         io.open = origOpen2
+    end
+    -- Modern StatCardStyle splits primary percentages from muted secondary metadata.
+    do
+        local origOpen3 = io.open
+        io.open = function(p, m) if p == scratch .. '/Cache/gpu.txt' then return origOpen3(gpuPath, m) end return origOpen3(p, m) end
+        check(store.write(gpuPath, ('18, 1126, 6144, 43, 17, 0\nUPDATED=%d\nPAGEFILE=536870912,2147483648'):format(now)), 'Modern GPU fixture failed')
+        ToggleStyle()
+        check(vars.StatCardStyle == 'modern' and options.meterMemSectionLabel.Hidden == '0' and
+            options.meterValueGPU.Text == '18%' and options.meterSubGPU.Text == '43[\\x00B0]C [\\x00B7] 17W' and
+            options.meterValueVRAM.Text == '18%' and options.meterSubVRAM.Text == '1.1 / 6.0 GB' and
+            options.meterValueRAM.Text == '[measureRAMPct:0]%' and options.meterSubRAM.Text == '[measureRAMUsedGB:1] / [measureRAMTotalGB:1] GB' and
+            options.meterValueSWAP.Text == '25%' and options.meterSubSWAP.Text == '0.5 / 2.0 GB' and
+            vars.BarFillColorGPU == '#colorBar#',
+            'System modern ToggleStyle did not split telemetry rows')
+        ToggleStyle()
+        check(vars.StatCardStyle == 'classic' and options.meterMemSectionLabel.Hidden == '1' and
+            options.meterSubGPU.Hidden == '1' and options.meterSubVRAM.Hidden == '1',
+            'System ToggleStyle did not return to classic layout')
+        io.open = origOpen3
     end
     print('PASS: GPU idle versus failure, malformed samples, optional sensors, memoized CPU/RAM/GPU colors and stale/future timestamps')
 end
@@ -843,7 +894,7 @@ function TestMedia(root,scratch,entrySource)
     local parsed=entry.ParseMedia('TITLE=A | B||ARTIST=\233\155\168||COVER=||PLAYER=Brave||CAPS=1,1,1,0')
     check(parsed.TITLE=='A | B' and parsed.COVER=='' and parsed.PLAYER=='Brave','Empty media fields or single pipes broke parsing')
     check(hidden.MediaTimeline,'Idle timestamps remained visible')
-    check(options.MeterTrackTitle.Y=='((36+#CardShiftY#)*#UiScale#)' and options.MeterArtistName.Y=='((58+#CardShiftY#)*#UiScale#)',
+    check(options.MeterTrackTitle.Y=='((46+#CardShiftY#)*#UiScale#)' and options.MeterArtistName.Y=='((66+#CardShiftY#)*#UiScale#)',
         'Idle media header was not vertically balanced without timeline')
     local n=#calls;Control('next');check(#calls==n,'Inactive next control sent a command')
     Control('playpause');check(calls[#calls][2]=='MeasureOpenMusic','Idle play did not open music')
@@ -853,7 +904,7 @@ function TestMedia(root,scratch,entrySource)
     text='TITLE=Track||STATE=2||DUR=03:12||PLAYER=com.github.th-ch.youtube-music||CAPS=1,1,1,1';sample()
     check(variables.MediaSession=='YouTube Music','Player label exposed the YouTube Music app ID')
     check(not hidden.MediaTimeline,'Paused track lost its timeline')
-    check(options.MeterTrackTitle.Y=='((27+#CardShiftY#)*#UiScale#)' and options.MeterArtistName.Y=='((47+#CardShiftY#)*#UiScale#)',
+    check(options.MeterTrackTitle.Y=='((38+#CardShiftY#)*#UiScale#)' and options.MeterArtistName.Y=='((56+#CardShiftY#)*#UiScale#)',
         'Active timeline track did not restore compact header Y coordinates')
     Control('seek',150);check(options.MeasureSMTCCmd.Parameter=='seek 100','Seek was not bounded')
     Control('nextplayer');check(options.MeasureSMTCCmd.Parameter=='nextplayer','Session cycling command missing')
@@ -947,8 +998,8 @@ function TestMedia(root,scratch,entrySource)
     options.MeterPrevButton.FontColor='#ColorAccent#'
     RestoreControls()
     check(options.MeterPrevButton.FontColor=='#ColorPrimary#','Cached media failed to restore hover color')
-    check(options.MeterPlayPauseButton.MouseOverAction and options.MeterPlayPauseButton.MouseOverAction:find('#ColorPrimary#',1,true),
-        'Play/Pause hover did not contrast with resting #ColorAccent#')
+    check(options.MeterPlayPauseButton.MouseOverAction and options.MeterPlayPauseButton.MouseOverAction:find('16,15,13,255',1,true),
+        'Play/Pause hover did not use contrasting ink inside solid accent circle')
     check(options.MeterPrevButton.MouseOverAction and options.MeterPrevButton.MouseOverAction:find('#ColorAccent#',1,true),
         'Prev hover did not highlight with #ColorAccent#')
 
@@ -958,11 +1009,13 @@ function TestMedia(root,scratch,entrySource)
     entry.HoverControl('title')
     check(variables.MediaTitle=='Song \239\188\187Official Video\239\188\189 \239\188\1311' and
         variables.MediaArtist=='Band \239\188\1312' and
-        options.MeterAudioPillText.Text:find('Song \239\188\187Official Video\239\188\189 \239\188\1311',1,true) and
-        not options.MeterAudioPillText.Text:find('#1',1,true),
-        'Rainmeter syntax characters (#, [, ]) were not escaped in media metadata or hover hint')
+        options.MeterSourceText.Text:find('Song \239\188\187Official Video\239\188\189 \239\188\1311',1,true) and
+        not options.MeterSourceText.Text:find('#1',1,true),
+        'Rainmeter syntax characters (#, [, ]) were not escaped in media metadata or source-row hover hint')
     entry.LeaveControl('title')
-    check(options.MeterAudioPillText.Text=='%1','LeaveControl did not restore resting audio pill')
+    check(options.MeterSourceText.Text=='Spotify [Locked]' and options.MeterSourceIcon.Text=='[\\xE72E]' and
+        hidden.MeterSourceIcon==false and options.MeterAudioPillText.Text=='%1',
+        'LeaveControl did not restore player source row and lock glyph')
     check(hidden.MeterShuffleButton==false and hidden.MeterRepeatButton==false,
         'Shuffle and repeat buttons were not shown during active playback')
     check(options.MeterShuffleButton.FontColor=='#ColorAccent#' and
@@ -996,19 +1049,25 @@ function TestMedia(root,scratch,entrySource)
             options.MeterAudioPillIcon.Text=='[\\xE7F6]' and options.MeterAudioPillText.Text=='Headphones (WH-1000XM5)',
             'Stepped low volume or headphone glyph failed')
         entry.HoverControl('playpause')
-        check(options.MeterAudioPillText.Text=='Play / Pause','HoverControl(playpause) did not show hint in audio pill')
+        check(options.MeterSourceText.Text=='Play / Pause' and options.MeterAudioPillText.Text=='Headphones (WH-1000XM5)',
+            'HoverControl(playpause) did not route hint to source row without overwriting audio device')
         entry.HoverControl('prev')
-        check(options.MeterAudioPillText.Text=='Previous track','HoverControl(prev) did not show hint in audio pill')
+        check(options.MeterSourceText.Text=='Previous track' and options.MeterAudioPillText.Text=='Headphones (WH-1000XM5)',
+            'HoverControl(prev) did not route hint to source row without overwriting audio device')
         entry.HoverArt(true)
-        check(options.MeterAudioPillText.Text=='Click: focus player | Mid-click: refresh art','HoverArt did not show hint in audio pill')
+        check(options.MeterSourceText.Text=='Click: focus player | Mid-click: refresh art' and options.MeterAudioPillText.Text=='Headphones (WH-1000XM5)',
+            'HoverArt did not route hint to source row')
         entry.HoverSeek(true)
-        check(options.MeterAudioPillText.Text=='Click to seek','HoverSeek did not show hint in audio pill')
+        check(options.MeterSourceText.Text=='Click to seek' and options.MeterAudioPillText.Text=='Headphones (WH-1000XM5)',
+            'HoverSeek did not route hint to source row')
         entry.HighlightVolume(true)
-        check(options.MeterAudioPillText.Text=='Scroll: volume | Click: mute | Mid: switch','HighlightVolume did not show hint in audio pill')
+        check(options.MeterSourceText.Text=='Scroll: volume | Click: mute | Mid: switch' and options.MeterAudioPillText.Text=='Headphones (WH-1000XM5)',
+            'HighlightVolume did not route hint to source row')
         entry.HoverAudioPill(true)
         check(options.MeterAudioPillText.Text=='Click: switch output | Mid-click: mute','HoverAudioPill did not show pill action hint')
         entry.ResetHover()
-        check(options.MeterAudioPillText.Text=='Headphones (WH-1000XM5)','ResetHover did not restore audio device name')
+        check(options.MeterAudioPillText.Text=='Headphones (WH-1000XM5)' and options.MeterSourceText.Text=='Spotify [Locked]',
+            'ResetHover did not restore audio device name and player source row')
         devName, devVol = 'Speakers (Realtek)', 85
         entry.SyncAudio()
         check(options.MeterVolume.Text=='85%' and options.MeterVolIcon.Text=='[\\xE995]' and
@@ -1037,19 +1096,19 @@ function TestMedia(root,scratch,entrySource)
         check(accentWrite == scratch .. '/UserSettings.inc' and visCall,
             'ToggleCoverAccent did not persist to UserSettings.inc or notify Visualizer')
         check(options.MeterProgressBar.Shape2:find('120,180,255,255', 1, true) and
-            options.MeterPlayPauseButton.FontColor=='120,180,255,255' and
-            options.MeterPlayBg.Shape:find('120,180,255,42', 1, true),
-            'Active cover accent did not tint NowPlaying controls')
+            options.MeterPlayBg.Shape:find('Fill Color 120,180,255,255', 1, true) and
+            options.MeterPlayPauseButton.FontColor=='16,15,13,255',
+            'Active cover accent did not tint NowPlaying controls or solid play CTA')
         entry.ToggleCoverAccent()
-        check(variables.MediaCoverAccent=='0' and options.MeterPlayPauseButton.FontColor=='#ColorAccent#',
+        check(variables.MediaCoverAccent=='0' and options.MeterPlayBg.Shape:find('Fill Color #ColorAccent#', 1, true),
             'Disabling cover accent did not restore theme colors')
 
         entry.SuiteMenu()
-        check(options.Rainmeter.ContextTitle19=='---' and options.Rainmeter.ContextTitle20=='Focus player' and
-            options.Rainmeter.ContextTitle22=='Lock player (On)' and options.Rainmeter.ContextTitle23=='Switch player...' and
-            options.Rainmeter.ContextTitle24=='Album art accent (Off)' and options.Rainmeter.ContextTitle25=='Compact idle mode (Off)' and
+        check(options.Rainmeter.ContextTitle12=='---' and options.Rainmeter.ContextTitle13=='Focus player' and
+            options.Rainmeter.ContextTitle15=='Lock player (On)' and options.Rainmeter.ContextTitle16=='Switch player...' and
+            options.Rainmeter.ContextTitle17=='Album art accent (Off)' and options.Rainmeter.ContextTitle18=='Compact idle mode (Off)' and
             calls[#calls][1]=='!SkinMenu',
-            'SuiteMenu did not populate NowPlaying slots 19..25 cleanly')
+            'SuiteMenu did not populate NowPlaying slots 12..18 cleanly')
         entry.OpenPlayerPicker()
         check(options.Rainmeter.ContextTitle=='* Spotify [Locked]' and options.Rainmeter.ContextTitle2=='Edge' and
             calls[#calls][1]=='!SkinCustomMenu',
@@ -1233,6 +1292,16 @@ function TestBatteryUpdates(root)
     values.measureBattPct=10; Update()
     assert(options['meterValueBattPct:Text']=='10% !!','AlertSymbols=1 did not mark battery critical')
     vars.AlertSymbols='0'
+    assert(options['meterValueBattPct:FontSize']=='(14*#UiScale#)' and options['meterBattDivider:Hidden']=='0' and
+        options['meterLabelBattAC:Hidden']=='1','Battery modern hero layout did not initialize')
+    vars.StatCardStyle='classic'; ApplyStyle()
+    assert(options['meterValueBattPct:FontSize']=='#textSize#' and options['meterBattDivider:Hidden']=='1' and
+        options['meterLabelBattAC:Hidden']=='0' and options['meterBarShapeBatt:Hidden']=='1' and
+        options['meterBarShapeBattClassic:Hidden']=='0' and options['meterBarShapeBatt:Shape2']==nil,
+        'Battery classic layout did not switch cleanly')
+    vars.StatCardStyle='modern'; ApplyStyle()
+    assert(options['meterBarShapeBatt:Hidden']=='0' and options['meterBarShapeBattClassic:Hidden']=='1',
+        'Battery modern bar did not restore cleanly')
     do
         local origVar,origMeasure,origBang=SKIN.GetVariable,SKIN.GetMeasure,SKIN.Bang
         local blurVars={BlurFile='#@#Blur.inc',AcrylicBlur='Acrylic'}
@@ -1300,7 +1369,6 @@ function TestVisualizer(root,scratch)
     check(calls[#calls][3]=='Economy.ini','Fullscreen exit did not restore battery mode')
     check(store.read(vars.VisualizerModeFile)=='2\nHIDE=Economy.ini','Resuming lost the hidden state')
     vars.BlurFile='#@#Blur.inc'; vars.AcrylicBlur='Acrylic'; vars.VisualizerHideIdle='1'
-    local blurType='Acrylic'
     local blurType,origBang='Acrylic',SKIN.Bang
     peak=0
     function SKIN:GetMeasure(name)
@@ -1396,6 +1464,7 @@ function TestDisks(root, scratch)
         DiskUsageFile = diskUsageFile,
         WarnDisk = '85', CritDisk = '95', WarnDiskFreeGB = '20', CritDiskFreeGB = '5',
         DiskDisplayMode = 'both', DiskBinaryUnits = '1', DiskLogScale = '1',
+        StatCardStyle = 'classic',
         disk1 = 'C:', disk2 = 'D:', disk3 = 'E:',
         PreferredUiScale = '1.125', CurrentTheme = 'TokyoNight',
         CardOpacity = '110', LayoutPlacement = 'auto', AcrylicBlur = 'None'
@@ -1453,10 +1522,9 @@ function TestDisks(root, scratch)
             'Active Drive C click action not enabled on ' .. m)
     end
     check(options.Rainmeter.ContextTitle2 == '* Size: Readable' and
-        options.Rainmeter.ContextTitle13 == '* Theme: Tokyo Night' and
-        options.Rainmeter.ContextTitle20 == 'Disk display: % + free' and
-        options.Rainmeter.ContextTitle21 == 'Disk units: Binary (GiB)' and
-        options.Rainmeter.ContextTitle22 == 'Disk I/O scale: Log',
+        options.Rainmeter.ContextTitle13 == 'Disk display: % + free' and
+        options.Rainmeter.ContextTitle14 == 'Disk units: Binary (GiB)' and
+        options.Rainmeter.ContextTitle15 == 'Disk I/O scale: Log',
         'Disks context menu sync or titles incorrect')
 
     local unchanged = #calls
@@ -1466,15 +1534,15 @@ function TestDisks(root, scratch)
     ToggleDisplayMode()
     check(vars.DiskDisplayMode == 'free' and options.meterValueDiskC.Text == '250.0 GB free' and
         options.meterLabelDiskC.W == '(100*#UiScale#)' and options.meterValueDiskC.W == '(84*#UiScale#)' and
-        options.Rainmeter.ContextTitle20 == 'Disk display: Free only',
+        options.Rainmeter.ContextTitle13 == 'Disk display: Free only',
         'ToggleDisplayMode did not switch to free-only layout')
     ToggleUnits()
     check(vars.DiskBinaryUnits == '0' and options.meterValueDiskC.Text == '268.4 GB free' and
-        options.Rainmeter.ContextTitle21 == 'Disk units: Decimal (GB)',
+        options.Rainmeter.ContextTitle14 == 'Disk units: Decimal (GB)',
         'ToggleUnits did not switch to decimal GB')
     ToggleIoScale()
     check(vars.DiskLogScale == '0' and vars.DiskIoScaleText == 'Linear' and
-        options.Rainmeter.ContextTitle22 == 'Disk I/O scale: Linear' and
+        options.Rainmeter.ContextTitle15 == 'Disk I/O scale: Linear' and
         hasCall('!UpdateMeasure', 'measureDiskReadBar') and hasCall('!UpdateMeasure', 'measureDiskWriteBar'),
         'ToggleIoScale did not switch to linear scale and update I/O bar measures')
     local writtenKeys = {}
@@ -1485,6 +1553,19 @@ function TestDisks(root, scratch)
         'Disks toggles did not persist to UserSettings.inc')
     check((store.read(scratch .. '/UserSettings.inc') or ''):find('[Variables]', 1, true),
         'Disks toggles did not seed UserSettings.inc')
+    ToggleDisplayMode()
+    vars.StatCardStyle = 'modern'
+    ApplyStyle()
+    check(vars.StatCardStyle == 'modern' and options.meterIoSectionLabel.Hidden == '0' and
+        options.meterSubDiskC.Hidden == '0' and options.meterValueDiskC.Text == '50%' and
+        options.meterSubDiskC.Text == '268.4 GB free',
+        'Disks modern ApplyStyle did not switch to split layout')
+    vars.StatCardStyle = 'classic'
+    ApplyStyle()
+    ToggleDisplayMode()
+    check(vars.StatCardStyle == 'classic' and options.meterIoSectionLabel.Hidden == '1' and
+        options.meterSubDiskC.Hidden == '1',
+        'Disks ApplyStyle did not return to classic layout')
 
     -- Session / daily disk written accumulation and reset (DiskBinaryUnits is '0' after ToggleUnits)
     check(UsageDay(4, {year=2026, month=12, day=15, hour=3}) == '2026-12-14', 'UsageDay before reset hour did not roll to previous day')
@@ -1497,15 +1578,22 @@ function TestDisks(root, scratch)
     measures.measureDiskRead = {value = 5000000}
     measures.measureDiskWrite = {value = 10000000}
     Update()
-    check(vars.DiskWrittenText == '10.0 MB / 10.0 MB', 'DiskWrittenText did not accumulate write bytes: ' .. tostring(vars.DiskWrittenText))
+    check(vars.DiskWrittenText == '10.0 MB / 10.0 MB' and options.meterValueWritten.Text == '10.0 MB / 10.0 MB',
+        'DiskWrittenText did not accumulate write bytes: ' .. tostring(vars.DiskWrittenText))
+    vars.StatCardStyle = 'modern'
+    ApplyStyle()
+    check(options.meterValueWritten.Text == '10.0 MB', 'Disks modern meterValueWritten.Text froze instead of showing resolved session write')
+    vars.StatCardStyle = 'classic'
+    ApplyStyle()
+    check(options.meterValueWritten.Text == '10.0 MB / 10.0 MB', 'Disks classic meterValueWritten.Text did not restore resolved total')
     ToggleIoScale()
     check(vars.DiskWrittenText == '10.0 MB / 10.0 MB', 'ToggleIoScale double-counted disk I/O: ' .. tostring(vars.DiskWrittenText))
     ToggleIoScale()
     check(vars.DiskWrittenText == '10.0 MB / 10.0 MB', 'Second ToggleIoScale double-counted disk I/O: ' .. tostring(vars.DiskWrittenText))
     check(vars.DiskWrittenTooltip:find('10.0 MB write', 1, true) and vars.DiskWrittenTooltip:find('5.0 MB read', 1, true),
         'DiskWrittenTooltip missing read/write breakdown: ' .. tostring(vars.DiskWrittenTooltip))
-    check(options.Rainmeter.ContextTitle23 == 'Reset session disk I/O', 'Disks ContextTitle23 missing')
-    check(options.Rainmeter.ContextTitle24 == "Reset today's disk I/O", 'Disks ContextTitle24 missing')
+    check(options.Rainmeter.ContextTitle16 == 'Reset session disk I/O', 'Disks ContextTitle16 missing')
+    check(options.Rainmeter.ContextTitle17 == "Reset today's disk I/O", 'Disks ContextTitle17 missing')
     ResetSessionIO()
     check(vars.DiskWrittenText:find('^0%.0 MB / 10%.0 MB$'), 'ResetSessionIO did not zero session counter: ' .. tostring(vars.DiskWrittenText))
     ResetDailyIO()
@@ -1574,7 +1662,7 @@ function TestDisks(root, scratch)
         'ResetDailyIO did not zero today while preserving past days in disk-history.csv: ' .. afterResetCsv)
     check(vars.DiskWrittenTooltip:find('All time: 12.0 MB write / 9.0 MB read', 1, true) ~= nil,
         'ResetDailyIO did not preserve all-time totals: ' .. tostring(vars.DiskWrittenTooltip))
-    check(options.Rainmeter.ContextTitle25 == 'Open disk usage log', 'Disks ContextTitle25 missing')
+    check(options.Rainmeter.ContextTitle18 == 'Open disk usage log', 'Disks ContextTitle18 missing')
     OpenUsageLog()
     check(hasCall('["' .. diskHistoryFile .. '"]'), 'OpenUsageLog did not launch disk-history.csv')
 

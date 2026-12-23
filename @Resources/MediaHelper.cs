@@ -901,25 +901,43 @@ partial class SlateHUDHelper
 
     static readonly Regex SafeUwpAumidPattern = new Regex(@"^[A-Za-z0-9._-]+![A-Za-z0-9._-]+$", RegexOptions.CultureInvariant);
 
+    const uint GW_OWNER = 4;
+    const int GWL_EXSTYLE = -20;
+    const int WS_EX_TOOLWINDOW = 0x00000080;
+
     delegate bool FocusEnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool EnumWindows(FocusEnumWindowsProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int dwProcessId);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out FocusRect rect);
     [StructLayout(LayoutKind.Sequential)] struct FocusRect { public int Left, Top, Right, Bottom; }
 
-    static List<string> GetCandidateProcessNames(string aumid)
+    static bool IsBrowserAumid(string lower)
+    {
+        return lower.Contains("msedge") || lower.Contains("chrome") || lower.Contains("brave") ||
+               lower.Contains("firefox") || lower.Contains("opera") || lower.Contains("vivaldi");
+    }
+
+    internal static List<string> GetCandidateProcessNames(string aumid)
     {
         var names = new List<string>();
         if (string.IsNullOrWhiteSpace(aumid)) return names;
         string lower = aumid.ToLowerInvariant();
-        if (lower.Contains("youtube") || lower.Contains("pear"))
+        bool isBrowser = IsBrowserAumid(lower);
+        if (!isBrowser && (lower.Contains("youtube") || lower.Contains("pear")))
         {
             names.Add("YouTube Music");
+            names.Add("YouTubeMusic");
+            names.Add("youtube-music");
             names.Add("Pear Desktop");
             names.Add("PearDesktop");
         }
@@ -958,7 +976,55 @@ partial class SlateHUDHelper
         return names;
     }
 
+    internal static int ScoreFocusWindow(string windowTitle, string aumid, string trackTitle)
+    {
+        if (string.IsNullOrWhiteSpace(windowTitle)) return 0;
+        string lowerAumid = (aumid ?? "").ToLowerInvariant();
+        bool isBrowser = IsBrowserAumid(lowerAumid);
+        int score = 0;
+
+        string safeTrack = (trackTitle ?? "").Trim();
+        if (safeTrack.Length >= 3 && !string.Equals(safeTrack, "No Track Playing", StringComparison.OrdinalIgnoreCase))
+        {
+            if (windowTitle.IndexOf(safeTrack, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                score += 100;
+            }
+            else
+            {
+                int sep = safeTrack.IndexOf(" - ", StringComparison.Ordinal);
+                if (sep >= 4)
+                {
+                    string prefix = safeTrack.Substring(0, sep).Trim();
+                    if (prefix.Length >= 4 && windowTitle.IndexOf(prefix, StringComparison.OrdinalIgnoreCase) >= 0)
+                        score += 70;
+                }
+            }
+        }
+
+        if (!isBrowser && (lowerAumid.Contains("youtube") || lowerAumid.Contains("pear")))
+        {
+            if (windowTitle.IndexOf("youtube music", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                windowTitle.IndexOf("pear", StringComparison.OrdinalIgnoreCase) >= 0)
+                score += 25;
+        }
+        else if (isBrowser)
+        {
+            if (windowTitle.IndexOf("youtube music", StringComparison.OrdinalIgnoreCase) >= 0)
+                score += 22;
+            else if (windowTitle.IndexOf("youtube", StringComparison.OrdinalIgnoreCase) >= 0)
+                score += 20;
+        }
+
+        return score;
+    }
+
     static bool FocusPlayerWindow(string aumid)
+    {
+        return FocusPlayerWindow(aumid, "");
+    }
+
+    static bool FocusPlayerWindow(string aumid, string trackTitle)
     {
         if (string.IsNullOrWhiteSpace(aumid)) return false;
         var pids = new HashSet<uint>();
@@ -984,25 +1050,61 @@ partial class SlateHUDHelper
 
         if (pids.Count > 0)
         {
-            IntPtr found = IntPtr.Zero;
+            IntPtr bestMain = IntPtr.Zero;
+            int bestScore = -1;
+            long bestArea = -1;
+            IntPtr fallbackWnd = IntPtr.Zero;
+            long fallbackArea = -1;
+
             EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
             {
                 if (!IsWindowVisible(hWnd) && !IsIconic(hWnd)) return true;
                 uint pid;
                 GetWindowThreadProcessId(hWnd, out pid);
                 if (!pids.Contains(pid)) return true;
-                FocusRect r;
-                if (!IsIconic(hWnd) && (!GetWindowRect(hWnd, out r) || (r.Right - r.Left) <= 1 || (r.Bottom - r.Top) <= 1))
-                    return true;
-                found = hWnd;
-                return false;
+                long area = 0;
+                if (!IsIconic(hWnd))
+                {
+                    FocusRect r;
+                    if (!GetWindowRect(hWnd, out r) || (r.Right - r.Left) <= 1 || (r.Bottom - r.Top) <= 1)
+                        return true;
+                    area = (long)(r.Right - r.Left) * (long)(r.Bottom - r.Top);
+                }
+                else
+                {
+                    area = 100000;
+                }
+
+                bool owned = GetWindow(hWnd, GW_OWNER) != IntPtr.Zero;
+                bool tool = (GetWindowLong(hWnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0;
+                int len = GetWindowTextLength(hWnd);
+                if (!owned && !tool && len > 0)
+                {
+                    var sb = new StringBuilder(Math.Min(len + 1, 512));
+                    GetWindowText(hWnd, sb, sb.Capacity);
+                    int score = ScoreFocusWindow(sb.ToString(), aumid, trackTitle);
+                    if (score > bestScore || (score == bestScore && area > bestArea))
+                    {
+                        bestScore = score;
+                        bestArea = area;
+                        bestMain = hWnd;
+                    }
+                }
+                else if (area > fallbackArea)
+                {
+                    fallbackArea = area;
+                    fallbackWnd = hWnd;
+                }
+                return true;
             }, IntPtr.Zero);
 
-            if (found != IntPtr.Zero)
+            IntPtr target = bestMain != IntPtr.Zero ? bestMain : fallbackWnd;
+            if (target != IntPtr.Zero)
             {
                 try { AllowSetForegroundWindow(-1); } catch { }
-                if (IsIconic(found)) ShowWindow(found, 9);
-                SetForegroundWindow(found);
+                if (IsIconic(target)) ShowWindow(target, 9);
+                BringWindowToTop(target);
+                SetForegroundWindow(target);
                 return true;
             }
         }
@@ -1114,7 +1216,14 @@ partial class SlateHUDHelper
 
         if (cmd == "focusplayer")
         {
-            bool focused = FocusPlayerWindow(session.SourceAppUserModelId);
+            string trackTitle = "";
+            try
+            {
+                var focusProps = await AsTask(session.TryGetMediaPropertiesAsync());
+                if (focusProps != null) trackTitle = Clean(focusProps.Title, "");
+            }
+            catch { }
+            bool focused = FocusPlayerWindow(session.SourceAppUserModelId, trackTitle);
             return focused
                 ? new ControlResult { Ok = true, Message = "OK" }
                 : new ControlResult { Ok = false, Message = "MEDIA:ERROR Could not focus player window" };

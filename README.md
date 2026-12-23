@@ -55,7 +55,7 @@ If Visual Studio C++ Build Tools are not installed, pass `-SkipPlugin` to compil
      ```
    - **Game Hub:** Load `SlateHUD\Games\Games.ini`, set `GamesFolder` (and optionally `GamesFolders` / `GamesExcludedDrives`) in `@Resources\UserSettings.inc`, and click **SCAN**.
 2. **Load skins in Rainmeter:** Load `NowPlaying.ini`, `System\System.ini`, `Network\Network.ini`, `Disks\Disks.ini`, `Battery\Battery.ini`, `Visualizer\Visualizer.ini`, `Apps\Apps.ini`, `Games\Games.ini`, and `Notes\Notes.ini` (all share `Group=SlateHUD`).
-3. **Customize via right-click menu:** Every card shares a suite menu for **Size** (`Compact` / `Readable`), **Opacity** (`Dark` / `Translucent` / `Frosted Glass`), **Display Target** (`Auto` / `External` / `Laptop`), **Themes** (`Amber`, `Cyberpunk`, `Nord Frost`, `Tokyo Night`, `Monochrome Stealth`, `Windows Accent Sync`), and **Blur** (`DWM Acrylic` enables tight DWM framing and requires placing third-party 64-bit `FrostBehind.dll` — or `FrostedGlass.dll` if `BlurPlugin=FrostedGlass` — in `%APPDATA%\Rainmeter\Plugins\` or `<RainmeterDirectory>\Plugins\`). Right-click **System** for **Toggle UI animations**; right-click **Apps** for **Tidy desktop** (hides This PC, Recycle Bin, `Desktop\Apps` & `Desktop\Games` in one click) and **Auto-import shortcuts**. All choices save to `@Resources\UserSettings.inc`.
+3. **Customize via System header & right-click menu:** Every card shares a compact 11-slot suite menu for **Size** (`Compact` / `Readable`), **Opacity** (`Dark` / `Translucent` / `Frosted Glass`), **Display Target** (`Auto` / `External` / `Laptop`), and **Blur** (`DWM Acrylic` enables tight DWM framing and requires placing third-party 64-bit `FrostBehind.dll` — or `FrostedGlass.dll` if `BlurPlugin=FrostedGlass` — in `%APPDATA%\Rainmeter\Plugins\` or `<RainmeterDirectory>\Plugins\`). Use the **System** card header icons to switch between **all 9 themes** (palette icon) and toggle **Modern / Classic** telemetry cards. Right-click **System** for **Toggle UI animations**; right-click **Apps** for **Tidy desktop** (hides This PC, Recycle Bin, `Desktop\Apps` & `Desktop\Games` in one click) and **Auto-import shortcuts**. All choices save to `@Resources\UserSettings.inc`.
 
 ---
 
@@ -145,8 +145,8 @@ SlateHUD/
     ├── UserSettings.inc          # Local user overrides (git-ignored; auto-seeded by SlateHUDHelper.exe)
     ├── Styles.inc                # Shared card, typography, and bar styles
     ├── Blur.inc                  # Optional DWM Acrylic blur configuration (`FrostBehind` default; optional unbundled `.dll`)
-    ├── Context.inc               # Shared 18-slot suite context menu & DefaultDraggable=0
-    ├── ContextMenu.lua           # Dynamic suite (1–18) & item (1–N) menu builder
+    ├── Context.inc               # Shared 11-slot suite context menu & DefaultDraggable=0
+    ├── ContextMenu.lua           # Dynamic suite (1–11) & item (1–N) menu builder
     ├── Themes/                   # Theme presets (Default, Cyberpunk, NordFrost, TokyoNight, etc.)
     ├── Plugin/
     │   └── SlateHUD.cpp          # Thin native x64 Rainmeter plugin bridge (shared memory + pipe IPC)

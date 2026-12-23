@@ -131,31 +131,32 @@ function RunNetworkTests(root, scratch)
         PingFinished()
         Update()
         check(vars.NetPingText == sample[2], 'Wrong ping display for ' .. sample[1])
+        check(options.meterPingValue.Text == sample[2], 'meterPingValue.Text froze or diverged for ' .. sample[1] .. ': ' .. tostring(options.meterPingValue.Text))
         check(options.meterPingValue.FontColor == sample[3], 'Wrong ping severity for ' .. sample[1])
         check(options.measurePing.UpdateRate == '5', 'Fast ping rate was not restored')
     end
     clock = clock + 11
     Update()
-    check(vars.NetPingText == 'Unavailable', 'Missing ping callback left a stale latency visible')
+    check(vars.NetPingText == 'Unavailable' and options.meterPingValue.Text == 'Unavailable', 'Missing ping callback left a stale latency visible')
     values.measurePing = 25
     PingFinished()
-    check(vars.NetPingText == '25 ms', 'PingFinished did not apply immediately before Update()')
+    check(vars.NetPingText == '25 ms' and options.meterPingValue.Text == '25 ms', 'PingFinished did not apply immediately before Update()')
     local tipBefore = vars.NetPingTooltip
     Update()
     check(vars.NetPingText == '25 ms' and vars.NetPingTooltip == tipBefore, 'Ping did not recover after failure or changed state on Update')
-    check(options.Rainmeter and options.Rainmeter.ContextTitle20 == 'Toggle traffic history (Off)' and
-        options.Rainmeter.ContextTitle21 == 'Toggle ping monitoring (Off)' and
-        options.Rainmeter.ContextTitle22 == 'Switch traffic scale (Auto)',
+    check(options.Rainmeter and options.Rainmeter.ContextTitle13 == 'Toggle traffic history (Off)' and
+        options.Rainmeter.ContextTitle14 == 'Toggle ping monitoring (Off)' and
+        options.Rainmeter.ContextTitle15 == 'Switch traffic scale (Auto)',
         'Initial Network context menu titles missing live state')
     local userSettings = vars['@'] .. 'UserSettings.inc'
     ToggleScale()
     check(vars.NetAutoScale == '0' and vars.NetScaleText == 'Fixed', 'Fixed scale toggle failed')
-    check(options.Rainmeter.ContextTitle22 == 'Switch traffic scale (Fixed)',
-        'Fixed scale toggle did not update ContextTitle22')
+    check(options.Rainmeter.ContextTitle15 == 'Switch traffic scale (Fixed)',
+        'Fixed scale toggle did not update ContextTitle15')
     ToggleScale()
     check(vars.NetAutoScale == '1' and vars.NetScaleText == 'Auto', 'Automatic scale toggle failed')
-    check(options.Rainmeter.ContextTitle22 == 'Switch traffic scale (Auto)',
-        'Automatic scale toggle did not update ContextTitle22')
+    check(options.Rainmeter.ContextTitle15 == 'Switch traffic scale (Auto)',
+        'Automatic scale toggle did not update ContextTitle15')
     check(count('!WriteKeyValue','Variables','NetAutoScale',userSettings)==2,'Scale choices were not persisted to UserSettings.inc')
     ToggleHistory(); check(count('!WriteKeyValue','Variables','NetHistory',userSettings)==1 and count('!Refresh')==1 and
         count('!SetVariable','NetHistory','1')==1,
@@ -315,7 +316,7 @@ function RunNetworkTests(root, scratch)
     -- DNS picker, custom DNS entries, persistence and suite menu
     SuiteMenu()
     check(count('!SkinMenu') >= 1, 'SuiteMenu did not open !SkinMenu')
-    check(options.Rainmeter.ContextTitle25 == 'DNS server...', 'SuiteMenu missing ContextTitle25 DNS server...')
+    check(options.Rainmeter.ContextTitle18 == 'DNS server...', 'SuiteMenu missing ContextTitle18 DNS server...')
 
     values.MeasureNetworkBridge = 'VPN=0\nVPNNAME=\nDNS=Cloudflare\nDNSRAW=1.1.1.1\nDNSMODE=static'
     Update()

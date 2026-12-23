@@ -10,13 +10,6 @@ local SUITE_ITEMS = {
     {'Display: External', '[!WriteKeyValue Variables LayoutPlacement external "#@#UserSettings.inc"][!SetVariableGroup LayoutPlacement external SlateHUD][!UpdateMeasure MeasureLayout "#ROOTCONFIG#\\System"]'},
     {'Display: Laptop', '[!WriteKeyValue Variables LayoutPlacement laptop "#@#UserSettings.inc"][!SetVariableGroup LayoutPlacement laptop SlateHUD][!UpdateMeasure MeasureLayout "#ROOTCONFIG#\\System"]'},
     {'---', '[]'},
-    {'Theme: Amber (Default)', '[!WriteKeyValue Variables CurrentTheme "Default" "#@#UserSettings.inc"][!Delay 100][!RefreshGroup SlateHUD]'},
-    {'Theme: Cyberpunk', '[!WriteKeyValue Variables CurrentTheme "Cyberpunk" "#@#UserSettings.inc"][!Delay 100][!RefreshGroup SlateHUD]'},
-    {'Theme: Nord Frost', '[!WriteKeyValue Variables CurrentTheme "NordFrost" "#@#UserSettings.inc"][!Delay 100][!RefreshGroup SlateHUD]'},
-    {'Theme: Tokyo Night', '[!WriteKeyValue Variables CurrentTheme "TokyoNight" "#@#UserSettings.inc"][!Delay 100][!RefreshGroup SlateHUD]'},
-    {'Theme: Monochrome Stealth', '[!WriteKeyValue Variables CurrentTheme "Monochrome" "#@#UserSettings.inc"][!Delay 100][!RefreshGroup SlateHUD]'},
-    {'Theme: Windows Accent Sync', '[!WriteKeyValue Variables CurrentTheme "WindowsAccent" "#@#UserSettings.inc"][!Delay 100][!RefreshGroup SlateHUD]'},
-    {'---', '[]'},
     {'Blur: DWM Acrylic', '[!WriteKeyValue Variables AcrylicBlur Acrylic "#@#UserSettings.inc"][!WriteKeyValue Variables BlurFile "#*@*#Blur.inc" "#@#UserSettings.inc"][!WriteKeyValue Variables BlurTightFrame 1 "#@#UserSettings.inc"][!Delay 100][!RefreshGroup SlateHUD]'},
     {'Blur: Off', '[!WriteKeyValue Variables AcrylicBlur None "#@#UserSettings.inc"][!WriteKeyValue Variables BlurFile "" "#@#UserSettings.inc"][!WriteKeyValue Variables BlurTightFrame 0 "#@#UserSettings.inc"][!Delay 100][!RefreshGroup SlateHUD]'}
 }
@@ -60,16 +53,10 @@ local function isSlotActive(skin, slot)
     elseif slot == 6 then return (skin:GetVariable('LayoutPlacement', '') or ''):lower() == 'auto'
     elseif slot == 7 then return (skin:GetVariable('LayoutPlacement', '') or ''):lower() == 'external'
     elseif slot == 8 then return (skin:GetVariable('LayoutPlacement', '') or ''):lower() == 'laptop'
-    elseif slot == 10 then return skin:GetVariable('CurrentTheme', '') == 'Default'
-    elseif slot == 11 then return skin:GetVariable('CurrentTheme', '') == 'Cyberpunk'
-    elseif slot == 12 then return skin:GetVariable('CurrentTheme', '') == 'NordFrost'
-    elseif slot == 13 then return skin:GetVariable('CurrentTheme', '') == 'TokyoNight'
-    elseif slot == 14 then return skin:GetVariable('CurrentTheme', '') == 'Monochrome'
-    elseif slot == 15 then return skin:GetVariable('CurrentTheme', '') == 'WindowsAccent'
-    elseif slot == 17 then
+    elseif slot == 10 then
         local b = (skin:GetVariable('AcrylicBlur', '') or ''):lower()
         return b == 'acrylic' or b == 'blur'
-    elseif slot == 18 then
+    elseif slot == 11 then
         return (skin:GetVariable('AcrylicBlur', '') or ''):lower() == 'none'
     end
     return false

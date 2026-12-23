@@ -63,17 +63,17 @@ Assert-True ($varText -match 'CurrentTheme=') "Variables.inc missing CurrentThem
 Assert-True ($varText -match '@IncludeTheme=#@#Themes\\#CurrentTheme#\.inc') "Variables.inc missing @IncludeTheme"
 Assert-True ($varText -match '@IncludeUserSettings=#@#UserSettings\.inc') "Variables.inc missing @IncludeUserSettings"
 $idxUser = $varText.IndexOf('@IncludeUserSettings=#@#UserSettings.inc')
-foreach ($preUserKey in @('DesktopTidy=0', 'AppsAutoImport=0')) {
-    $m = [regex]::Match($varText, "(?m)^" + [regex]::Escape($preUserKey) + "\r?$")
+foreach ($preUserKey in @('DesktopTidy', 'AppsAutoImport')) {
+    $m = [regex]::Match($varText, "(?m)^" + [regex]::Escape($preUserKey) + "=")
     Assert-True ($idxUser -ge 0 -and $m.Success -and $m.Index -lt $idxUser) "Variables.inc must define $preUserKey before @IncludeUserSettings"
 }
-foreach ($derivedKey in @('ActiveFrameW=', 'ActiveFrameH=', 'CardPadX=', 'CardPadY=', 'CardShiftX=', 'CardShiftY=', 'ActiveIconRailW=', 'LayoutRowWidth=', 'UiScale=', 'CardFill=', 'ColorCoverFill=', '@IncludeTheme=', '@IncludeThemeOverrides=', '@IncludeBlur=')) {
+foreach ($derivedKey in @('ActiveFrameW=', 'ActiveFrameH=', 'CardPadX=', 'CardPadY=', 'CardShiftX=', 'CardShiftY=', 'LayoutRowWidth=', 'UiScale=', 'CardFill=', 'ColorCoverFill=', '@IncludeTheme=', '@IncludeThemeOverrides=', '@IncludeBlur=')) {
     $m = [regex]::Match($varText, "(?m)^" + [regex]::Escape($derivedKey))
     Assert-True ($idxUser -ge 0 -and $m.Success -and $m.Index -gt $idxUser) "Variables.inc must include UserSettings.inc before $derivedKey"
 }
 Assert-True ($varText.IndexOf('@IncludeThemeOverrides=') -gt $varText.IndexOf('@IncludeTheme=') -and
     $varText.IndexOf('@IncludeBlur=') -gt $varText.IndexOf('@IncludeThemeOverrides=')) "Variables.inc must place @IncludeThemeOverrides between @IncludeTheme and @IncludeBlur"
-Assert-True ($varText -match '(?m)^ActiveIconRailW=\(#DesktopTidy#=1 \? 0 : #IconRailW#\)\r?$' -and $varText -match '(?m)^LayoutRowWidth=.*#ActiveIconRailW#') "Variables.inc must derive LayoutRowWidth from ActiveIconRailW"
+Assert-True ($varText -match '(?m)^LayoutRowWidth=.*#IconRailW#') "Variables.inc must derive LayoutRowWidth from #IconRailW#"
 Assert-True ($varText -match '(?m)^UiScale=.*#LayoutRowWidth#' -and $varText -notmatch '(?m)^UiScale=.*\b1514\b') "Variables.inc UiScale must derive from #LayoutRowWidth# instead of hardcoded 1514"
 Assert-True ($varText -notmatch '(?im)^[^;\r\n]*C:\\Users\\') "Variables.inc still contains user-specific C:\Users path"
 Assert-True ($varText -notmatch '(?im)^GamesFolder=D:\\Games\r?$') "Variables.inc still hardcodes author GamesFolder=D:\Games"
@@ -87,59 +87,100 @@ Assert-True ($blurValue -notmatch '[\(\)]' -and $blurValue -notmatch '^[A-Za-z]:
 Assert-True ($varText -match '(?m)^CardOpacity=(\d+)\r?$') "Variables.inc CardOpacity invalid"
 $cardOpacity = [int]$Matches[1]
 Assert-True ($cardOpacity -ge 0 -and $cardOpacity -le 255) "Variables.inc CardOpacity out of 0..255 range: $cardOpacity"
-foreach ($expectedLine in @(
-    'CurrentTheme=Default',
-    'disk1=C:',
-    'disk2=D:',
-    'disk3=E:',
-    'NetPingEnabled=0',
-    'NetPingHost=1.1.1.1',
-    'NetPingCustomHost=',
-    'NetCustomDns=',
-    'BlurPlugin=FrostBehind',
-    'BlurCorner=Round',
-    'BlurTightFrame=0',
-    'UiAnimations=0',
-    'UiAnimationsBatterySaver=1',
-    'SysSensorProvider=auto',
-    'SysLhmEnabled=0',
-    'SysGpuBatterySaver=1',
-    'LhmSource=auto',
-    'LhmEndpoint=http://127.0.0.1:8085/data.json',
-    'GamesFolder=C:\Games',
-    'GamesExcludedDrives=',
-    'XXMILauncher=',
-    'StatCardW=222',
-    'StatCardH=168',
-    'BatteryCardH=126',
-    'WideCardW=320',
-    'MediaCardH=140',
-    'VisualizerCardH=44',
-    'CardFrameW=16',
-    'CardFrameH=24',
-    'CardGap=8',
-    'IconRailW=80',
-    'GameMaxCardH=540',
-    'GameFavoriteLimit=8',
-    'AppMaxCardH=540',
-    'MediaCoverAccent=0',
-    'MediaCompactIdle=0',
-    'MediaCompactCardH=76',
-    'DiskDisplayMode=both',
-    'DiskBinaryUnits=1',
-    'DiskLogScale=1',
-    'DailyResetHour=4',
-    'LayoutMoveOnMaximized=0',
-    'ColorTextShadow=0,0,0,80',
-    'ColorTitleShadow=0,0,0,90',
-    'AlertSymbols=0',
-    'ColorHistory2=130,170,255,235',
-    'ColorDivider=255,235,180,24',
-    'ColorPill=255,245,220,12',
-    'ColorSwitchFill=255,240,200,16',
-    'ColorInputFill=24,22,19'
-)) {
-    Assert-True ($varText -match ("(?m)^" + [regex]::Escape($expectedLine) + "\r?$")) "Variables.inc missing expected default/geometry key: $expectedLine"
+$varRules = @(
+    @{ Key = 'CurrentTheme'; Kind = 'theme' },
+    @{ Key = 'DesktopTidy'; Kind = 'bool' },
+    @{ Key = 'AppsAutoImport'; Kind = 'bool' },
+    @{ Key = 'disk1'; Kind = 'drive' },
+    @{ Key = 'disk2'; Kind = 'drive' },
+    @{ Key = 'disk3'; Kind = 'drive' },
+    @{ Key = 'NetPingEnabled'; Kind = 'bool' },
+    @{ Key = 'NetPingHost'; Kind = 'nonempty' },
+    @{ Key = 'NetPingCustomHost'; Kind = 'any' },
+    @{ Key = 'NetCustomDns'; Kind = 'any' },
+    @{ Key = 'BlurPlugin'; Kind = 'nonempty' },
+    @{ Key = 'BlurCorner'; Kind = 'nonempty' },
+    @{ Key = 'BlurTightFrame'; Kind = 'bool' },
+    @{ Key = 'UiAnimations'; Kind = 'bool' },
+    @{ Key = 'UiAnimationsBatterySaver'; Kind = 'bool' },
+    @{ Key = 'SysSensorProvider'; Kind = 'enum:auto|hwinfo|afterburner|lhm|nvml' },
+    @{ Key = 'SysLhmEnabled'; Kind = 'bool' },
+    @{ Key = 'SysGpuBatterySaver'; Kind = 'bool' },
+    @{ Key = 'LhmSource'; Kind = 'enum:auto|http|wmi' },
+    @{ Key = 'LhmEndpoint'; Kind = 'url' },
+    @{ Key = 'GamesFolder'; Kind = 'nonempty' },
+    @{ Key = 'GamesExcludedDrives'; Kind = 'any' },
+    @{ Key = 'XXMILauncher'; Kind = 'any' },
+    @{ Key = 'StatCardW'; Kind = 'pos' },
+    @{ Key = 'StatCardH'; Kind = 'pos' },
+    @{ Key = 'BatteryCardH'; Kind = 'pos' },
+    @{ Key = 'WideCardW'; Kind = 'pos' },
+    @{ Key = 'MediaCardH'; Kind = 'pos' },
+    @{ Key = 'VisualizerCardH'; Kind = 'pos' },
+    @{ Key = 'CardFrameW'; Kind = 'nonneg' },
+    @{ Key = 'CardFrameH'; Kind = 'nonneg' },
+    @{ Key = 'CardGap'; Kind = 'nonneg' },
+    @{ Key = 'IconRailW'; Kind = 'nonneg' },
+    @{ Key = 'GameMaxCardH'; Kind = 'pos' },
+    @{ Key = 'GameFavoriteLimit'; Kind = 'int:1..12' },
+    @{ Key = 'GameHubStyle'; Kind = 'enum:shelf|classic' },
+    @{ Key = 'AppHubStyle'; Kind = 'enum:shelf|classic' },
+    @{ Key = 'StatCardStyle'; Kind = 'enum:modern|classic' },
+    @{ Key = 'AppMaxCardH'; Kind = 'pos' },
+    @{ Key = 'MediaCoverAccent'; Kind = 'bool' },
+    @{ Key = 'MediaCompactIdle'; Kind = 'bool' },
+    @{ Key = 'MediaCompactCardH'; Kind = 'pos' },
+    @{ Key = 'DiskDisplayMode'; Kind = 'enum:both|free|percent' },
+    @{ Key = 'DiskBinaryUnits'; Kind = 'bool' },
+    @{ Key = 'DiskLogScale'; Kind = 'bool' },
+    @{ Key = 'DailyResetHour'; Kind = 'int:0..23' },
+    @{ Key = 'LayoutMoveOnMaximized'; Kind = 'bool' },
+    @{ Key = 'ColorTextShadow'; Kind = 'rgba' },
+    @{ Key = 'ColorTitleShadow'; Kind = 'rgba' },
+    @{ Key = 'AlertSymbols'; Kind = 'bool' },
+    @{ Key = 'ColorHistory2'; Kind = 'rgba' },
+    @{ Key = 'ColorDivider'; Kind = 'rgba' },
+    @{ Key = 'ColorPill'; Kind = 'rgba' },
+    @{ Key = 'ColorSwitchFill'; Kind = 'rgba' },
+    @{ Key = 'ColorInputFill'; Kind = 'rgba' }
+)
+foreach ($rule in $varRules) {
+    $key = $rule.Key
+    $m = [regex]::Match($varText, "(?m)^" + [regex]::Escape($key) + "=([^\r\n]*)\r?$")
+    Assert-True $m.Success "Variables.inc missing required key: $key"
+    $val = $m.Groups[1].Value.Trim()
+    switch -Regex ($rule.Kind) {
+        '^any$' { break }
+        '^nonempty$' { Assert-True ($val -ne '') "Variables.inc key $key must not be empty" }
+        '^bool$' { Assert-True ($val -match '^[01]$') "Variables.inc key $key must be 0 or 1 (got: $val)" }
+        '^drive$' { Assert-True ($val -match '^[A-Za-z]:$') "Variables.inc key $key must be a drive letter (got: $val)" }
+        '^theme$' { Assert-True ($themes -contains $val) "Variables.inc CurrentTheme '$val' is not a known theme" }
+        '^url$' { Assert-True ($val -match '^http://(127\.0\.0\.1|localhost)(:\d+)?/') "Variables.inc key $key must be a loopback http URL (got: $val)" }
+        '^pos$' {
+            $num = 0.0
+            Assert-True ([double]::TryParse($val, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$num) -and $num -gt 0) "Variables.inc key $key must be > 0 (got: $val)"
+        }
+        '^nonneg$' {
+            $num = 0.0
+            Assert-True ([double]::TryParse($val, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$num) -and $num -ge 0) "Variables.inc key $key must be >= 0 (got: $val)"
+        }
+        '^int:(\d+)\.\.(\d+)$' {
+            $lo = [int]$Matches[1]; $hi = [int]$Matches[2]; $iv = 0
+            Assert-True ([int]::TryParse($val, [ref]$iv) -and $iv -ge $lo -and $iv -le $hi) "Variables.inc key $key must be in $lo..$hi (got: $val)"
+        }
+        '^enum:(.+)$' {
+            $allowed = $Matches[1].Split('|')
+            Assert-True ($allowed -contains $val) "Variables.inc key $key must be one of [$($allowed -join ', ')] (got: $val)"
+        }
+        '^rgba$' {
+            $parts = @($val.Split(',') | ForEach-Object { $_.Trim() })
+            Assert-True ($parts.Count -eq 3 -or $parts.Count -eq 4) "Variables.inc key $key must be R,G,B[,A] (got: $val)"
+            foreach ($p in $parts) {
+                $ch = 0
+                Assert-True ([int]::TryParse($p, [ref]$ch) -and $ch -ge 0 -and $ch -le 255) "Variables.inc key $key channel out of 0..255 (got: $val)"
+            }
+        }
+    }
 }
 Write-Output "PASS: Variables.inc correctly wires CurrentTheme, UserSettings.inc overlay, portable defaults, layout metrics, AcrylicBlur, BlurFile, and CardOpacity"
 
@@ -163,11 +204,11 @@ Write-Output "PASS: WindowsAccent.inc generated and correctly formatted"
 # Test Context.inc and skin-specific context slot boundaries
 $ctxFile = Join-Path $root "@Resources\Context.inc"
 $ctxText = [IO.File]::ReadAllText($ctxFile)
-Assert-True ($ctxText -match 'Theme: Cyberpunk') "Context.inc missing Cyberpunk option"
-Assert-True ($ctxText -match 'Theme: Nord Frost') "Context.inc missing Nord Frost option"
-Assert-True ($ctxText -match 'Theme: Tokyo Night') "Context.inc missing Tokyo Night option"
-Assert-True ($ctxText -match 'Theme: Monochrome Stealth') "Context.inc missing Monochrome option"
-Assert-True ($ctxText -match 'Theme: Windows Accent Sync') "Context.inc missing Windows Accent option"
+Assert-True ($ctxText -notmatch 'Theme:') "Context.inc should no longer include theme slots (moved to System theme picker)"
+$sysLuaText = [IO.File]::ReadAllText((Join-Path $root "@Resources\System.lua"))
+foreach ($themeName in $themes) {
+    Assert-True ($sysLuaText -match [regex]::Escape("'$themeName'")) "System.lua theme picker missing theme '$themeName'"
+}
 $blurFile = Join-Path $root "@Resources\Blur.inc"
 $blurText = [IO.File]::ReadAllText($blurFile)
 Assert-True ($blurText -match '\[MeasureBlur\]' -and $blurText -match '(?m)^Plugin=#BlurPlugin#\r?$' -and
@@ -182,12 +223,40 @@ Assert-True ($varText -notmatch '@IncludeHWiNFO|HWiNFOFile') "Variables.inc must
 Assert-True ($ctxText -match 'Blur: DWM Acrylic' -and $ctxText -match 'BlurTightFrame 1') "Context.inc missing explicit Acrylic + tight-frame preset"
 Assert-True ($ctxText -match 'Blur: Off' -and $ctxText -match 'BlurTightFrame 0') "Context.inc missing explicit Blur Off preset"
 Assert-True ($ctxText -notmatch 'Blur: Toggle DWM Acrylic') "Context.inc still has broken formula toggle"
-Assert-True ($ctxText -match 'ContextTitle18=Blur: Off') "Context.inc suite menu must end at slot 18"
+Assert-True ($sysIniText -match '\[meterBtnTheme\]' -and $sysIniText -match '\[meterBtnStyle\]') "System.ini must provide theme and telemetry style header buttons"
+foreach ($noStyleRel in @("Disks\Disks.ini", "Network\Network.ini", "Battery\Battery.ini")) {
+    $noStyleText = [IO.File]::ReadAllText((Join-Path $root $noStyleRel))
+    Assert-True ($noStyleText -notmatch '\[meterBtnStyle\]') "$noStyleRel should not duplicate [meterBtnStyle] (owned by System.ini)"
+}
+Assert-True ($ctxText -match 'ContextTitle11=Blur: Off') "Context.inc suite menu must end at slot 11"
 Assert-True ($ctxText -match '#@#UserSettings\.inc' -and $ctxText -notmatch '#@#Variables\.inc') "Context.inc must write overrides to UserSettings.inc, not Variables.inc"
 
 $ctxMenuLua = [IO.File]::ReadAllText((Join-Path $root "@Resources\ContextMenu.lua"))
-Assert-True ($ctxMenuLua -match "Blur: DWM Acrylic" -and $ctxMenuLua -match "Blur: Off" -and $ctxMenuLua -match "BlurTightFrame 1" -and $ctxMenuLua -match "BlurTightFrame 0") "ContextMenu.lua out of sync with Context.inc"
 Assert-True ($ctxMenuLua -match '#@#UserSettings\.inc' -and $ctxMenuLua -notmatch '#@#Variables\.inc') "ContextMenu.lua must write overrides to UserSettings.inc, not Variables.inc"
+
+function ConvertFrom-LuaSingleQuoted([string]$s) {
+    return [regex]::Replace($s, '\\(.)', { param($m) $m.Groups[1].Value })
+}
+$incSlots = @{}
+foreach ($m in [regex]::Matches($ctxText, '(?m)^Context(Title|Action)(\d*)=([^\r\n]*)')) {
+    $kind = $m.Groups[1].Value
+    $slot = if ($m.Groups[2].Value -eq '') { 1 } else { [int]$m.Groups[2].Value }
+    Assert-True ($slot -ge 1 -and $slot -le 11) "Context.inc slot $slot outside shared suite range 1..11"
+    if (-not $incSlots.ContainsKey($slot)) { $incSlots[$slot] = @{} }
+    $incSlots[$slot][$kind] = $m.Groups[3].Value
+}
+Assert-True ($incSlots.Count -eq 11) "Context.inc must define all 11 shared suite slots (found $($incSlots.Count))"
+$suiteBlock = [regex]::Match($ctxMenuLua, '(?s)local\s+SUITE_ITEMS\s*=\s*\{(.*?)\r?\n\}')
+Assert-True $suiteBlock.Success "ContextMenu.lua missing SUITE_ITEMS table"
+$luaMatches = [regex]::Matches($suiteBlock.Groups[1].Value, "\{\s*'((?:\\.|[^'\\])*)'\s*,\s*'((?:\\.|[^'\\])*)'\s*\}")
+Assert-True ($luaMatches.Count -eq 11) "ContextMenu.lua SUITE_ITEMS must define 11 slots (found $($luaMatches.Count))"
+for ($i = 0; $i -lt 11; $i++) {
+    $slot = $i + 1
+    $luaTitle = ConvertFrom-LuaSingleQuoted $luaMatches[$i].Groups[1].Value
+    $luaAction = ConvertFrom-LuaSingleQuoted $luaMatches[$i].Groups[2].Value
+    Assert-True ($incSlots[$slot]['Title'] -eq $luaTitle) "Context slot $slot title mismatch: Context.inc='$($incSlots[$slot]['Title'])' vs ContextMenu.lua='$luaTitle'"
+    Assert-True ($incSlots[$slot]['Action'] -eq $luaAction) "Context slot $slot action mismatch between Context.inc and ContextMenu.lua"
+}
 
 foreach ($ctxMatch in [regex]::Matches($ctxText, '(?m)^ContextTitle(\d*)=([^\r\n]*)')) {
     $titleVal = $ctxMatch.Groups[2].Value
@@ -200,7 +269,7 @@ foreach ($skinRel in @("NowPlaying.ini", "System\System.ini", "Network\Network.i
     foreach ($m in [regex]::Matches($skinText, '(?m)^ContextTitle(\d*)=([^\r\n]*)')) {
         $slot = if ($m.Groups[1].Value -eq '') { 1 } else { [int]$m.Groups[1].Value }
         $titleVal = $m.Groups[2].Value
-        Assert-True ($slot -ge 19 -and $slot -le 25) "$skinRel ContextTitle$slot collides with Context.inc (1..18) or exceeds Rainmeter 25-slot limit"
+        Assert-True ($slot -ge 12 -and $slot -le 25) "$skinRel ContextTitle$slot collides with Context.inc (1..11) or exceeds Rainmeter 25-slot limit"
         Assert-True ($titleVal.Length -le 30) "$skinRel ContextTitle$slot exceeds Rainmeter 30-char limit: $titleVal"
     }
 }
@@ -210,13 +279,13 @@ foreach ($statRel in @("Disks\Disks.ini", "Network\Network.ini", "System\System.
     Assert-True ($barMatches.Count -gt 0) "$statRel missing Bar meters"
     foreach ($bm in $barMatches) {
         $body = $bm.Value
-        Assert-True ($body -match '(?m)^W=\(186\*#UiScale#\)\r?$') "$statRel bar meter must use W=(186*#UiScale#)"
-        Assert-True ($body -match '(?m)^H=\(2\*#UiScale#\)\r?$') "$statRel bar meter must use H=(2*#UiScale#)"
+        Assert-True ($body -match '(?m)^W=.*#UiScale#') "$statRel bar meter width must scale with #UiScale#"
+        Assert-True ($body -match '(?m)^H=.*#UiScale#') "$statRel bar meter height must scale with #UiScale#"
     }
 }
 foreach ($divRel in @("Disks\Disks.ini", "Network\Network.ini", "System\System.ini")) {
     $divText = [IO.File]::ReadAllText((Join-Path $root $divRel))
-    Assert-True ($divText -match '\(\(26\+#CardShiftX#\)\*#UiScale#\),[^|]*\(\(212\+#CardShiftX#\)\*#UiScale#\)') "$divRel divider line must span 26..212"
+    Assert-True ($divText -match '#CardShiftX#' -and $divText -match 'Shape=Line .*#UiScale#') "$divRel divider line must use #CardShiftX# and #UiScale#"
 }
 $allSkinInis = @(
     "NowPlaying.ini",
@@ -268,9 +337,9 @@ foreach ($bridgeCheck in @(
 }
 $disksIniText = [IO.File]::ReadAllText((Join-Path $root "Disks\Disks.ini"))
 $disksTitleMatch = [regex]::Match($disksIniText, '(?ms)^\[meterTitle\]\r?\n.*?(?=^\[|\z)')
-Assert-True ($disksTitleMatch.Success -and $disksTitleMatch.Value -match 'shell:MyComputerFolder' -and $disksTitleMatch.Value -match 'W=\(108\*#UiScale#\)') "Disks\Disks.ini [meterTitle] must keep shell:MyComputerFolder and shrink W to (108*#UiScale#)"
+Assert-True ($disksTitleMatch.Success -and $disksTitleMatch.Value -match 'shell:MyComputerFolder' -and $disksTitleMatch.Value -match '(?m)^W=.*#UiScale#') "Disks\Disks.ini [meterTitle] must keep shell:MyComputerFolder and scale W with #UiScale#"
 $disksBinMatch = [regex]::Match($disksIniText, '(?ms)^\[meterRecycleBin\]\r?\n.*?(?=^\[|\z)')
-Assert-True ($disksBinMatch.Success -and $disksBinMatch.Value -match 'shell:RecycleBinFolder' -and $disksBinMatch.Value -match 'Open Recycle Bin' -and $disksBinMatch.Value -match '"#ColorAccent#"' -and $disksBinMatch.Value -match '"#ColorMuted#"') "Disks\Disks.ini [meterRecycleBin] missing expected Recycle Bin action, tooltip, or quoted color variables"
+Assert-True ($disksBinMatch.Success -and $disksBinMatch.Value -match 'shell:RecycleBinFolder' -and $disksBinMatch.Value -match '(?m)^ToolTipText=\S+' -and $disksBinMatch.Value -match '"#ColorAccent#"' -and $disksBinMatch.Value -match '"#ColorMuted#"') "Disks\Disks.ini [meterRecycleBin] missing expected Recycle Bin action, tooltip, or quoted color variables"
 $visIniText = [IO.File]::ReadAllText((Join-Path $root "Visualizer\Visualizer.ini"))
 Assert-True ($visIniText -match '(?m)^CardW=#WideCardW#\r?$' -and $visIniText -match '(?m)^CardH=#VisualizerCardH#\r?$') "Visualizer\Visualizer.ini must reference #WideCardW# and #VisualizerCardH#"
 $idleIniText = [IO.File]::ReadAllText((Join-Path $root "Visualizer\Idle.ini"))

@@ -25,7 +25,8 @@ Launches open the original shortcut, preserving its arguments, working directory
 | Pin / Unpin | Keep up to eight apps visible above the category buttons. Unpin one before adding a ninth. |
 | Move favorite left / right | Swap a favorite with its neighbor and save the order. |
 | Hide app | Remove the app from favorites, categories, and normal search. Its shortcut stays in place. |
-| Show hidden apps | Right-click the card and choose this item to browse hidden apps. Right-click a tile and choose **Restore app**. |
+| Show hidden apps | Click the eye icon in the Apps header to browse hidden apps. Right-click a tile and choose **Restore app**. |
+| Layout style (Shelf / Classic) | Click the grid/list icon in the Apps header to switch live between **Modern Shelf** (`AppHubStyle=shelf`, tab strip + icon-only pinned dock) and **Classic** (`classic`, 2×3 rounded pills). |
 | Move to a category | Apply and save a personal category override immediately. |
 | Open shortcut location | Open Explorer with the app's shortcut selected. |
 | Secondary arrow (`▾`) | When a row defines an optional `Secondary` shortcut in `Shortcuts.csv`, open that secondary shortcut. Hovering `▾` previews its name in the footer, and the same action appears in the app's menu. |
@@ -91,7 +92,7 @@ Choose **Hide app** in its tile menu. To restore it, open **Show hidden apps** f
 
 Both features default to **Off** (`DesktopTidy=0`, `AppsAutoImport=0` in `Variables.inc`) and live in the Apps card right-click menu:
 
-1. Right-click the Apps card and choose **Tidy desktop: Off** to turn it **On**. It hides **This PC**, **Recycle Bin**, `Desktop\Apps`, and `Desktop\Games` immediately without restarting Explorer or refreshing the skin, and collapses the reserved left desktop-icon rail (`ActiveIconRailW=0`) so both sidebars sit symmetrically and the top status cluster centers on the screen. Turn it **Off** to restore the exact previous desktop-icon state and rail (if **This PC** was hidden beforehand, it stays hidden).
+1. Right-click the Apps card and choose **Tidy desktop: Off** to turn it **On**. It hides **This PC**, **Recycle Bin**, `Desktop\Apps`, and `Desktop\Games` immediately without restarting Explorer or refreshing the skin. Turn it **Off** to restore the exact previous desktop-icon state (if **This PC** was hidden beforehand, it stays hidden). The suite layout stays symmetric either way.
 2. Right-click the Apps card and choose **Auto-import shortcuts: Off** to turn it **On** (optional).
 3. After installing a new app, click **REFRESH**. Eligible top-level desktop shortcuts are copied into `Desktop\Apps` while the desktop originals remain untouched for you to delete if desired.
 

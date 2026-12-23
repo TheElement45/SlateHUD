@@ -66,7 +66,7 @@ public static class IconExport
             }
             else if (!String.IsNullOrEmpty(source))
             {
-                SHDefExtractIcon(source, index, 0, out large, IntPtr.Zero, 64);
+                SHDefExtractIcon(source, index, 0, out large, IntPtr.Zero, 128);
             }
             if (large == IntPtr.Zero && !String.IsNullOrEmpty(shortcut))
             {

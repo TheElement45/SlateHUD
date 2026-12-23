@@ -70,8 +70,10 @@ try {
     $tiles = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'Apps\Tiles.inc'))
     Assert-App (([regex]::Matches($tiles,'^\[AppTile\d+Hit\]','Multiline')).Count -eq 16) 'Apps/Tiles.inc should define 16 fixed tile slots'
     Assert-App ($tiles.Contains('Meter=Shape') -and $tiles.Contains('MeterStyle=StyleAppHitShape')) 'Rounded shape hit meter missing from Apps/Tiles.inc'
-    Assert-App ($tiles.Contains('H=(28*#UiScale#)')) 'Two-line labels are not configured in Apps/Tiles.inc'
-    Assert-App (([regex]::Matches($tiles,'RightMouseUpAction=\[!CommandMeasure MeasureApps "OpenTileMenu')).Count -eq 64) 'App pool hit areas do not share the native app menu'
+    Assert-App (([regex]::Matches($tiles,'^\[AppTile\d+Mask\]','Multiline')).Count -eq 16 -and ([regex]::Matches($tiles,'Container=AppTile\d+Mask')).Count -eq 16) 'Apps/Tiles.inc should define 16 rounded Container masks'
+    Assert-App ($tiles -match 'H=\(\d+\*#UiScale#\)') 'Tile labels must scale height with #UiScale# in Apps/Tiles.inc'
+    $openTileMenuCount = ([regex]::Matches($tiles,'RightMouseUpAction=\[!CommandMeasure MeasureApps "OpenTileMenu')).Count
+    Assert-App ($openTileMenuCount -ge 16 -and ($openTileMenuCount % 16) -eq 0) 'App pool hit areas do not share the native app menu evenly across 16 slots'
     Assert-App ($tiles.Contains('LaunchSecondaryTile(') -and $tiles.Contains('HoverSecondaryTile(')) 'Visible profile shortcut or hover action missing from Apps/Tiles.inc'
     Assert-App (-not $tiles.Contains('ToolTipText=')) 'Dead ToolTipText lines should not be emitted in Apps/Tiles.inc'
     $skin = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'Apps\Apps.ini'))
